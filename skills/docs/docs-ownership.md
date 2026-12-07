@@ -213,6 +213,7 @@ changes.
 |---|---|
 | `halo/robotics/` | `agent-docs/robotics/README.md` |
 | `halo/robotics/simulation/`, `packages/halo-robocasa/` | `agent-docs/robotics/robocasa-simulator.md` |
+| `halo/robotics/datasets/`, `halo/robotics/robocasa.py`, `packages/halo-robocasa/src/halo_robocasa/demonstrations.py` | `agent-docs/robotics/demonstrations.md` |
 | `halo/environments/{environment_base,registry}.py`, `halo/environments/episodes/{messages,episode_keys,turn_recovery,reasoning_effort}.py`, `halo/environments/tools/accounting.py`, `halo/environments/rollouts/episode_loop.py` | `agent-docs/training-methods/async-grpo/environments/{README,custom}.md`, `agent-docs/training-methods/async-grpo/{episodes,reasoning}.md` |
 | `halo/environments/episodes/episode_scoring.py` | `agent-docs/training-methods/grpo/rewards/README.md`, `agent-docs/training-methods/async-grpo/environments/custom.md` |
 | `halo/environments/protocols/` | `agent-docs/training-methods/async-grpo/environments/protocols/{native-tool-use,react,mcp}.md` |

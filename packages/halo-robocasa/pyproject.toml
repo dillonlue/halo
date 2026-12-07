@@ -28,13 +28,15 @@ dependencies = [
     "lxml>=5,<7",
     "gymnasium>=1.0,<2",
     "qpsolvers[quadprog]>=4.3.1,<5",
+    "pyarrow>=18,<25",
 ]
 
 [project.scripts]
 halo-robocasa-server = "halo_robocasa.serve:main"
+halo-robocasa-export-demonstrations = "halo_robocasa.demonstrations:main"
 
 [dependency-groups]
-dev = ["pytest>=9.0.0,<10.0.0", "pyarrow>=18,<25"]
+dev = ["pytest>=9.0.0,<10.0.0"]
 
 [tool.uv.sources]
 robosuite = { git = "https://github.com/ARISE-Initiative/robosuite", rev = "5ce6643f3092639d08f7b0f90ed1c6a84f50552c" }

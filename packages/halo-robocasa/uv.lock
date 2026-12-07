@@ -469,6 +469,7 @@ dependencies = [
     { name = "numpy" },
     { name = "opencv-python-headless" },
     { name = "pillow" },
+    { name = "pyarrow" },
     { name = "pyyaml" },
     { name = "qpsolvers", extra = ["quadprog"] },
     { name = "robocasa" },
@@ -480,7 +481,6 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "pyarrow" },
     { name = "pytest" },
 ]
 
@@ -495,6 +495,7 @@ requires-dist = [
     { name = "numpy", specifier = "==2.2.5" },
     { name = "opencv-python-headless", specifier = ">=4.10,<5" },
     { name = "pillow", specifier = ">=11,<13" },
+    { name = "pyarrow", specifier = ">=18,<25" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "qpsolvers", extras = ["quadprog"], specifier = ">=4.3.1,<5" },
     { name = "robocasa", git = "https://github.com/robocasa/robocasa?rev=8471065f52d088a0070d310c0d6ed599d099089e" },
@@ -505,10 +506,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
-dev = [
-    { name = "pyarrow", specifier = ">=18,<25" },
-    { name = "pytest", specifier = ">=9.0.0,<10.0.0" },
-]
+dev = [{ name = "pytest", specifier = ">=9.0.0,<10.0.0" }]
 
 [[package]]
 name = "hf-transfer"
