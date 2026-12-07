@@ -658,6 +658,9 @@ MANIFEST: dict[str, TestSpec] = {
     "kernels/test_cudnn_sdpa_hopper_guard.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
     "models/test_inkling2_relative_flex.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=900),
     "models/test_inkling2_block_residual.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
+    # Skips without HALO_TEST_GEM4_REFERENCE (an .npz from gem4_upstream_reference.py, run in upstream's environment)
+    # or the release in the local Hub cache; loads the 5.85B-parameter release once.
+    "models/test_gem4_upstream_parity.py": TestSpec(nproc=1, markers=("gpu", "full", "1gpu"), timeout=1200),
     "kernels/test_weight_sync_param_buffer_cuda.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
     "kernels/test_weight_sync_stage_once.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
     "kernels/test_weight_sync_stream_safety.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),

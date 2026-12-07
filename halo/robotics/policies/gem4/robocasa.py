@@ -1,0 +1,58 @@
+"""RoboCasa's PandaOmron as a GEM-4-VLA domain: its row, its 12-D action read as the arm decoder's 7 dimensions plus the
+extra decoder's 5, and its 16-D state cut to the 8-D proprio, LIBERO's layout, that the proprio projector takes."""
+
+import itertools
+
+import torch
+
+from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_STATE_LAYOUT
+
+# The domain row RoboCasa takes once the release's 13 are grown by one.
+ROBOCASA_DOMAIN_ID = 13
+ROBOCASA_NUM_DOMAINS = ROBOCASA_DOMAIN_ID + 1
+# The arm decoder emits PandaOmron's dimensions through the gripper (eef_pos, eef_axis_angle, gripper: LIBERO's 7, in
+# its order), the extra decoder the rest (base motion, torso, control mode); concatenated, they are the env's action.
+PANDA_OMRON_EXTRA_ACTION_DIM = PANDA_OMRON_ACTION_SPEC.dim - PANDA_OMRON_ACTION_SPEC.component("gripper_close").stop
+# The BOUNDS_Q99 mask: the binary commands (gripper, control mode) pass through unnormalized, as LIBERO's gripper does.
+PANDA_OMRON_ACTION_NORMALIZED = tuple(
+    component.unit != "sign"
+    for component in PANDA_OMRON_ACTION_SPEC.components
+    for _ in range(component.start, component.stop)
+)
+# The state vector is ROBOCASA_STATE_LAYOUT's vectors concatenated in order.
+PANDA_OMRON_STATE_DIM = sum(size for _, size in ROBOCASA_STATE_LAYOUT)
+_STATE_SLICES = {
+    key: slice(end - size, end)
+    for (key, size), end in zip(
+        ROBOCASA_STATE_LAYOUT, itertools.accumulate(size for _, size in ROBOCASA_STATE_LAYOUT), strict=True
+    )
+}
+
+
+def quat_to_axis_angle(quat_xyzw: torch.Tensor) -> torch.Tensor:
+    """robosuite's ``quat2axisangle`` over ``[..., 4]`` xyzw quaternions: ``w`` clipped to [-1, 1], and a zero vector
+    where the rotation angle vanishes."""
+    w = quat_xyzw[..., 3].clamp(-1.0, 1.0)
+    den = torch.sqrt(1.0 - w * w)
+    scale = torch.where(
+        den > 0, 2.0 * torch.acos(w) / den.clamp_min(torch.finfo(den.dtype).tiny), torch.zeros_like(den)
+    )
+    return quat_xyzw[..., :3] * scale.unsqueeze(-1)
+
+
+def panda_omron_proprio(state: torch.Tensor) -> torch.Tensor:
+    """The 8-D proprio ``[eef_pos_rel, axis_angle(eef_quat_rel), gripper_qpos]`` of PandaOmron states
+    ``[..., 16]``: LIBERO's layout (eef position, axis-angle, two finger joints), the input width of the release's
+    proprio projector. RoboCasa's row of that projector starts random, so it learns this mapping from RoboCasa data.
+    The eef pose is relative to the mobile base, the frame the arm acts in; base pose is left out, as LIBERO's fixed
+    base has none."""
+    if state.shape[-1] != PANDA_OMRON_STATE_DIM:
+        raise ValueError(f"panda_omron_proprio takes {PANDA_OMRON_STATE_DIM}-D states, got {state.shape[-1]}")
+    return torch.cat(
+        [
+            state[..., _STATE_SLICES["robot0_base_to_eef_pos"]],
+            quat_to_axis_angle(state[..., _STATE_SLICES["robot0_base_to_eef_quat"]]),
+            state[..., _STATE_SLICES["robot0_gripper_qpos"]],
+        ],
+        dim=-1,
+    )

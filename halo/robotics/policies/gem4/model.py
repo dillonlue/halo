@@ -1,0 +1,274 @@
+"""The GEM-4-VLA policy: SigLIP features and projected proprio, soft prompts and action queries placed into one Gemma-4
+sequence, and an action head reading Gemma's states that regresses a chunk of normalized actions, with a Gaussian
+around it for RL."""
+
+import math
+from dataclasses import dataclass
+
+import torch
+from torch import nn
+from transformers import PreTrainedModel
+from transformers import initialization as init
+from transformers.models.gemma4.modeling_gemma4 import Gemma4TextModel
+from transformers.models.siglip.modeling_siglip import SiglipVisionModel
+from transformers.utils import ModelOutput
+
+from halo.robotics.policies.gem4.action_distribution import StateIndependentGaussian
+from halo.robotics.policies.gem4.action_head import Gem4ActionHead, Gem4HeadBlock
+from halo.robotics.policies.gem4.config import Gem4Config
+from halo.robotics.policies.gem4.projectors import DomainAwareLinear, DomainAwareMLP, append_embedding_rows
+
+# Upstream's train-time noise on the action head's all-zero input, which breaks the symmetry of the action positions.
+HEAD_INPUT_NOISE_STD = 0.02
+SOFT_PROMPT_INIT_STD = 0.02
+
+
+@dataclass
+class Gem4PolicyOutput(ModelOutput):
+    """``mean_actions`` is the regressed chunk ``[B, T, total_action_dim]`` in normalized units. ``loss`` is the
+    masked L1 against ``actions`` when given; ``log_probs`` are per-element log-densities of ``actions``, or of
+    ``sampled_actions`` when the forward sampled."""
+
+    loss: torch.Tensor | None = None
+    mean_actions: torch.Tensor | None = None
+    sampled_actions: torch.Tensor | None = None
+    log_probs: torch.Tensor | None = None
+
+
+@dataclass(frozen=True)
+class _Layout:
+    """Where each block of the Gemma sequence sits: ``[BOS | soft prompt | scene | prompt | wrist | proprio |
+    action queries | EOS]``."""
+
+    soft_prompt: slice
+    scene: slice
+    prompt: slice
+    wrist: slice
+    proprio: slice
+    action: slice
+
+
+def masked_l1(prediction: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """Mean absolute error over the ``[B, T]`` steps ``mask`` keeps, summed in fp32 as upstream sums it."""
+    weights = mask.unsqueeze(-1).expand_as(prediction).to(torch.float32)
+    return ((prediction - target).abs().to(torch.float32) * weights).sum() / weights.sum().clamp_min(1.0)
+
+
+class Gem4Policy(PreTrainedModel):
+    config: Gem4Config
+    config_class = Gem4Config
+    base_model_prefix = "gem4"
+    main_input_name = "scene_image"
+    supports_gradient_checkpointing = True
+    _supports_sdpa = True
+    _no_split_modules = ["Gem4HeadBlock", "Gemma4TextDecoderLayer", "SiglipEncoderLayer"]
+
+    def __init__(self, config: Gem4Config):
+        super().__init__(config)
+        hidden = config.hidden_size
+        vision_hidden = config.vision_config.hidden_size
+        self.vision_model = SiglipVisionModel(config.vision_config)
+        self.language_model = Gemma4TextModel(config.text_config)
+        self.scene_projector = DomainAwareMLP(vision_hidden, hidden, hidden, config.num_domains)
+        self.wrist_projector = DomainAwareMLP(vision_hidden, hidden, hidden, config.num_domains)
+        self.proprio_projector = DomainAwareMLP(config.proprio_dim, hidden, hidden, config.num_domains)
+        self.soft_prompts = nn.Embedding(config.num_domains, config.num_soft_prompt_tokens * hidden)
+        self.action_queries = nn.Parameter(torch.empty(config.num_action_queries, hidden))
+        self.action_head = Gem4ActionHead(
+            hidden, config.action_dim, len(config.head_layer_indices), config.head_num_heads
+        )
+        self.action_decoder = DomainAwareMLP(hidden, hidden, config.action_dim, config.num_domains)
+        self.extra_action_decoder = (
+            nn.Sequential(nn.Linear(hidden, hidden), nn.GELU(), nn.Linear(hidden, config.extra_action_dim))
+            if config.extra_action_dim
+            else None
+        )
+        self.action_distribution = StateIndependentGaussian(config.total_action_dim)
+        self.post_init()
+
+    def forward(
+        self,
+        scene_image: torch.Tensor,
+        wrist_image: torch.Tensor,
+        prompt_input_ids: torch.Tensor,
+        prompt_attention_mask: torch.Tensor,
+        proprio: torch.Tensor,
+        domain_id: torch.Tensor,
+        wrist_mask: torch.Tensor | None = None,
+        actions: torch.Tensor | None = None,
+        action_mask: torch.Tensor | None = None,
+        sample: bool = False,
+        generator: torch.Generator | None = None,
+    ) -> Gem4PolicyOutput:
+        """Images are SigLIP-normalized ``[B, 3, H, W]``; the prompt is ``[B, prompt_max_len]``, right-padded;
+        ``proprio`` is ``[B, proprio_dim]`` and ``actions`` ``[B, T, total_action_dim]``, both normalized; ``wrist_mask``
+        (default all True) zeroes a missing wrist view and ``action_mask`` ``[B, T]`` (default all True) drops steps
+        from the loss. ``sample`` draws actions from the Gaussian; the mean is returned either way."""
+        config = self.config
+        batch = domain_id.shape[0]
+        if prompt_input_ids.shape != (batch, config.prompt_max_len):
+            raise ValueError(
+                f"Gem4Policy takes prompts padded to prompt_max_len={config.prompt_max_len}, got "
+                f"{tuple(prompt_input_ids.shape)}"
+            )
+        scene_features = self._image_features(scene_image)
+        wrist_features = self._image_features(wrist_image)
+        wrist_tokens = self.wrist_projector(wrist_features, domain_id)
+        scene_tokens = self.scene_projector(scene_features, domain_id)
+        soft_prompt = self.soft_prompts(domain_id).view(batch, config.num_soft_prompt_tokens, config.hidden_size)
+        queries = self.action_queries.unsqueeze(0).expand(batch, -1, -1)
+        proprio = proprio.to(self.proprio_projector.fc1.fc.weight.dtype)
+        proprio_token = self.proprio_projector(proprio, domain_id).unsqueeze(1)
+        if wrist_mask is not None:
+            wrist_tokens = wrist_tokens * wrist_mask.view(batch, 1, 1).to(wrist_tokens.dtype)
+
+        input_ids, layout = self._layout_input_ids(prompt_input_ids)
+        token_embeds = self.language_model.embed_tokens(input_ids)
+        dtype = token_embeds.dtype
+        inputs_embeds = torch.cat(
+            [
+                token_embeds[:, : layout.soft_prompt.start],
+                soft_prompt.to(dtype),
+                scene_tokens.to(dtype),
+                token_embeds[:, layout.prompt],
+                wrist_tokens.to(dtype),
+                proprio_token.to(dtype),
+                queries.to(dtype),
+                token_embeds[:, layout.action.stop :],
+            ],
+            dim=1,
+        )
+        # The token-identity half of the per-layer embeddings reads the placeholder ids, without grad as upstream
+        # trained it; the half projected from inputs_embeds carries the gradient.
+        with torch.no_grad():
+            per_layer_inputs = self.language_model.get_per_layer_inputs(input_ids)
+        positions = torch.arange(input_ids.shape[1], device=input_ids.device).unsqueeze(0).expand(batch, -1)
+        hidden_states = self.language_model(
+            inputs_embeds=inputs_embeds,
+            per_layer_inputs=per_layer_inputs,
+            attention_mask=torch.ones_like(input_ids),
+            position_ids=positions,
+            use_cache=False,
+            output_hidden_states=list(config.head_layer_indices),
+        ).hidden_states
+        layers = [hidden_states[index] for index in config.head_layer_indices]
+        task_mask = torch.cat(
+            [
+                torch.ones(batch, 2 * config.num_image_tokens + 1, dtype=torch.bool, device=input_ids.device),
+                prompt_attention_mask.bool(),
+            ],
+            dim=1,
+        )
+        head_input = torch.zeros(
+            batch,
+            config.action_chunk_len,
+            config.action_dim * config.hidden_size,
+            dtype=layers[0].dtype,
+            device=input_ids.device,
+        )
+        if self.training:
+            head_input = head_input + HEAD_INPUT_NOISE_STD * torch.randn_like(head_input)
+        head_out = self.action_head(
+            head_input,
+            action_states=[h[:, layout.action] for h in layers],
+            task_states=[
+                torch.cat([h[:, layout.scene], h[:, layout.wrist], h[:, layout.proprio], h[:, layout.prompt]], dim=1)
+                for h in layers
+            ],
+            soft_prompt_states=[h[:, layout.soft_prompt] for h in layers],
+            task_mask=task_mask,
+        )
+        mean = self.action_decoder(head_out, domain_id)
+        if self.extra_action_decoder is not None:
+            mean = torch.cat([mean, self.extra_action_decoder(head_out)], dim=-1)
+
+        # Built once every field is known: ModelOutput maps only the fields set at construction.
+        loss = sampled = log_probs = None
+        if actions is not None:
+            if actions.shape != mean.shape:
+                raise ValueError(f"Gem4Policy actions {tuple(actions.shape)} must match the chunk {tuple(mean.shape)}")
+            if action_mask is None:
+                action_mask = torch.ones(mean.shape[:2], dtype=torch.bool, device=mean.device)
+            loss = masked_l1(mean, actions, action_mask)
+            log_probs = self.action_distribution.log_prob(mean, actions)
+        elif sample:
+            sampled, log_probs = self.action_distribution.sample(mean, generator)
+        return Gem4PolicyOutput(loss=loss, mean_actions=mean, sampled_actions=sampled, log_probs=log_probs)
+
+    @torch.no_grad()
+    def resize_domains(self, num_domains: int) -> None:
+        """Append rows for new domains to every per-domain table, keeping the existing rows bit for bit; a new row
+        starts as upstream starts one (``resume_da_row_init: random``). Run before sharding or building an
+        optimizer: the tables are replaced, not resized in place."""
+        count = num_domains - self.config.num_domains
+        if count <= 0:
+            raise ValueError(f"Gem4Policy.resize_domains grows only: {self.config.num_domains} -> {num_domains}")
+        for projector in (self.scene_projector, self.wrist_projector, self.proprio_projector, self.action_decoder):
+            projector.append_domains(count)
+        append_embedding_rows(self.soft_prompts, count).normal_(std=SOFT_PROMPT_INIT_STD)
+        self.config.num_domains = num_domains
+
+    def _image_features(self, pixel_values: torch.Tensor) -> torch.Tensor:
+        layer = self.config.vision_feature_layer
+        return self.vision_model(pixel_values=pixel_values, output_hidden_states=[layer]).hidden_states[layer]
+
+    def _layout_input_ids(self, prompt_input_ids: torch.Tensor) -> tuple[torch.Tensor, _Layout]:
+        """The placeholder ids around the prompt, and where each block sits."""
+        config = self.config
+        device = prompt_input_ids.device
+        images, soft, queries = config.num_image_tokens, config.num_soft_prompt_tokens, config.num_action_queries
+
+        def span(start: int, length: int) -> torch.Tensor:
+            return torch.arange(start, start + length, device=device)
+
+        prefix = torch.cat(
+            [
+                span(config.bos_token_id, 1),
+                span(config.soft_prompt_token_start, soft),
+                span(config.scene_token_start, images),
+            ]
+        )
+        suffix = torch.cat(
+            [
+                span(config.wrist_token_start, images),
+                span(config.proprio_token_id, 1),
+                span(config.action_token_start, queries),
+                span(config.eos_token_id, 1),
+            ]
+        )
+        batch = prompt_input_ids.shape[0]
+        input_ids = torch.cat([prefix.expand(batch, -1), prompt_input_ids, suffix.expand(batch, -1)], dim=1)
+        prompt_start = 1 + soft + images
+        wrist_start = prompt_start + config.prompt_max_len
+        action_start = wrist_start + images + 1
+        layout = _Layout(
+            soft_prompt=slice(1, 1 + soft),
+            scene=slice(1 + soft, prompt_start),
+            prompt=slice(prompt_start, wrist_start),
+            wrist=slice(wrist_start, wrist_start + images),
+            proprio=slice(wrist_start + images, action_start),
+            action=slice(action_start, action_start + queries),
+        )
+        return input_ids, layout
+
+    def _init_weights(self, module: nn.Module) -> None:
+        if isinstance(module, DomainAwareLinear):
+            init.normal_(module.fc.weight, std=module.init_std)
+            init.zeros_(module.bias.weight)
+        elif isinstance(module, nn.Linear):
+            module.reset_parameters()
+        elif isinstance(module, nn.LayerNorm):
+            init.ones_(module.weight)
+            init.zeros_(module.bias)
+        elif isinstance(module, Gem4HeadBlock):
+            init.constant_(module.layer_scale, self.config.layer_scale_init)
+        elif isinstance(module, StateIndependentGaussian):
+            init.constant_(module.log_std, math.log(self.config.action_std_init))
+        elif isinstance(module, Gem4Policy):
+            init.normal_(module.soft_prompts.weight, std=SOFT_PROMPT_INIT_STD)
+            init.zeros_(module.action_queries)
+            # The extra decoder starts as a fresh arm-decoder row starts.
+            for layer in module.extra_action_decoder or ():
+                if isinstance(layer, nn.Linear):
+                    init.normal_(layer.weight, std=layer.in_features**-0.5)
+                    init.zeros_(layer.bias)

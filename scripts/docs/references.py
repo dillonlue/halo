@@ -66,6 +66,7 @@ _MODULE_DUNDERS = frozenset(
 # on a subclass is listed here, under the base's dotted name.
 _EXTERNAL_BASE_ATTRIBUTES = {
     "torch.autograd.Function": frozenset({"apply"}),
+    "transformers.PreTrainedModel": frozenset({"_from_config", "from_pretrained"}),
     "trl.GRPOTrainer": frozenset({"_compute_loss"}),
     "typing.NamedTuple": frozenset({"_asdict", "_field_defaults", "_fields", "_make", "_replace"}),
 }

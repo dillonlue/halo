@@ -56,3 +56,81 @@ same bytes whether its producer passed `20` or `20.0`.
   raises when a listed file is missing or changed, so a split manifest recorded in a config pins every byte the
   run reads. An entry keeps the path it was given, so a symbolic link is pinned by the bytes it names, and a path
   that leaves the root, by `..` or a link, is refused.
+
+## GEM-4-VLA policy
+
+`halo/robotics/policies/gem4/` ports GEM-4-VLA (`takaki-maeda-99/GEM-4-VLA@d933f9d4`) onto Halo's transformers
+and loads its LIBERO-Object release, `takaki99/GEM-4-FT-libero-object@2514a287`, a raw `model.pt` of 5.85B bf16
+parameters with unmerged LoRA. `Gem4Policy` is a `PreTrainedModel`; its shard units are `Gem4HeadBlock`,
+`Gemma4TextDecoderLayer` and `SiglipEncoderLayer`.
+
+The forward reads both cameras through SigLIP-so400m and builds one 631-token Gemma-4-E2B sequence:
+
+```text
+[BOS | soft prompt x32 | scene x256 | prompt x20 | wrist x256 | proprio x1 | action queries x64 | EOS]
+```
+
+Each block except the prompt holds projected embeddings in place of `<unused>` placeholder ids, and the per-layer
+embeddings still read those ids. The prompt is `What action should the robot take to {instruction}?`, right-padded
+to 20 tokens with no special tokens (`processing.py`). A prompt that renders longer keeps its first 20 tokens, every
+one attended, as upstream's tokenizer truncates it in training and evaluation, and the first cut of each instruction
+logs a warning with both lengths. RoboCasa's "Pick the bell pepper from the counter and place it in the sink."
+renders to 21 Gemma tokens and loses its closing `.?`. Gemma attends causally over the whole sequence, padded prompt
+positions included, as upstream trained it. The action head runs 18 MLP-ResNet blocks, block `i` reading Gemma hidden state `2i + 1`. Each
+block attends jointly over the action positions, Gemma's states at the action queries, the task tokens (scene,
+wrist, proprio, prompt, with prompt padding masked) and the soft prompt. A per-domain decoder then maps the head's
+output to an 8x7 chunk of normalized actions.
+
+### Loading the release
+
+`load_release` builds the config from `meta.json` and refuses any upstream setting other than the ported
+architecture. It maps `model.pt` key by key, memory-mapped, and raises with the key lists when a release tensor
+goes unconsumed or a port tensor stays unfilled. Only `action_distribution.*` and `extra_action_decoder.*` keep
+their initialization.
+
+- SigLIP is transformers' `SiglipVisionModel` with timm's keys remapped: the packed `qkv` split into three, the
+  attention pool into the MAP head. It runs exact GELU, timm's activation, not the hub config's tanh form, and
+  hands the projectors hidden state `-2`, the output of timm's second-to-last block. The last block and the head
+  load and go unused, as upstream's do.
+- LoRA (`r=64`, `alpha=128`) merges on load as `W + 2 B A` in fp32, rounded once to the policy's dtype.
+- Upstream casts its whole policy to bf16, buffers included, to train and to serve. Its weights learned Gemma's
+  RoPE at bf16-rounded frequencies and a head RoPE whose positions past 256 round in bf16. `load_release` casts the
+  same way, and the head builds its tables in the compute dtype. Those frequencies are non-persistent buffers: no
+  checkpoint holds them and every load rebuilds them in fp32. `load_saved_policy` reloads a `save_pretrained`
+  directory with the same cast; a bare `Gem4Policy.from_pretrained` leaves them in fp32.
+
+### Parity with upstream
+
+`tests/gpu/models/test_gem4_upstream_parity.py` holds the port to upstream's own forward on two LIBERO samples
+(`domain_id` 11). The batch and upstream's outputs come from `tests/gpu/models/gem4_upstream_reference.py`, run in
+upstream's pinned environment (Python 3.10, torch 2.7.1, transformers 5.8.1, timm 1.0.27, peft 0.19.1), and the
+`HALO_TEST_GEM4_REFERENCE` knob names that file. Prompt tokens, frame transform and normalization match upstream
+exactly, and so do the SigLIP features in fp32.
+
+On one H200, the 2x8x7 normalized actions agree to 8.7e-6 in fp32 and the masked L1 loss to 1e-7. In bf16
+they agree to 0.020, inside the 0.043 that merging LoRA into bf16 weights moves upstream's own actions. The bf16
+check holds the port to that spread, read from the same reference file.
+
+### RoboCasa domain
+
+`robocasa.py` holds PandaOmron's layout. `resize_domains(14)` appends RoboCasa's row (`ROBOCASA_DOMAIN_ID` 13) to
+the scene, wrist and proprio projectors, the arm decoder and the soft prompts. It keeps the release's 13 rows bit
+for bit and starts the new one as upstream starts a domain. It replaces the tables, so run it before sharding or
+building the optimizer.
+
+- Action: the head's input width fixes the arm decoder at 7 dimensions. `extra_action_dim=5` adds a GELU MLP from
+  the head's output for base motion, torso and control mode. The two decoders concatenate in RoboCasa's env order,
+  `[eef_pos 0:3, eef_axis_angle 3:6, gripper 6, base 7:10, torso 10, mode 11]`. BOUNDS_Q99 normalizes all but the
+  gripper and mode commands (`PANDA_OMRON_ACTION_NORMALIZED`).
+- Proprio: `panda_omron_proprio` cuts the 16-D state to LIBERO's 8-D layout, `[eef_pos_rel, axis-angle of
+  eef_quat_rel, gripper_qpos]`, the proprio projector's input width. RoboCasa's projector row starts random like the
+  other new rows, so it learns this mapping from RoboCasa data. The base pose is left out.
+- Normalization: `compute_bounds_q99` takes each dimension's 1st and 99th percentile over the dataset;
+  `normalize` maps that range onto [-1, 1] and clips, `denormalize` inverts it.
+
+### Stochastic head
+
+`StateIndependentGaussian` holds one learned log standard deviation per action dimension (`action_std_init`, 0.1 in
+normalized units). The forward returns the regressed mean by default. With `sample=True` it also returns a draw,
+detached, and its per-element log-densities, whose gradient reaches the mean and the log standard deviation. With `actions`, it returns their log-densities beside the masked L1 loss.
+Densities are computed in fp32 whatever the policy's dtype.

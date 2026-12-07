@@ -73,6 +73,15 @@ UNCAST_LOADERS = frozenset(
 
 ASSEMBLED_FROM_LOADED = frozenset({("scripts/training/embedding.py", "_assemble_preloaded_pipeline")})
 
+# GEM-4 casts its whole policy, buffers included, to the run dtype, as upstream trains and serves it: its weights
+# learned Gemma's RoPE at frequencies rounded to that dtype.
+WHOLE_POLICY_CASTS = frozenset(
+    {
+        ("halo/robotics/policies/gem4/release.py", "load_release"),
+        ("halo/robotics/policies/gem4/release.py", "load_saved_policy"),
+    }
+)
+
 # The PEFT adapter load applies to a conversion tool's base, and the head-transform probe's meta shell holds no
 # weights.
 NON_TRAINING_BUILDS = frozenset(
@@ -563,7 +572,13 @@ def _eager_loaders() -> dict[tuple[str, str], frozenset[str]]:
 
 def test_the_eager_load_surface_is_pinned():
     pinned = (
-        EAGER_LOADERS | UNCAST_LOADERS | ASSEMBLED_FROM_LOADED | NON_TRAINING_BUILDS | TOOL_BUILDS | NON_MODEL_BUILDERS
+        EAGER_LOADERS
+        | UNCAST_LOADERS
+        | ASSEMBLED_FROM_LOADED
+        | WHOLE_POLICY_CASTS
+        | NON_TRAINING_BUILDS
+        | TOOL_BUILDS
+        | NON_MODEL_BUILDERS
     )
     discovered = set(_eager_loaders())
     assert discovered == pinned, f"the model-build surface changed: {sorted(discovered ^ pinned)}; classify each"
@@ -577,6 +592,13 @@ def test_every_eager_loader_casts_and_finalizes(subtests):
             calls = loaders[loader]
             assert calls & CASTS, f"{loader} builds a model without calling any of {sorted(CASTS)}"
             assert FINALIZE in calls, f"{loader} builds a model without calling {FINALIZE}"
+
+
+def test_every_whole_policy_load_finalizes_and_casts(subtests):
+    loaders = _eager_loaders()
+    for loader in sorted(WHOLE_POLICY_CASTS):
+        with subtests.test(loader[1]):
+            assert {FINALIZE, "to"} <= loaders[loader], f"{loader} builds a policy without finalizing and casting it"
 
 
 if __name__ == "__main__":

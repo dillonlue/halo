@@ -5,14 +5,15 @@ from halo.robotics.schema import ActionComponent, ActionSpec
 from halo.robotics.simulation.client import SimulatorActionSpace
 
 ROBOCASA_CAMERAS = ("robot0_agentview_left", "robot0_agentview_right", "robot0_eye_in_hand")
-# The 16-D state RoboCasa's datasets record, in order; quaternions are xyzw.
-ROBOCASA_STATE_KEYS = (
-    "robot0_base_pos",
-    "robot0_base_quat",
-    "robot0_base_to_eef_pos",
-    "robot0_base_to_eef_quat",
-    "robot0_gripper_qpos",
+# The 16-D state RoboCasa's datasets record: each vector and its size, in order; quaternions are xyzw.
+ROBOCASA_STATE_LAYOUT = (
+    ("robot0_base_pos", 3),
+    ("robot0_base_quat", 4),
+    ("robot0_base_to_eef_pos", 3),
+    ("robot0_base_to_eef_quat", 4),
+    ("robot0_gripper_qpos", 2),
 )
+ROBOCASA_STATE_KEYS = tuple(key for key, _ in ROBOCASA_STATE_LAYOUT)
 # The composite controller's parts in action order, plus the trailing base/arm mode dimension.
 ROBOCASA_ACTION_PARTS = ("right", "right_gripper", "base", "torso", "mode")
 
