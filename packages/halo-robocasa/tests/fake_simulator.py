@@ -1,0 +1,90 @@
+"""A deterministic stand-in for RoboCasa: frames and state derived from the seed and step, or started from a given
+initial state, and success at a fixed step."""
+
+from typing import Any
+
+import numpy as np
+from halo_robocasa.protocol import EpisodeRequest, observation_payload
+from halo_robocasa.simulation import SimulatorBase, StartResult, StepOutcome
+
+
+class FakeSimulator(SimulatorBase):
+    built = 0
+
+    def __init__(self, request: EpisodeRequest, success_at: int | None = 3):
+        FakeSimulator.built += 1
+        self.simulator_key = request.simulator_key
+        self.action_dim = 12
+        self.action_low, self.action_high = -np.ones(12), np.ones(12)
+        self.control_frequency_hz = 20.0
+        self.action_parts = ("right", "right_gripper", "base", "torso", "mode")
+        self.success_at = success_at
+        self.closed = False
+        self.finished = 0
+        self._request: EpisodeRequest | None = None
+        self._state = np.zeros(6)
+        self._step = 0
+
+    def _observation(self) -> dict[str, Any]:
+        assert self._request is not None
+        frames = {
+            camera: (
+                (np.arange(self._request.image_height * self._request.image_width * 3) + 7 * self._step + i) % 256
+            )
+            .astype(np.uint8)
+            .reshape(self._request.image_height, self._request.image_width, 3)
+            for i, camera in enumerate(self._request.cameras)
+        }
+        state = {"robot0_base_pos": self._state[:3], "robot0_gripper_qpos": self._state[3:5]}
+        return observation_payload(self._step, frames, state, "close the fridge", self._step * 0.05)
+
+    def start(self, request: EpisodeRequest) -> StartResult:
+        self._request, self._step = request, 0
+        if request.initial_state is not None:
+            self._state = request.initial_state.copy()
+        else:
+            self._state = np.random.default_rng(request.seed).normal(size=6)
+        scene = request.scene or {"layout_id": request.seed % 50 + 11, "style_id": 30, "lang": "close the fridge"}
+        return StartResult(observation=self._observation(), scene=scene, initial_state=self._state.copy())
+
+    def step(self, action: np.ndarray) -> StepOutcome:
+        self._step += 1
+        self._state = self._state + 0.01 * action[:6]
+        return StepOutcome(
+            observation=self._observation(),
+            success=self.success_at is not None and self._step >= self.success_at,
+            native_reward=0.0,
+        )
+
+    def snapshot(self) -> np.ndarray:
+        return np.concatenate([[float(self._step)], self._state])
+
+    def restore(self, state: np.ndarray, step_index: int) -> dict[str, Any]:
+        self._step, self._state = step_index, state[1:].copy()
+        return self._observation()
+
+    def privileged(self) -> dict[str, Any]:
+        return {"privileged": True, "step_index": self._step, "objects": {"fridge_door_pos": [0.1, 0.2, 0.3]}}
+
+    def finish_episode(self) -> str | None:
+        self.finished += 1
+        return None
+
+    def replay(self, model_xml, scene, states, actions, tolerance) -> dict[str, Any]:
+        return {
+            "steps": len(actions),
+            "compared_states": len(states) - 1,
+            "final_state_success": True,
+            "open_loop_success": True,
+            "first_success_step": len(actions) - 1,
+            "max_state_error": 0.0,
+            "median_state_error": 0.0,
+            "max_qpos_error": 0.0,
+            "tolerance": tolerance,
+            "first_step_over_tolerance": None,
+            "time_step_s": 0.05,
+            "irregular_intervals": 0,
+        }
+
+    def close(self) -> None:
+        self.closed = True

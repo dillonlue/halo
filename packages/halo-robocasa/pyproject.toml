@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "halo-robocasa"
+version = "0.1.0"
+description = "RoboCasa365 simulator server for Halo's robot post-training: sessions, replay and a versioned JSON protocol."
+requires-python = ">=3.11,<3.12"
+license = "LicenseRef-Halo"
+license-files = ["../../LICENSE", "../../APACHE-2.0.txt"]
+# RoboCasa asserts these exact versions at import (robocasa/__init__.py); robosuite and robocasa come from git at the
+# commits below because RoboCasa's install docs require robosuite's master branch.
+dependencies = [
+    "robosuite",
+    "robocasa",
+    "numpy==2.2.5",
+    "mujoco==3.3.1",
+    "numba==0.61.2",
+    "scipy==1.15.3",
+    "pillow>=11,<13",
+    "opencv-python-headless>=4.10,<5",
+    "pyyaml>=6,<7",
+    "tqdm>=4.66,<5",
+    "termcolor>=2.4,<4",
+    "imageio[ffmpeg]>=2.35,<3",
+    "h5py>=3.11,<4",
+    "lxml>=5,<7",
+    "gymnasium>=1.0,<2",
+    "qpsolvers[quadprog]>=4.3.1,<5",
+]
+
+[project.scripts]
+halo-robocasa-server = "halo_robocasa.serve:main"
+
+[dependency-groups]
+dev = ["pytest>=9.0.0,<10.0.0", "pyarrow>=18,<25"]
+
+[tool.uv.sources]
+robosuite = { git = "https://github.com/ARISE-Initiative/robosuite", rev = "5ce6643f3092639d08f7b0f90ed1c6a84f50552c" }
+robocasa = { git = "https://github.com/robocasa/robocasa", rev = "8471065f52d088a0070d310c0d6ed599d099089e" }
+
+[tool.uv]
+# RoboCasa's setup.py lists teleoperation, training and dataset-tool dependencies the simulator never imports;
+# lerobot and tianshou would pull a second torch into the simulator environment. The never-true marker drops them.
+override-dependencies = [
+    "lerobot; sys_platform == 'never'",
+    "tianshou; sys_platform == 'never'",
+    "pygame; sys_platform == 'never'",
+    "pynput; sys_platform == 'never'",
+    "hidapi; sys_platform == 'never'",
+    "opencv-python; sys_platform == 'never'",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/halo_robocasa"]
+
+[tool.pytest.ini_options]
+markers = ["live: needs the RoboCasa assets and an EGL or OSMesa renderer"]
+addopts = "-m 'not live'"

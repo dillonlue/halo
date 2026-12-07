@@ -1,0 +1,80 @@
+{
+ "action": {
+  "control_frequency_hz": 20.0,
+  "dim": 12,
+  "high": [
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "low": [
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0
+  ],
+  "parts": [
+   "right",
+   "right_gripper",
+   "base",
+   "torso",
+   "mode"
+  ]
+ },
+ "episode_id": "fixture-episode",
+ "horizon": 4,
+ "initial_state_digest": "7550154d60d2d80bfb4dcb06bfa6f193095b2bb90fe1f1d1d2ea9e9be30b0e0b",
+ "observation": {
+  "frames": {
+   "robot0_agentview_left": {
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGNkYGRiZmZmZmZm4eTkhLAAAo4ASMA/XigAAAAASUVORK5CYII=",
+    "encoding": "png",
+    "height": 2,
+    "width": 3
+   },
+   "robot0_eye_in_hand": {
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAE0lEQVR4nGNkZGKGABZOTk4ICwACxABLZ3bIWgAAAABJRU5ErkJggg==",
+    "encoding": "png",
+    "height": 2,
+    "width": 3
+   }
+  },
+  "instruction": "close the fridge",
+  "sim_time": 0.0,
+  "state": {
+   "robot0_base_pos": [
+    -0.8019314252534474,
+    -1.324358995628145,
+    -0.24836162209524854
+   ],
+   "robot0_gripper_qpos": [
+    0.4204452380655215,
+    1.1360465324896427
+   ]
+  },
+  "step_index": 0
+ },
+ "scene": {
+  "lang": "close the fridge",
+  "layout_id": 16,
+  "style_id": 30
+ },
+ "session_id": "fixture-session"
+}

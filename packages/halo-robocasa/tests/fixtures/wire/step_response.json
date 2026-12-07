@@ -1,0 +1,107 @@
+{
+ "done": false,
+ "policy_version": 2,
+ "request_id": "fixture-step-1",
+ "results": [
+  {
+   "executed_action": [
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25
+   ],
+   "native_reward": 0.0,
+   "observation": {
+    "frames": {
+     "robot0_agentview_left": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAFklEQVR4nGNk5+BkZmZmZmZm4eSEsgAECABdJHW2ewAAAABJRU5ErkJggg==",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     },
+     "robot0_eye_in_hand": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGPk4ORiZmZmZmZm4eTkhLAABD4AYEo0KeMAAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     }
+    },
+    "instruction": "close the fridge",
+    "sim_time": 0.05,
+    "state": {
+     "robot0_base_pos": [
+      -0.7994314252534475,
+      -1.321858995628145,
+      -0.24586162209524853
+     ],
+     "robot0_gripper_qpos": [
+      0.4229452380655215,
+      1.1385465324896427
+     ]
+    },
+    "step_index": 1
+   },
+   "step_index": 0,
+   "success": false
+  },
+  {
+   "executed_action": [
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5
+   ],
+   "native_reward": 0.0,
+   "observation": {
+    "frames": {
+     "robot0_agentview_left": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGPk4xdgZmZmZmZm4eTkhLAABYIAcjeagX8AAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     },
+     "robot0_eye_in_hand": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGPkFxBkZmZmZmZm4eTkhLAABbgAdRmTLbUAAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     }
+    },
+    "instruction": "close the fridge",
+    "sim_time": 0.1,
+    "state": {
+     "robot0_base_pos": [
+      -0.8044314252534475,
+      -1.326858995628145,
+      -0.25086162209524854
+     ],
+     "robot0_gripper_qpos": [
+      0.4179452380655215,
+      1.1335465324896428
+     ]
+    },
+    "step_index": 2
+   },
+   "step_index": 1,
+   "success": false
+  }
+ ],
+ "session_id": "fixture-session",
+ "termination": null
+}

@@ -1,0 +1,162 @@
+"""RoboCasa365 itself behind the server: headless rendering, reproducible seeded and exact-scene resets, snapshot and
+restore, and the replay of an official demonstration. Needs the kitchen assets and a renderer (``MUJOCO_GL=egl``);
+run with ``pytest -m live``. ``HALO_ROBOCASA_DEMO_DIR`` names a LeRobot dataset directory for the replay test."""
+
+import gzip
+import json
+import logging
+import os
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import pytest
+from halo_robocasa.protocol import EpisodeRequest, decode_frame
+from halo_robocasa.robocasa_simulator import RoboCasaSimulator
+from halo_robocasa.server import state_digest
+
+pytestmark = pytest.mark.live
+logger = logging.getLogger(__name__)
+
+CAMERAS = ("robot0_agentview_left", "robot0_agentview_right", "robot0_eye_in_hand")
+# robocasa.utils.lerobot_utils.ACTION_KEY_ORDERING_HDF5: where each LeRobot action component sits in env order.
+_ENV_SLICES = {
+    "end_effector_position": (0, 3),
+    "end_effector_rotation": (3, 6),
+    "gripper_close": (6, 7),
+    "base_motion": (7, 11),
+    "control_mode": (11, 12),
+}
+
+
+def request(seed=3, scene=None, task="CloseFridge", initial_state=None):
+    return EpisodeRequest(
+        episode_id=f"live-{seed}",
+        task=task,
+        scene_split="pretrain",
+        seed=seed,
+        horizon=900,
+        cameras=CAMERAS,
+        image_height=128,
+        image_width=128,
+        scene=scene,
+        state_keys=(
+            "robot0_base_pos",
+            "robot0_base_quat",
+            "robot0_base_to_eef_pos",
+            "robot0_base_to_eef_quat",
+            "robot0_gripper_qpos",
+        ),
+        record_video=False,
+        initial_state=initial_state,
+    )
+
+
+@pytest.fixture(scope="module")
+def simulator():
+    instance = RoboCasaSimulator(request(), video_dir=None)
+    yield instance
+    instance.close()
+
+
+def test_headless_render_and_action_space(simulator):
+    started = simulator.start(request())
+    frames = {camera: decode_frame(payload) for camera, payload in started.observation["frames"].items()}
+    assert set(frames) == set(CAMERAS)
+    for frame in frames.values():
+        assert frame.shape == (128, 128, 3) and frame.std() > 5, "a blank frame means the renderer did not run"
+    assert simulator.action_dim == 12 and simulator.action_parts == ("right", "right_gripper", "base", "torso", "mode")
+    assert simulator.control_frequency_hz == 20.0
+    assert started.observation["instruction"]
+    assert len(started.observation["state"]["robot0_base_to_eef_quat"]) == 4
+
+
+def test_seeded_reset_reproduces_scene_state_and_pixels(simulator):
+    first = simulator.start(request(seed=11))
+    simulator.start(request(seed=12))
+    again = simulator.start(request(seed=11))
+    assert state_digest(first.initial_state) == state_digest(again.initial_state)
+    assert first.observation["frames"] == again.observation["frames"]
+    assert first.scene["layout_id"] == again.scene["layout_id"]
+
+
+def test_exact_scene_rebuild_from_ep_meta_and_initial_state(simulator):
+    drawn = simulator.start(request(seed=21))
+    same_kitchen = simulator.start(request(seed=999, scene=drawn.scene))
+    assert same_kitchen.scene["layout_id"] == drawn.scene["layout_id"]
+    assert same_kitchen.scene["style_id"] == drawn.scene["style_id"]
+    rebuilt = simulator.start(request(seed=999, scene=drawn.scene, initial_state=drawn.initial_state))
+    assert state_digest(rebuilt.initial_state) == state_digest(drawn.initial_state)
+    differences = {
+        camera: np.abs(
+            decode_frame(rebuilt.observation["frames"][camera]).astype(int)
+            - decode_frame(drawn.observation["frames"][camera]).astype(int)
+        )
+        for camera in CAMERAS
+    }
+    report = {camera: (int(d.max()), float(d.mean()), float((d > 0).mean())) for camera, d in differences.items()}
+    # A rebuilt kitchen renders the same physical state; the frames are compared, not required bit-equal.
+    assert all(mean < 8.0 for _, mean, _ in report.values()), report
+    logger.info("rebuilt-scene frame difference (max, mean, changed fraction): %s", report)
+
+
+def test_snapshot_restores_the_exact_state_and_close_continuation(simulator):
+    simulator.start(request(seed=5))
+    rng = np.random.default_rng(0)
+    actions = np.clip(rng.normal(scale=0.3, size=(6, 12)), -1, 1)
+    actions[:, 10] = 0.0
+    actions[:, 11] = -1.0
+    for action in actions[:3]:
+        simulator.step(action)
+    snapshot = simulator.snapshot()
+    first = [simulator.step(action).observation for action in actions[3:]]
+    restored = simulator.restore(snapshot, step_index=3)
+    assert restored["step_index"] == 3
+    np.testing.assert_array_equal(simulator.snapshot(), snapshot)
+    second = [simulator.step(action).observation for action in actions[3:]]
+    # MuJoCo's state round-trips exactly; robosuite's controllers keep goals outside it, so later steps agree closely
+    # rather than bit for bit (0.0026 over three steps on CloseFridge).
+    drift = max(
+        float(np.max(np.abs(np.subtract(a["state"][key], b["state"][key]))))
+        for a, b in zip(first, second, strict=True)
+        for key in a["state"]
+    )
+    assert drift < 1e-2, drift
+    logger.info("state drift after restore over 3 steps: %s", drift)
+
+
+def _demo_dir() -> Path:
+    path = os.environ.get("HALO_ROBOCASA_DEMO_DIR")
+    if not path:
+        pytest.skip("HALO_ROBOCASA_DEMO_DIR names no LeRobot dataset to replay")
+    return Path(path)
+
+
+def test_official_demonstration_ends_in_success_and_replays():
+    dataset = _demo_dir()
+    meta = json.loads((dataset / "extras" / "dataset_meta.json").read_text())
+    modality = json.loads((dataset / "meta" / "modality.json").read_text())["action"]
+    episode = dataset / "extras" / "episode_000000"
+    states = np.load(episode / "states.npz")["states"]
+    scene = json.loads((episode / "ep_meta.json").read_text())
+    model_xml = gzip.decompress((episode / "model.xml.gz").read_bytes()).decode()
+    lerobot_actions = np.stack(
+        pq.read_table(dataset / "data" / "chunk-000" / "episode_000000.parquet")["action"].to_pylist()
+    )
+    actions = np.zeros_like(lerobot_actions, dtype=np.float64)
+    for key, (start, stop) in _ENV_SLICES.items():
+        actions[:, start:stop] = lerobot_actions[:, modality[key]["start"] : modality[key]["end"]]
+    assert len(actions) == len(states)
+
+    task = meta["env_args"]["env_name"]
+    replayer = RoboCasaSimulator(request(task=task), video_dir=None)
+    try:
+        report = replayer.replay(model_xml, scene, states, actions, tolerance=1e-3)
+    finally:
+        replayer.close()
+    assert report["compared_states"] == len(states) - 1
+    assert report["final_state_success"], report
+    assert report["irregular_intervals"] <= 1, report
+    # Open-loop replay drifts as RoboCasa's own playback does (contact dynamics, no recorded warm start), so its
+    # success is reported, not required.
+    logger.info("open-loop replay of episode 0: %s", report)

@@ -2,7 +2,8 @@
 
 Halo's robot post-training stores every episode as one versioned record, whatever produced it: a RoboCasa365
 demonstration, a policy rollout, or a rollout with corrective feedback. SFT, RL and evaluation read the same
-record, so a trajectory collected for evaluation can train a policy without conversion.
+record, so a trajectory collected for evaluation can train a policy without conversion. The simulator runs in
+its own environment behind an HTTP server: [RoboCasa simulator server](robocasa-simulator.md).
 
 ## Episode records
 
