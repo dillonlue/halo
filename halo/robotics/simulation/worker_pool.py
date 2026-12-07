@@ -1,0 +1,272 @@
+"""A pool of simulator servers, launched as local processes or given as endpoints, that runs episodes within their
+session slots and reruns an episode from its spec when its worker dies. Only specs, actions and observations cross a
+process boundary, never a live simulator."""
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import aiohttp
+
+from halo.robotics.artifacts import ImageStore
+from halo.robotics.schema import EpisodeSpec
+from halo.robotics.simulation.client import SessionLost, SimulatorClient, SimulatorError, SimulatorSession
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SimulatorLaunch:
+    """How to start local workers: ``command`` runs one server (``--host``, ``--port 0`` and ``--max-sessions`` are
+    appended) and prints its ``{"event": "ready", ...}`` line on stdout. ``egl_devices`` are spread over the workers
+    as ``MUJOCO_EGL_DEVICE_ID``; each must be visible to the worker."""
+
+    command: tuple[str, ...]
+    num_workers: int
+    sessions_per_worker: int = 1
+    host: str = "127.0.0.1"
+    env: Mapping[str, str] = field(default_factory=dict)
+    egl_devices: tuple[int, ...] = ()
+    startup_timeout_s: float = 600.0
+
+    def __post_init__(self):
+        if not self.command or self.num_workers < 1 or self.sessions_per_worker < 1:
+            raise ValueError("SimulatorLaunch needs a command, at least one worker and at least one session each")
+
+
+@dataclass
+class _Worker:
+    index: int
+    client: SimulatorClient
+    process: asyncio.subprocess.Process | None = None
+    # Reads the process's stdout after its ready line, so a server that prints never blocks on a full pipe.
+    stdout_drain: asyncio.Task | None = None
+    restarts: int = 0
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+class EpisodeFailed(RuntimeError):
+    """An episode could not finish in ``max_episode_attempts`` attempts because its workers kept dying."""
+
+
+class SimulatorWorkerPool:
+    """Use as ``async with SimulatorWorkerPool(...) as pool``. Give ``endpoints`` for servers someone else runs, or
+    ``launch`` for workers the pool starts, restarts and stops."""
+
+    def __init__(
+        self,
+        images: ImageStore,
+        *,
+        endpoints: Sequence[str] = (),
+        sessions_per_endpoint: int = 1,
+        launch: SimulatorLaunch | None = None,
+        request_timeout_s: float = 300.0,
+        max_episode_attempts: int = 3,
+    ):
+        if bool(endpoints) == (launch is not None):
+            raise ValueError("give either endpoints or a launch, not both and not neither")
+        if max_episode_attempts < 1:
+            raise ValueError("max_episode_attempts must be at least 1")
+        self.images = images
+        self._endpoints = tuple(endpoints)
+        self._sessions_per_endpoint = sessions_per_endpoint
+        self._launch = launch
+        self._request_timeout_s = request_timeout_s
+        self.max_episode_attempts = max_episode_attempts
+        self._http: aiohttp.ClientSession | None = None
+        self._workers: list[_Worker] = []
+        self._slots: asyncio.Queue[_Worker] = asyncio.Queue()
+
+    @property
+    def capacity(self) -> int:
+        per_worker = self._launch.sessions_per_worker if self._launch else self._sessions_per_endpoint
+        return len(self._workers) * per_worker
+
+    async def __aenter__(self) -> "SimulatorWorkerPool":
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc_info) -> None:
+        await self.close()
+
+    async def start(self) -> None:
+        # One connection per request: a restarted worker must never be reached through a pooled socket to the dead one.
+        self._http = aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=0, force_close=True))
+        try:
+            if self._launch is None:
+                for index, endpoint in enumerate(self._endpoints):
+                    self._workers.append(_Worker(index, self._client(endpoint)))
+            else:
+                await self._spawn_workers(self._launch.num_workers)
+            await asyncio.gather(*(worker.client.verify_identity() for worker in self._workers))
+        except BaseException:
+            await self.close()
+            raise
+        per_worker = self._launch.sessions_per_worker if self._launch else self._sessions_per_endpoint
+        for _ in range(per_worker):
+            for worker in self._workers:
+                self._slots.put_nowait(worker)
+
+    async def _spawn_workers(self, count: int) -> None:
+        """Launches ``count`` workers into :attr:`_workers`. When one fails, the launches still pending are cancelled,
+        each stopping its own process, and every worker already up stays tracked so :meth:`close` stops it."""
+        spawns = [asyncio.create_task(self._spawn(index)) for index in range(count)]
+        try:
+            await asyncio.gather(*spawns)
+        finally:
+            for spawn in spawns:
+                spawn.cancel()
+            await asyncio.gather(*spawns, return_exceptions=True)
+            self._workers = [spawn.result() for spawn in spawns if not spawn.cancelled() and spawn.exception() is None]
+
+    def _client(self, base_url: str) -> SimulatorClient:
+        assert self._http is not None
+        return SimulatorClient(base_url, self._http, self.images, request_timeout_s=self._request_timeout_s)
+
+    async def _spawn(self, index: int) -> _Worker:
+        launch = self._launch
+        assert launch is not None
+        env = {**os.environ, **launch.env}
+        if launch.egl_devices:
+            env["MUJOCO_EGL_DEVICE_ID"] = str(launch.egl_devices[index % len(launch.egl_devices)])
+        process = await asyncio.create_subprocess_exec(
+            *launch.command,
+            "--host",
+            launch.host,
+            "--port",
+            "0",
+            "--max-sessions",
+            str(launch.sessions_per_worker),
+            stdout=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        try:
+            ready = await asyncio.wait_for(self._read_ready(process), launch.startup_timeout_s)
+        except BaseException:
+            await self._stop_process(process)
+            raise
+        logger.info("simulator worker %d ready on %s:%s (pid %s)", index, ready["host"], ready["port"], process.pid)
+        return _Worker(
+            index,
+            self._client(f"http://{ready['host']}:{ready['port']}"),
+            process,
+            stdout_drain=asyncio.create_task(self._log_stdout(index, process)),
+        )
+
+    @staticmethod
+    async def _read_ready(process: asyncio.subprocess.Process) -> dict[str, Any]:
+        assert process.stdout is not None
+        while line := await process.stdout.readline():
+            with contextlib.suppress(json.JSONDecodeError):
+                message = json.loads(line)
+                if isinstance(message, dict) and message.get("event") == "ready":
+                    return message
+        raise RuntimeError(f"simulator worker exited with status {await process.wait()} before it was ready")
+
+    @staticmethod
+    async def _log_stdout(index: int, process: asyncio.subprocess.Process) -> None:
+        """Logs what worker ``index`` prints on stdout after its ready line, until the process closes it."""
+        assert process.stdout is not None
+        while chunk := await process.stdout.read(1 << 16):
+            for line in chunk.decode(errors="replace").splitlines():
+                logger.info("simulator worker %d: %s", index, line)
+
+    @staticmethod
+    async def _stop_process(process: asyncio.subprocess.Process, grace_s: float = 10.0) -> None:
+        if process.returncode is not None:
+            return
+        process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), grace_s)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+
+    async def _recover(self, worker: _Worker, session_id: str) -> None:
+        """Brings ``worker`` back after losing ``session_id``. A server still up must answer again and close the
+        session, which a creation whose answer was lost leaves holding a slot. A launched worker whose process died,
+        or that does not answer that close in time, is stopped and respawned, and the session dies with it."""
+        async with worker.lock:
+            if worker.process is None:
+                await worker.client.close(session_id)
+                return
+            if worker.process.returncode is None:
+                try:
+                    await worker.client.close(session_id)
+                    return
+                except SessionLost as error:
+                    logger.warning("simulator worker %d stopped answering (%s); restarting it", worker.index, error)
+                    await self._stop_process(worker.process)
+            if worker.stdout_drain is not None:
+                worker.stdout_drain.cancel()
+            fresh = await self._spawn(worker.index)
+            # Owned before the identity check awaits, so close() stops it if the episode is cancelled meanwhile.
+            worker.client, worker.process, worker.stdout_drain = fresh.client, fresh.process, fresh.stdout_drain
+            worker.restarts += 1
+            try:
+                await fresh.client.verify_identity()
+            except BaseException:
+                await self._stop_process(fresh.process)
+                raise
+            logger.warning("restarted simulator worker %d (restart %d)", worker.index, worker.restarts)
+
+    async def run_episode[T](
+        self,
+        spec: EpisodeSpec,
+        play: Callable[[SimulatorClient, SimulatorSession], Awaitable[T]],
+        **start_kwargs: Any,
+    ) -> T:
+        """Starts ``spec`` on a free worker, awaits ``play(client, session)`` and always closes the session, also one
+        whose creation answer was lost. A lost session runs the episode again from the start on a recovered worker, at
+        most ``max_episode_attempts`` times; every attempt must start from the same initial state digest."""
+        first_digest = None
+        for attempt in range(1, self.max_episode_attempts + 1):
+            worker = await self._slots.get()
+            session_id = uuid.uuid4().hex
+            try:
+                try:
+                    session = await worker.client.start(spec, session_id=session_id, **start_kwargs)
+                    if first_digest is None:
+                        first_digest = session.initial_state_digest
+                    elif session.initial_state_digest != first_digest:
+                        raise RuntimeError(
+                            f"episode {spec.episode_id} restarted from state {session.initial_state_digest}, not the "
+                            f"{first_digest} its first attempt started from; its seed or initial state no longer "
+                            "reproduces its start"
+                        )
+                    return await play(worker.client, session)
+                finally:
+                    try:
+                        await worker.client.close(session_id)
+                    except SimulatorError as close_error:
+                        # The attempt's own result or error stands; a worker that stopped answering is recovered when
+                        # this slot's next start finds it lost.
+                        logger.warning("closing session %s of %s failed: %s", session_id, spec.episode_id, close_error)
+            except SessionLost as error:
+                logger.warning("episode %s lost its worker on attempt %d: %s", spec.episode_id, attempt, error)
+                try:
+                    await self._recover(worker, session_id)
+                except Exception as recovery_error:
+                    logger.error("simulator worker %d did not recover: %s", worker.index, recovery_error)
+                    raise EpisodeFailed(f"worker {worker.index} for {spec.episode_id} did not recover") from error
+            finally:
+                self._slots.put_nowait(worker)
+        raise EpisodeFailed(f"episode {spec.episode_id} lost its worker {self.max_episode_attempts} times")
+
+    async def close(self) -> None:
+        await asyncio.gather(
+            *(self._stop_process(w.process) for w in self._workers if w.process is not None), return_exceptions=True
+        )
+        drains = [w.stdout_drain for w in self._workers if w.stdout_drain is not None]
+        for drain in drains:
+            drain.cancel()
+        await asyncio.gather(*drains, return_exceptions=True)
+        if self._http is not None:
+            await self._http.close()
+            self._http = None

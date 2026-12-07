@@ -1,0 +1,524 @@
+"""The simulator client and worker pool against the real halo-robocasa HTTP server running a fake simulator in its own
+process: the committed wire fixtures decode, steps are idempotent, a killed worker is restarted and its episode runs
+again from the same state, and sessions never exceed the pool's slots."""
+
+import asyncio
+import hashlib
+import json
+import os
+import signal
+import sys
+from types import SimpleNamespace
+
+import aiohttp
+import numpy as np
+import pytest
+from aiohttp import web
+
+from halo.robotics.artifacts import ImageStore
+from halo.robotics.schema import EpisodeSpec
+from halo.robotics.simulation import worker_pool
+from halo.robotics.simulation.client import (
+    SIMULATOR_PROTOCOL_VERSION,
+    SIMULATOR_SERVER_NAME,
+    InvalidAction,
+    SessionLost,
+    SimulatorBusy,
+    SimulatorClient,
+    SimulatorError,
+    decode_wire_array,
+    decode_wire_observation,
+)
+from halo.robotics.simulation.worker_pool import EpisodeFailed, SimulatorLaunch, SimulatorWorkerPool, _Worker
+from tests.common.repo import REPO_ROOT
+
+PACKAGE = REPO_ROOT / "packages" / "halo-robocasa"
+WIRE = PACKAGE / "tests" / "fixtures" / "wire"
+CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
+
+
+def _fixture(name: str) -> dict:
+    return json.loads((WIRE / f"{name}.json").read_text())
+
+
+def _launch(num_workers=2, success_at=3, *serve_args: str) -> SimulatorLaunch:
+    return SimulatorLaunch(
+        command=(
+            sys.executable,
+            str(PACKAGE / "tests" / "serve_fake.py"),
+            "--success-at",
+            str(success_at),
+            *serve_args,
+        ),
+        num_workers=num_workers,
+        env={"PYTHONPATH": f"{PACKAGE / 'src'}:{PACKAGE / 'tests'}"},
+        startup_timeout_s=60,
+    )
+
+
+def _spec(seed=5, horizon=6) -> EpisodeSpec:
+    return EpisodeSpec(
+        episode_id=f"episode-{seed}",
+        task="CloseFridge",
+        scene_split="pretrain",
+        seed=seed,
+        horizon=horizon,
+        cameras=CAMERAS,
+        image_height=2,
+        image_width=3,
+    )
+
+
+def test_client_constants_match_the_server_identity_fixture():
+    identity = _fixture("server_identity")
+    assert identity == {"name": SIMULATOR_SERVER_NAME, "protocol_version": SIMULATOR_PROTOCOL_VERSION}
+
+
+def test_wire_fixtures_decode_into_records(tmp_path):
+    images = ImageStore(tmp_path)
+    session = _fixture("session_response")
+    observation = decode_wire_observation(session["observation"], CAMERAS, images)
+    assert observation.step_index == 0 and [i.camera for i in observation.images] == list(CAMERAS)
+    assert all(images.get(ref).shape == (2, 3, 3) for ref in observation.images)
+    assert set(observation.state) == {"robot0_base_pos", "robot0_gripper_qpos"}
+
+    step = _fixture("step_response")
+    assert [r["step_index"] for r in step["results"]] == [0, 1]
+    after = decode_wire_observation(step["results"][1]["observation"], CAMERAS, images)
+    assert after.step_index == 2
+
+    success = _fixture("success_response")
+    assert success["termination"] == {"reason": "success", "step_index": 2}
+    snapshot = _fixture("state_response")
+    state = decode_wire_array(snapshot["state"])
+    assert snapshot["step_index"] == 2 and state[0] == 2.0
+    assert hashlib.sha256(state.astype("<f8").tobytes()).hexdigest() == snapshot["digest"]
+    arrays = _fixture("replay_request_arrays")
+    np.testing.assert_array_equal(decode_wire_array(arrays["states"]), np.arange(6.0).reshape(2, 3))
+
+
+async def _play_to_end(client, session, actions_per_step=2, value=0.1):
+    steps, request = [], 0
+    while True:
+        request += 1
+        batch = await client.step(
+            session,
+            np.full((actions_per_step, 12), value),
+            request_id=f"{session.session_id}-{request}",
+            policy_version=1,
+        )
+        steps.extend(batch.steps)
+        if batch.done:
+            return steps, batch.termination
+
+
+def test_pool_runs_an_episode_to_native_success(tmp_path):
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            return await pool.run_episode(_spec(), _play_to_end)
+
+    steps, termination = asyncio.run(run())
+    assert [s.step_index for s in steps] == [0, 1, 2]
+    assert termination.reason == "success" and termination.step_index == 2
+    assert steps[-1].success and steps[-1].observation.step_index == 3
+
+
+def test_a_retried_request_id_does_not_run_the_action_twice(tmp_path):
+    async def play(client, session):
+        first = await client.step(session, np.zeros((1, 12)), request_id="same", policy_version=None)
+        again = await client.step(session, np.zeros((1, 12)), request_id="same", policy_version=None)
+        after = await client.step(session, np.zeros((1, 12)), request_id="next", policy_version=None)
+        return first, again, after
+
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            return await pool.run_episode(_spec(), play)
+
+    first, again, after = asyncio.run(run())
+    assert first == again
+    assert after.steps[0].step_index == 1
+
+
+def test_invalid_actions_and_busy_servers_raise_typed_errors(tmp_path):
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            client = pool._workers[0].client
+            client.busy_attempts, client.busy_backoff_s = 2, 0.01
+            session = await client.start(_spec(), session_id="first")
+            with pytest.raises(SimulatorBusy):
+                await client.start(_spec(seed=6), session_id="second")
+            with pytest.raises(InvalidAction):
+                await client.step(session, np.full((1, 12), 3.0), request_id="bad", policy_version=None)
+            await client.close(session.session_id)
+
+    asyncio.run(run())
+
+
+def test_a_start_on_a_busy_server_waits_for_a_slot_to_free(tmp_path):
+    """A slot held by a session the pool does not count, such as one whose close is still on its way, frees soon."""
+
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            client = pool._workers[0].client
+            client.busy_backoff_s = 0.05
+            await client.start(_spec(), session_id="held")
+
+            async def close_soon():
+                await asyncio.sleep(0.2)
+                await client.close("held")
+
+            closing = asyncio.create_task(close_soon())
+            session = await client.start(_spec(seed=6), session_id="waiting")
+            await closing
+            return session.session_id
+
+    assert asyncio.run(run()) == "waiting"
+
+
+def test_a_killed_worker_is_restarted_and_the_episode_reruns_from_the_same_state(tmp_path):
+    attempts = []
+
+    async def play(client, session):
+        attempts.append(session.initial_state_digest)
+        if len(attempts) == 1:
+            worker = next(w for w in pool._workers if w.client is client)
+            os.kill(worker.process.pid, signal.SIGKILL)
+            await worker.process.wait()
+        return await _play_to_end(client, session)
+
+    async def run():
+        nonlocal pool
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            result = await pool.run_episode(_spec(), play)
+            return result, pool._workers[0].restarts
+
+    pool = None
+    (steps, termination), restarts = asyncio.run(run())
+    assert restarts == 1
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert termination.reason == "success" and [s.step_index for s in steps] == [0, 1, 2]
+
+
+@pytest.mark.parametrize("closes_lost", [0, 1], ids=["close-arrives", "first-close-lost"])
+def test_a_session_whose_creation_answer_was_lost_is_closed_before_its_slot_is_reused(
+    tmp_path, monkeypatch, closes_lost
+):
+    """The server starts the session but its answer never arrives, and in the second case neither does the first
+    close. The rerun must find the worker's one slot free, not taken by the session it never heard of."""
+    real_call = SimulatorClient._call
+    lost = {"creations": 1, "closes": closes_lost}
+    created = []
+
+    async def lossy_call(self, method, path, body=None):
+        if method == "DELETE" and created and lost["closes"]:
+            lost["closes"] -= 1
+            raise SessionLost(f"{method} {path}: connection reset", code="unreachable", status=0)
+        payload = await real_call(self, method, path, body)
+        if (method, path) == ("POST", "sessions") and lost["creations"]:
+            lost["creations"] -= 1
+            created.append(payload["session_id"])
+            raise SessionLost(f"{method} {path}: answer cut off", code="unreachable", status=0)
+        return payload
+
+    monkeypatch.setattr(SimulatorClient, "_call", lossy_call)
+
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            result = await pool.run_episode(_spec(), _play_to_end)
+            return result, await pool._workers[0].client.health()
+
+    (steps, termination), health = asyncio.run(run())
+    assert len(created) == 1 and lost == {"creations": 0, "closes": 0}
+    assert termination.reason == "success" and [s.step_index for s in steps] == [0, 1, 2]
+    assert health["sessions"] == 0
+
+
+def test_a_worker_that_stops_answering_is_respawned_and_the_episode_reruns(tmp_path):
+    """The first server hangs inside a step. Every request to it times out, and the close the pool sends to recover it
+    waits behind that step too, so the pool must stop and respawn the worker rather than wait or fail the episode."""
+
+    async def run():
+        launch = _launch(1, 3, "--hang-once", str(tmp_path / "hung"))
+        async with SimulatorWorkerPool(ImageStore(tmp_path / "images"), launch=launch, request_timeout_s=1.0) as pool:
+            result = await pool.run_episode(_spec(), _play_to_end)
+            return result, pool._workers[0].restarts
+
+    (steps, termination), restarts = asyncio.run(run())
+    assert restarts == 1 and (tmp_path / "hung").exists()
+    assert termination.reason == "success" and [s.step_index for s in steps] == [0, 1, 2]
+
+
+def test_a_worker_that_prints_a_lot_keeps_answering(tmp_path, caplog):
+    """Each step prints 256 KiB, four times what an unread pipe holds."""
+
+    async def run():
+        launch = _launch(1, 3, "--stdout-bytes-per-step", str(256 * 1024))
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=launch, request_timeout_s=5.0) as pool:
+            return await pool.run_episode(_spec(), _play_to_end)
+
+    with caplog.at_level("INFO", logger=worker_pool.__name__):
+        steps, termination = asyncio.run(run())
+    assert termination.reason == "success" and len(steps) == 3
+    assert any(record.getMessage().startswith("simulator worker 0: ....") for record in caplog.records)
+
+
+def test_a_close_that_fails_leaves_the_episode_result_standing(tmp_path, monkeypatch, caplog):
+    real_close = SimulatorClient.close
+
+    async def close_then_fail(self, session_id):
+        await real_close(self, session_id)
+        raise SimulatorError("writing the video failed", code="simulator_error", status=500)
+
+    monkeypatch.setattr(SimulatorClient, "close", close_then_fail)
+
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            return await pool.run_episode(_spec(), _play_to_end)
+
+    steps, termination = asyncio.run(run())
+    assert termination.reason == "success" and len(steps) == 3
+    assert "writing the video failed" in caplog.text
+
+
+@pytest.mark.parametrize("identity_check", ["refused", "cancelled"])
+def test_a_replacement_worker_is_stopped_when_its_identity_check_does_not_pass(tmp_path, monkeypatch, identity_check):
+    """The episode's worker dies, and its replacement's identity check is refused or the episode is cancelled while
+    it waits. The replacement process must not keep running."""
+    processes = []
+
+    class ScriptedClient:
+        def __init__(self, generation, checking):
+            self.generation, self.checking = generation, checking
+
+        async def verify_identity(self):
+            if self.generation == 0:
+                return {}
+            self.checking.set()
+            if identity_check == "refused":
+                raise RuntimeError("the replacement speaks protocol '0.9'")
+            await asyncio.Event().wait()
+
+        async def start(self, spec, *, session_id, **kwargs):
+            return SimpleNamespace(session_id=session_id, initial_state_digest="a" * 64)
+
+        async def close(self, session_id):
+            return None
+
+    async def lose_the_worker(client, session):
+        await processes[0].wait()
+        raise SessionLost("the worker died", code="unreachable", status=0)
+
+    async def run():
+        checking = asyncio.Event()
+        pool = SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1))
+
+        async def spawn(index):
+            script = "pass" if not processes else "import time; time.sleep(600)"
+            processes.append(await asyncio.create_subprocess_exec(sys.executable, "-c", script))
+            return _Worker(index, ScriptedClient(len(processes) - 1, checking), processes[-1])
+
+        monkeypatch.setattr(pool, "_spawn", spawn)
+        try:
+            async with pool:
+                episode = asyncio.create_task(pool.run_episode(_spec(), lose_the_worker))
+                await checking.wait()
+                if identity_check == "cancelled":
+                    episode.cancel()
+                with pytest.raises((EpisodeFailed, asyncio.CancelledError)):
+                    await episode
+                return processes[1].returncode
+        finally:
+            for process in processes:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+
+    assert asyncio.run(run()) is not None
+
+
+def test_concurrent_episodes_never_exceed_the_session_slots(tmp_path):
+    live, peak = 0, 0
+
+    async def play(client, session):
+        nonlocal live, peak
+        live += 1
+        peak = max(peak, live)
+        try:
+            await asyncio.sleep(0.05)
+            return await _play_to_end(client, session)
+        finally:
+            live -= 1
+
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=2)) as pool:
+            assert pool.capacity == 2
+            return await asyncio.gather(*(pool.run_episode(_spec(seed=s), play) for s in range(6)))
+
+    results = asyncio.run(run())
+    assert len(results) == 6 and all(termination.reason == "success" for _, termination in results)
+    assert peak == 2
+
+
+def test_a_recorded_episode_without_a_seed_starts_from_its_initial_state(tmp_path):
+    """A demonstration's EpisodeSpec has a scene and no seed; the server starts it from the initial state given."""
+    recorded = EpisodeSpec(
+        episode_id="demo-0",
+        task="CloseFridge",
+        scene_split="pretrain",
+        seed=None,
+        horizon=6,
+        cameras=CAMERAS,
+        image_height=2,
+        image_width=3,
+        scene={"layout_id": 4, "style_id": 2, "lang": "close the fridge"},
+    )
+    initial_state = np.arange(6, dtype=np.float64)
+
+    async def keep_the_session(client, session):
+        return session
+
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            session = await pool.run_episode(recorded, keep_the_session, initial_state=initial_state)
+            report = await pool._workers[0].client.replay(
+                recorded,
+                model_xml="<mujoco/>",
+                scene=recorded.scene,
+                states=np.zeros((2, 7)),
+                actions=np.zeros((1, 12)),
+                tolerance=1e-3,
+            )
+            return session, report
+
+    session, report = asyncio.run(run())
+    assert session.initial_state_digest == hashlib.sha256(initial_state.astype("<f8").tobytes()).hexdigest()
+    assert session.scene == recorded.scene and report["final_state_success"]
+
+
+def test_an_answer_cut_off_mid_body_is_retried_with_the_same_request_id(tmp_path):
+    answer = {"request_id": "r1", "session_id": "s", "policy_version": None, "results": [], "done": False}
+    received = []
+
+    async def answer_half_the_first_time(reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+        length = int(head.split("content-length:")[1].split("\r\n")[0])
+        received.append(json.loads(await reader.readexactly(length)))
+        body = json.dumps({**answer, "termination": None}).encode()
+        sent = body[: len(body) // 2] if len(received) == 1 else body
+        writer.write(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode() + sent)
+        await writer.drain()
+        writer.close()
+
+    async def run():
+        server = await asyncio.start_server(answer_half_the_first_time, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession() as http:
+                client = SimulatorClient(f"http://127.0.0.1:{port}", http, ImageStore(tmp_path))
+                session = SimpleNamespace(session_id="s", episode=_spec())
+                return await client.step(session, np.zeros((1, 12)), request_id="r1", policy_version=None)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    batch = asyncio.run(run())
+    assert batch.request_id == "r1" and batch.steps == ()
+    assert [request["request_id"] for request in received] == ["r1", "r1"]
+
+
+def test_a_failed_launch_stops_the_workers_already_up_and_cancels_the_rest(tmp_path, monkeypatch):
+    """Worker 0 is up, worker 1 fails, worker 2 is still starting: start() raises with nothing left running."""
+    started, cancelled = [], []
+
+    async def run():
+        pool = SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=3))
+        first_up = asyncio.Event()
+
+        async def spawn(index):
+            if index == 0:
+                process = await asyncio.create_subprocess_exec(sys.executable, "-c", "import time; time.sleep(600)")
+                started.append(process)
+                first_up.set()
+                return _Worker(index, pool._client("http://127.0.0.1:9"), process)
+            if index == 1:
+                await first_up.wait()
+                raise RuntimeError("simulator worker exited with status 3 before it was ready")
+            try:
+                await asyncio.sleep(600)
+            except asyncio.CancelledError:
+                cancelled.append(index)
+                raise
+
+        monkeypatch.setattr(pool, "_spawn", spawn)
+        try:
+            with pytest.raises(RuntimeError, match="before it was ready"):
+                await pool.start()
+            return started[0].returncode, list(cancelled)
+        finally:
+            if started and started[0].returncode is None:
+                started[0].kill()
+                await started[0].wait()
+
+    returncode, cancelled_by_start = asyncio.run(run())
+    assert returncode is not None
+    assert cancelled_by_start == [2]
+
+
+def test_a_restart_that_reaches_another_state_closes_its_session(tmp_path, monkeypatch):
+    class DriftingServer:
+        """Its second start of the episode reaches another initial state."""
+
+        def __init__(self, base_url, http, images, **kwargs):
+            self.digests = iter(["a" * 64, "b" * 64])
+            self.started, self.closed = [], []
+
+        async def verify_identity(self):
+            return {}
+
+        async def start(self, spec, *, session_id, **kwargs):
+            self.started.append(session_id)
+            return SimpleNamespace(session_id=session_id, initial_state_digest=next(self.digests))
+
+        async def close(self, session_id):
+            self.closed.append(session_id)
+
+    async def lose_the_session(client, session):
+        raise SessionLost("the worker died", code="unreachable", status=0)
+
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), endpoints=["http://127.0.0.1:9"]) as pool:
+            with pytest.raises(RuntimeError, match="restarted from state"):
+                await pool.run_episode(_spec(), lose_the_session)
+            return pool._workers[0].client
+
+    monkeypatch.setattr(worker_pool, "SimulatorClient", DriftingServer)
+    server = asyncio.run(run())
+    assert len(server.started) == 2 and server.closed[-1] == server.started[-1]
+    assert set(server.closed) == set(server.started)
+
+
+def test_a_server_of_another_protocol_is_refused(tmp_path):
+    async def run():
+        async def older_server_info(_request):
+            return web.json_response({"name": SIMULATOR_SERVER_NAME, "protocol_version": "0.9"})
+
+        app = web.Application()
+        app.router.add_get("/v1/server_info", older_server_info)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession() as http:
+                client = SimulatorClient(f"http://127.0.0.1:{port}", http, ImageStore(tmp_path))
+                with pytest.raises(RuntimeError, match="protocol '0.9'"):
+                    await client.verify_identity()
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

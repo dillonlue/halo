@@ -81,6 +81,32 @@ The server enforces these rules:
   plain file name, and a server started without `--video-dir` refuses it. A close whose video write fails
   answers the error and closes the simulator instead of reusing it.
 
+## Client and worker pool
+
+`halo/robotics/simulation/` is the trainer's side. `SimulatorClient` checks a server's name and protocol
+version before use and refuses a mismatch. It stores every frame it receives in an `ImageStore` and returns
+`RobotObservation` records. A step that times out, loses its connection or gets an answer cut off mid-body
+is sent again with the same request id, so the server answers it from its cache. Error answers raise typed
+exceptions: `SimulatorBusy` (503), `SessionLost` (404, or no complete answer within `request_timeout_s`) and
+`InvalidAction` (422). A `start` or `replay` answered 503 is sent again after a backoff that doubles from
+`busy_backoff_s`, up to `busy_attempts` sends, before `SimulatorBusy` reaches the caller. A demonstration's
+`EpisodeSpec` has no seed, so it starts from the `initial_state` passed to `start`.
+
+`SimulatorWorkerPool` runs episodes over servers it launches (`SimulatorLaunch`: the command, the worker count,
+sessions per worker, and the EGL devices spread over the workers) or over endpoints someone else runs. When
+one launched worker fails to start, the pool stops the ones already up before it raises. After a worker's
+ready line the pool keeps reading its stdout into the log, so a server that prints never blocks on a full pipe.
+`run_episode(spec, play)` holds one session slot for the episode, so episodes beyond the slots wait. Each
+attempt names its session before asking for it and closes that id however the attempt ends, so a session whose
+creation answer was lost never keeps the slot; closing an id the server does not hold is not an error, and a
+close that fails is logged without replacing the attempt's own result or error. When a worker dies
+mid-episode, the pool restarts it if it launched it, and the episode runs again from its `EpisodeSpec`. A
+replacement whose identity check fails, or whose episode is cancelled during that check, is stopped. A worker
+still up must answer again and close the lost session before its slot is reused; a launched worker that does
+not answer that close in time is stopped and restarted like a dead one. The new start must reach the same
+initial-state digest, or the episode closes that session and raises. Only specs, actions and observations
+cross a process boundary.
+
 ## Action and observation layout
 
 The action is RoboCasa's PandaOmron vector in env order: end-effector position delta in the robot base frame
