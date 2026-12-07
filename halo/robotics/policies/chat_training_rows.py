@@ -1,6 +1,7 @@
 """A trajectory as chat SFT rows: one row per decision, the decision's prompt from :func:`decision_messages` and the
 demonstrated action chunk as the assistant turn, in the format Halo's VLM SFT path reads (``messages`` with
-``{"type": "image"}`` placeholders, ``images`` as file paths in placeholder order, ``tools`` as JSON)."""
+``{"type": "image"}`` placeholders, ``images`` as the frames in placeholder order, ``tools`` as JSON). Each frame is
+read back through the image store's digest check, so a row carries exactly the pixels its trajectory pins."""
 
 import json
 from collections.abc import Iterator
@@ -8,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from PIL import Image
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.policies.chat_policy import ChatPromptFormat, assistant_message, decision_messages
@@ -56,7 +58,8 @@ def chat_training_rows(
 ) -> Iterator[dict[str, Any]]:
     """One SFT row per demonstrated decision. Only demonstrations and successful recovery demonstrations are
     targets; a policy rollout is refused, since its actions are not known to be correct. Raises, naming the decision,
-    when a chunk has no target the policy would accept: robot tool calls past its decision budget."""
+    when a chunk has no target the policy would accept: robot tool calls past its decision budget. Raises when a
+    stored frame no longer holds the pixels its digest names."""
     if trajectory.source == "policy_rollout":
         raise ValueError(
             f"{trajectory.trajectory_id} is a policy rollout; SFT targets come from demonstrations (a successful "
@@ -75,6 +78,6 @@ def chat_training_rows(
             "trajectory_id": trajectory.trajectory_id,
             "step_index": decision.step_index,
             "messages": json.dumps([*messages, target]),
-            "images": [str(images.path(ref)) for ref in frames],
+            "images": [Image.fromarray(images.get(ref)) for ref in frames],
             "tools": json.dumps(list(ROBOT_TOOLS)) if prompt.action_format == "robot_tools" else None,
         }

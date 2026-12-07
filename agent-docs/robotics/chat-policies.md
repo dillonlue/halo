@@ -61,7 +61,7 @@ with the real processors.
 
 `chat_training_rows` (`chat_training_rows.py`) writes one row per decision of a demonstration, every
 `actions_per_decision` steps. Each row holds `messages` (JSON, with the demonstrated chunk as the assistant turn),
-`images` (frame paths in the image store, in placeholder order) and `tools` (JSON, for `robot_tools`). That is the
+`images` (the frames in placeholder order, each read back through the image store's digest check) and `tools` (JSON, for `robot_tools`). That is the
 format Halo's VLM SFT path reads. A `policy_rollout` is refused as an SFT source, because its actions are not
 known to be correct. Under `robot_tools`, a decision whose calls would pass the 64-step budget raises, naming its
 trajectory and step; fewer `actions_per_decision` fixes it. At the default of 8, a chunk with every part at full

@@ -214,6 +214,7 @@ changes.
 | `halo/robotics/` | `agent-docs/robotics/README.md` |
 | `halo/robotics/simulation/`, `packages/halo-robocasa/` | `agent-docs/robotics/robocasa-simulator.md` |
 | `halo/robotics/policies/{policy_base,chat_policy,chat_training_rows,action_tokens,robot_tools}.py` | `agent-docs/robotics/chat-policies.md` |
+| `halo/robotics/update_receipts.py` | `agent-docs/robotics/robocasa-sft.md` |
 | `halo/robotics/datasets/`, `halo/robotics/robocasa.py`, `packages/halo-robocasa/src/halo_robocasa/demonstrations.py` | `agent-docs/robotics/demonstrations.md` |
 | `halo/environments/{environment_base,registry}.py`, `halo/environments/episodes/{messages,episode_keys,turn_recovery,reasoning_effort}.py`, `halo/environments/tools/accounting.py`, `halo/environments/rollouts/episode_loop.py` | `agent-docs/training-methods/async-grpo/environments/{README,custom}.md`, `agent-docs/training-methods/async-grpo/{episodes,reasoning}.md` |
 | `halo/environments/episodes/episode_scoring.py` | `agent-docs/training-methods/grpo/rewards/README.md`, `agent-docs/training-methods/async-grpo/environments/custom.md` |

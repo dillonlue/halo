@@ -1,13 +1,14 @@
-"""A demonstration becomes one SFT row per decision whose prompt is what the policy sees at that step and whose target
-decodes back to the demonstrated chunk; rollouts are not SFT targets."""
+"""A demonstration becomes one SFT row per decision whose prompt is what the policy sees at that step, whose frames are
+the stored pixels after their digest check and whose target decodes back to the demonstrated chunk; rollouts are not
+SFT targets."""
 
 import dataclasses
 import json
 import math
-from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.datasets.robocasa_demonstrations import build_demonstration
@@ -39,8 +40,19 @@ def test_one_row_per_decision_with_the_policy_prompt(demonstration, action_forma
         placeholders = sum(
             p["type"] == "image" for m in messages if isinstance(m["content"], list) for p in m["content"]
         )
-        assert placeholders == len(row["images"]) == len(CAMERAS) and all(Path(p).is_file() for p in row["images"])
+        assert placeholders == len(row["images"]) == len(CAMERAS)
+        for image, ref in zip(row["images"], decision_messages(decision.context, prompt)[1], strict=True):
+            np.testing.assert_array_equal(np.asarray(image), images.get(ref))
         assert (row["tools"] is not None) == (action_format == "robot_tools")
+
+
+def test_a_frame_changed_in_the_store_is_refused(demonstration):
+    trajectory, images = demonstration
+    ref = trajectory.transitions[4].observation.image(CAMERAS[0])
+    Image.fromarray(255 - images.get(ref)).save(images.path(ref))
+    prompt = ChatPromptFormat("action_tokens", CAMERAS, ROBOCASA_STATE_KEYS, actions_per_decision=4)
+    with pytest.raises(ValueError, match="does not hold the frame"):
+        list(chat_training_rows(trajectory, prompt, images))
 
 
 def test_action_token_targets_decode_to_the_demonstrated_chunk(demonstration):
