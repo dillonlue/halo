@@ -1,0 +1,68 @@
+# Chat policies
+
+Qwen3.5-4B and Ministral 3 3B act on RoboCasa as chat models: each decision is one chat turn, rendered by the
+model's own processor and chat template, and answered with an action chunk. `halo/robotics/policies/` holds the
+policy interface, the two action formats and the training view. SFT rows and rollout prompts are built by the same
+function, so a policy trains on exactly the conditioning it acts on.
+
+## Policy interface
+
+`RobotPolicyBase` (`policy_base.py`) has two methods, and inference runs in workers between them:
+
+- `prepare(DecisionContext)` returns a `PreparedDecision`: the worker payload, the sha256 of the exact model input
+  (recorded as the decision's `conditioning_digest`) and, for a token policy, the rendered prompt ids.
+- `interpret(prepared, raw, policy_version, sampling)` returns a `PolicyOutput`. An output that does not decode is
+  recorded with `valid: false` and the reason, and no actions.
+
+A `DecisionContext` holds the instruction, the observations the policy is shown (the current one last), its earlier
+outputs in the episode and the feedback issued so far.
+
+## Prompt format
+
+`ChatPromptFormat` fixes how a decision is written: the cameras, the state vectors (written with a fixed number of
+decimals), `history` earlier observations, `actions_per_decision` and the action format. `decision_messages` turns a
+context into a system turn and one user turn holding the task, a label and an image per camera, the state, and the
+latest feedback. Images are placeholders until a consumer fills them: `with_images` puts decoded frames in for a
+processor, and `engine_messages` writes them as PNG `image_url` data URIs for a vLLM chat request.
+
+## Action formats
+
+- `action_tokens` (`action_tokens.py`): an `<actions>` block of one line per action, 12 integer bins per line. Bin
+  `b` of 256 decodes to `2b/255 - 1`, so a round trip moves an action by at most 1/255 per dimension. The gripper
+  and the control mode keep their side of 0: 256 bins have none at 0, and rounding a mode of 0 up would turn arm mode
+  into base mode. A bin must be ASCII digits; any other line makes the output invalid.
+- `robot_tools` (`robot_tools.py`): calls to `move_by`, `move_to` and `set_gripper` (Neso's robot tool names, with
+  metres and degrees in the robot base frame) plus `move_base`, which also raises or lowers the torso. Each call
+  expands into a 20 Hz chunk in which no step exceeds the controller's full-scale delta: 0.05 m and 0.5 rad per arm
+  step, 0.05 m and 0.075 rad per base step, 0.05 m per torso step, and ten steps for a gripper change, since
+  robosuite's `PandaGripper` moves its command 0.2 per step across [-1, 1]. A decision's calls expand to at most 64
+  steps, and a call that would pass that is refused before its chunk is built. A call must name a declared tool and
+  only its declared arguments, numbers as JSON numbers: a misspelled key, `true` or a string where a number belongs,
+  or a `move_base` that names no motion makes the whole output invalid instead of moving less than asked.
+  `parse_tool_calls` reads Qwen3.5's XML calls and Ministral 3's `[TOOL_CALLS]name[ARGS]{json}` calls from the
+  completion text. Every `<tool_call>` or `[TOOL_CALLS]` must begin a complete call, and every Qwen
+  `<parameter=...>` must close, so an answer cut off mid-call is invalid and none of its earlier calls run.
+
+`RobotToolCodec.encode` turns a demonstrated chunk into the calls that reproduce its net motion, for SFT targets. It
+keeps each part's net displacement, summed over every step, and the gripper change, not the per-step timing:
+robosuite's composite controller drives every part on every step, and the mode only sets how the arm goal updates.
+Those calls can take more steps than the chunk: a rotation on all three axes at once runs at most 0.5 rad per step
+in total, and the base, arm and gripper calls run one after another. `encode` refuses a chunk whose calls would
+expand past the 64 steps the policy decodes, so no target is one the policy would reject.
+
+## Prompt and training parity
+
+For Qwen3.5-4B at `851bf6e8` and Ministral 3 3B at `ef287ce8`, under both action formats, the prompt ids of a
+decision are the exact prefix of the SFT row for that decision, and the rendered completion decodes back to the
+same actions. Prompts render with `enable_thinking=False`. `tests/cpu/robotics/test_chat_policy.py` checks this
+with the real processors.
+
+## Training rows
+
+`chat_training_rows` (`chat_training_rows.py`) writes one row per decision of a demonstration, every
+`actions_per_decision` steps. Each row holds `messages` (JSON, with the demonstrated chunk as the assistant turn),
+`images` (frame paths in the image store, in placeholder order) and `tools` (JSON, for `robot_tools`). That is the
+format Halo's VLM SFT path reads. A `policy_rollout` is refused as an SFT source, because its actions are not
+known to be correct. Under `robot_tools`, a decision whose calls would pass the 64-step budget raises, naming its
+trajectory and step; fewer `actions_per_decision` fixes it. At the default of 8, a chunk with every part at full
+scale on every step still fits.

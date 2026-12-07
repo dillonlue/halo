@@ -1,0 +1,279 @@
+"""Qwen3.5 and Ministral 3 as robot policies: one decision is one chat turn, rendered by the model's own processor and
+chat template, answered with action tokens or robot tool calls. SFT rows and rollout prompts come from the same
+:func:`decision_messages`, so a policy trains on exactly the conditioning it acts on."""
+
+import base64
+import hashlib
+import io
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Literal, get_args
+
+import numpy as np
+from PIL import Image
+
+from halo.robotics.artifacts import ImageStore, canonical_json
+from halo.robotics.policies.action_tokens import ActionTokenCodec, DecodedActions
+from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
+from halo.robotics.policies.robot_tools import ROBOT_TOOLS, RobotToolCodec, RobotToolState
+from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
+from halo.robotics.schema import ImageRef, PolicyOutput
+
+ActionFormat = Literal["action_tokens", "robot_tools"]
+ToolCallSyntax = Literal["qwen_xml", "mistral"]
+
+_SYSTEM_PROMPTS: dict[ActionFormat, str] = {
+    "action_tokens": (
+        "You control a mobile manipulator in a kitchen at 20 Hz. Answer with the next actions only: "
+        "<actions>, then one line per action with 12 integers from 0 to {top} (end-effector position x y z, "
+        "rotation x y z, gripper, base forward left yaw, torso, mode), then </actions>. Gripper above the middle "
+        "closes; mode above the middle drives the base."
+    ),
+    "robot_tools": (
+        "You control a mobile manipulator in a kitchen. Use the robot tools to complete the task. Distances are metres "
+        "and degrees in the robot base frame: +x forward, +y left, +z up."
+    ),
+}
+# Qwen3.5's XML calls: <tool_call><function=NAME><parameter=KEY>VALUE</parameter>...</function></tool_call>.
+_QWEN_CALL = re.compile(r"<tool_call>\s*<function=([^>\s]+)>(.*?)</function>\s*</tool_call>", re.S)
+_QWEN_PARAMETER = re.compile(r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>", re.S)
+# Ministral 3's calls: [TOOL_CALLS]NAME[ARGS]{json}, repeated.
+_MISTRAL_CALL = re.compile(
+    r"\[TOOL_CALLS\]\s*([A-Za-z_][\w.]*)\s*\[ARGS\]\s*(\{.*?\})(?=\s*\[TOOL_CALLS\]|\s*$|</s>)", re.S
+)
+
+
+@dataclass(frozen=True)
+class ChatPromptFormat:
+    """How a decision is written as a chat turn. ``history`` earlier observations are shown before the current one;
+    state vectors are written with ``state_decimals`` decimals, so the text is a fixed function of the record."""
+
+    action_format: ActionFormat
+    cameras: tuple[str, ...]
+    state_keys: tuple[str, ...]
+    actions_per_decision: int = 8
+    history: int = 0
+    state_decimals: int = 4
+    bins: int = 256
+    system_prompt: str | None = None
+
+    def __post_init__(self):
+        if self.action_format not in get_args(ActionFormat):
+            raise ValueError(f"action_format {self.action_format!r} is not one of {list(get_args(ActionFormat))}")
+
+    def system_text(self) -> str:
+        if self.system_prompt is not None:
+            return self.system_prompt
+        return _SYSTEM_PROMPTS[self.action_format].format(top=self.bins - 1)
+
+
+def decision_messages(
+    context: DecisionContext, prompt: ChatPromptFormat
+) -> tuple[list[dict[str, Any]], list[ImageRef]]:
+    """The system and user turns of one decision, images as ``{"type": "image"}`` placeholders, and the frames that
+    fill them in order."""
+    content: list[dict[str, Any]] = [{"type": "text", "text": f"Task: {context.instruction}"}]
+    frames: list[ImageRef] = []
+    for observation in context.observations[-(prompt.history + 1) :]:
+        for camera in prompt.cameras:
+            content.append({"type": "text", "text": f"{camera} at step {observation.step_index}:"})
+            content.append({"type": "image"})
+            frames.append(observation.image(camera))
+        state = "; ".join(
+            f"{key}=[{', '.join(f'{v:.{prompt.state_decimals}f}' for v in observation.state[key])}]"
+            for key in prompt.state_keys
+        )
+        content.append({"type": "text", "text": f"State at step {observation.step_index}: {state}"})
+    if context.feedback:
+        content.append({"type": "text", "text": f"Feedback: {context.feedback[-1].text}"})
+    return [{"role": "system", "content": prompt.system_text()}, {"role": "user", "content": content}], frames
+
+
+def with_images(messages: list[dict[str, Any]], frames: list[ImageRef], images: ImageStore) -> list[dict[str, Any]]:
+    """``messages`` with each placeholder holding its decoded frame, the form a processor's chat template renders."""
+    pending = iter(frames)
+    filled = []
+    for message in messages:
+        if isinstance(message["content"], list):
+            parts = [
+                {"type": "image", "image": Image.fromarray(images.get(next(pending)))}
+                if part["type"] == "image"
+                else part
+                for part in message["content"]
+            ]
+            message = {**message, "content": parts}
+        filled.append(message)
+    if next(pending, None) is not None:
+        raise ValueError("more frames than image placeholders")
+    return filled
+
+
+def engine_messages(
+    messages: list[dict[str, Any]], frames: list[ImageRef], images: ImageStore
+) -> list[dict[str, Any]]:
+    """``messages`` with each placeholder as an OpenAI ``image_url`` data URI, the form a vLLM chat request takes."""
+    pending = iter(frames)
+    converted = []
+    for message in messages:
+        if isinstance(message["content"], list):
+            parts = []
+            for part in message["content"]:
+                if part["type"] == "image":
+                    buffer = io.BytesIO()
+                    Image.fromarray(images.get(next(pending))).save(buffer, format="PNG")
+                    url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+                    parts.append({"type": "image_url", "image_url": {"url": url}})
+                else:
+                    parts.append(part)
+            message = {**message, "content": parts}
+        converted.append(message)
+    return converted
+
+
+def _qwen_arguments(body: str) -> dict[str, Any]:
+    """The parameters of one Qwen call; raises on text outside a complete ``<parameter=KEY>VALUE</parameter>``, such as
+    an unterminated parameter, and on a key given twice."""
+    arguments: dict[str, Any] = {}
+    end = 0
+    for match in _QWEN_PARAMETER.finditer(body):
+        if body[end : match.start()].strip():
+            raise ValueError(f"text outside a complete <parameter>: {body[end : match.start()][:80]!r}")
+        key, value = match.groups()
+        if key in arguments:
+            raise ValueError(f"parameter {key} is given twice")
+        try:
+            arguments[key] = json.loads(value)
+        except json.JSONDecodeError:
+            arguments[key] = value
+        end = match.end()
+    if body[end:].strip():
+        raise ValueError(f"text outside a complete <parameter>: {body[end:][:80]!r}")
+    return arguments
+
+
+def parse_tool_calls(text: str, syntax: ToolCallSyntax) -> list[dict[str, Any]]:
+    """The tool calls a completion wrote in its model's own syntax, as ``[{"name", "arguments"}]``; arguments that
+    are not JSON stay strings, and the codec refuses them. Raises when a call opener does not begin a complete call,
+    as an answer cut off mid-call leaves it, so a truncated answer runs none of its calls."""
+    opener, pattern = ("<tool_call>", _QWEN_CALL) if syntax == "qwen_xml" else ("[TOOL_CALLS]", _MISTRAL_CALL)
+    calls = []
+    start = text.find(opener)
+    while start != -1:
+        match = pattern.match(text, start)
+        if match is None:
+            raise ValueError(f"the tool call at character {start} is cut off or malformed: {text[start:][:80]!r}")
+        name, arguments = match.groups()
+        calls.append({"name": name, "arguments": _qwen_arguments(arguments) if syntax == "qwen_xml" else arguments})
+        start = text.find(opener, match.end())
+    return calls
+
+
+def assistant_message(actions: np.ndarray, prompt: ChatPromptFormat, *, gripper_before: float) -> dict[str, Any]:
+    """The assistant turn that answers a decision with ``actions``: the SFT target for a demonstrated chunk."""
+    if prompt.action_format == "action_tokens":
+        codec = ActionTokenCodec(PANDA_OMRON_ACTION_SPEC, bins=prompt.bins, max_actions=prompt.actions_per_decision)
+        return {"role": "assistant", "content": codec.encode(actions)}
+    calls = RobotToolCodec().encode(actions, gripper_before)
+    if not calls:
+        # A chunk with no net motion and no gripper change still answers: hold the gripper as it is.
+        calls = [{"name": "set_gripper", "arguments": {"gripper": "close" if gripper_before > 0 else "open"}}]
+    return {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"type": "function", "function": call} for call in calls],
+    }
+
+
+class ChatPolicy(RobotPolicyBase):
+    """A chat VLM acting through :class:`ChatPromptFormat`. ``processor`` (the model's own, at the pinned revision)
+    renders the prompt ids; without one the digest still pins the messages and frames, and the ids come from the
+    engine."""
+
+    def __init__(
+        self,
+        policy_id: str,
+        prompt: ChatPromptFormat,
+        images: ImageStore,
+        *,
+        tool_call_syntax: ToolCallSyntax = "qwen_xml",
+        processor: Any = None,
+    ):
+        if tool_call_syntax not in get_args(ToolCallSyntax):
+            raise ValueError(f"tool_call_syntax {tool_call_syntax!r} is not one of {list(get_args(ToolCallSyntax))}")
+        self.policy_id = policy_id
+        self.prompt = prompt
+        self.images = images
+        self.tool_call_syntax = tool_call_syntax
+        self.processor = processor
+        self.action_spec = PANDA_OMRON_ACTION_SPEC
+        self._tokens = ActionTokenCodec(self.action_spec, bins=prompt.bins, max_actions=prompt.actions_per_decision)
+        self._tools = RobotToolCodec()
+
+    @property
+    def tools(self) -> tuple[dict[str, Any], ...] | None:
+        return ROBOT_TOOLS if self.prompt.action_format == "robot_tools" else None
+
+    def render_prompt_ids(self, messages: list[dict[str, Any]], frames: list[ImageRef]) -> list[int]:
+        rendered = self.processor.apply_chat_template(
+            with_images(messages, frames, self.images),
+            tools=list(self.tools) if self.tools else None,
+            add_generation_prompt=True,
+            tokenize=True,
+            return_dict=True,
+            enable_thinking=False,
+        )
+        return [int(i) for i in np.asarray(rendered["input_ids"]).reshape(-1)]
+
+    def prepare(self, context: DecisionContext) -> PreparedDecision:
+        messages, frames = decision_messages(context, self.prompt)
+        current = context.observations[-1]
+        tool_state = None
+        if self.prompt.action_format == "robot_tools":
+            previous = context.previous_outputs[-1].action_chunk if context.previous_outputs else ()
+            gripper = previous[-1][self.action_spec.component("gripper_close").start] if previous else -1.0
+            tool_state = {"eef_position": list(current.state["robot0_base_to_eef_pos"]), "gripper_command": gripper}
+        digest = hashlib.sha256(
+            canonical_json(
+                {
+                    "policy": self.policy_id,
+                    "messages": messages,
+                    "frames": [ref.digest for ref in frames],
+                    "tools": self.tools,
+                }
+            )
+        ).hexdigest()
+        prompt_ids = tuple(self.render_prompt_ids(messages, frames)) if self.processor is not None else None
+        payload = {
+            "messages": engine_messages(messages, frames, self.images),
+            "tools": list(self.tools) if self.tools else None,
+            "tool_state": tool_state,
+        }
+        return PreparedDecision(digest=digest, payload=payload, prompt_token_ids=prompt_ids)
+
+    def decode(self, prepared: PreparedDecision, text: str) -> DecodedActions:
+        if self.prompt.action_format == "action_tokens":
+            return self._tokens.decode(text)
+        state = prepared.payload["tool_state"]
+        try:
+            calls = parse_tool_calls(text, self.tool_call_syntax)
+        except ValueError as error:
+            return DecodedActions(np.zeros((0, self.action_spec.dim)), str(error))
+        return self._tools.decode(calls, RobotToolState(tuple(state["eef_position"]), state["gripper_command"]))
+
+    def interpret(
+        self, prepared: PreparedDecision, raw: dict[str, Any], *, policy_version: int, sampling: dict[str, Any]
+    ) -> PolicyOutput:
+        """``raw`` holds the completion ``text`` and, when captured, its ``token_ids`` and ``token_logprobs``."""
+        decoded = self.decode(prepared, raw["text"])
+        return PolicyOutput(
+            policy_id=self.policy_id,
+            policy_version=policy_version,
+            action_chunk=tuple(tuple(float(v) for v in row) for row in decoded.actions),
+            sampling=sampling,
+            valid=decoded.error is None,
+            error=decoded.error,
+            text=raw["text"],
+            token_ids=tuple(raw["token_ids"]) if raw.get("token_ids") is not None else None,
+            token_logprobs=tuple(raw["token_logprobs"]) if raw.get("token_logprobs") is not None else None,
+        )
