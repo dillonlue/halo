@@ -66,12 +66,29 @@ def fsync_directory(directory: str | Path) -> None:
         os.close(descriptor)
 
 
+def _fsync_file(path: str | Path) -> None:
+    with open(path, "rb") as completed:
+        os.fsync(completed.fileno())
+
+
 def publish_staged_file(staged: str | Path, destination: str | Path) -> None:
     """Sync ``staged``, rename it over ``destination`` and sync their directory, in that order."""
-    with open(staged, "rb") as completed:
-        os.fsync(completed.fileno())
+    _fsync_file(staged)
     os.replace(staged, destination)
     fsync_directory(Path(destination).parent)
+
+
+def publish_staged_file_once(staged: str | Path, destination: str | Path) -> bool:
+    """Sync ``staged`` and hard-link it at ``destination`` only where no file is; returns whether it published. A link,
+    unlike a rename, never replaces a file, so of two writers racing on one path exactly one publishes. ``staged``
+    stays for the caller to remove."""
+    _fsync_file(staged)
+    try:
+        os.link(staged, destination)
+    except FileExistsError:
+        return False
+    fsync_directory(Path(destination).parent)
+    return True
 
 
 @contextmanager

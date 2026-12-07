@@ -44,7 +44,7 @@ _LAYERS = (
     ("model_loading", "optimizers", "weight_sync"),
     ("checkpoint.model_aware", "data"),
     ("distributed", "environments"),
-    ("model_loading.parallel", "checkpoint.parallel", "callbacks", "configs"),
+    ("model_loading.parallel", "checkpoint.parallel", "callbacks", "configs", "robotics"),
     ("trainers",),
     ("entrypoints",),
 )

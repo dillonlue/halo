@@ -1,0 +1,233 @@
+"""Content-addressed storage for robot episodes: camera frames named by their pixels, trajectories as versioned JSON,
+and manifests that pin every file of a dataset or report by sha256 and raise when one changes."""
+
+import hashlib
+import io
+import json
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from PIL import Image
+
+from halo.checkpoint.atomic import create_staged_file, publish_staged_file_once
+from halo.robotics.schema import (
+    ImageRef,
+    RobotTrajectory,
+    from_json_dict,
+    to_json_dict,
+)
+
+# Bumped only when the bytes a digest covers change; it is part of every digest.
+_PIXEL_DIGEST_TAG = b"halo-robotics-pixels-v1"
+
+
+def canonical_json(value: Any) -> bytes:
+    """One byte string per JSON value: sorted keys, no whitespace, finite numbers only."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=False).encode()
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def file_sha256(path: str | Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _require_frame(pixels: np.ndarray) -> np.ndarray:
+    if pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] not in (1, 3):
+        raise ValueError(
+            f"a camera frame is uint8 HxWx3 (or HxWx1), got dtype {pixels.dtype} shape {tuple(pixels.shape)}"
+        )
+    return np.ascontiguousarray(pixels)
+
+
+def pixel_digest(pixels: np.ndarray) -> str:
+    """sha256 over the frame's shape and raw uint8 bytes, so a frame keeps its name whatever encoder stores it."""
+    frame = _require_frame(pixels)
+    header = b"%s:%d:%d:%d:" % (_PIXEL_DIGEST_TAG, *frame.shape)
+    return sha256_hex(header + frame.tobytes())
+
+
+def _publish_once(path: Path, data: bytes) -> bool:
+    """Publish ``data`` at ``path`` atomically unless a file is there, or a concurrent writer publishes one first;
+    returns whether this call published. A file already there is never replaced."""
+    if path.exists():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staged = create_staged_file(path.parent, path.name)
+    try:
+        staged.write_bytes(data)
+        return publish_staged_file_once(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _write_bytes_once(path: Path, data: bytes) -> None:
+    """Publish ``data`` at ``path``; a file already there, or one a concurrent writer published first, must hold
+    exactly ``data``."""
+    if not _publish_once(path, data) and path.read_bytes() != data:
+        raise FileExistsError(f"{path} already holds different content; stored records are immutable")
+
+
+class ImageStore:
+    """Frames stored losslessly as PNG under ``root/<digest[:2]>/<digest>.png``. :meth:`get` decodes and re-hashes, so a
+    changed or swapped file raises instead of feeding the wrong pixels to a policy."""
+
+    def __init__(self, root: str | Path):
+        self.root = Path(root)
+
+    def path(self, ref: ImageRef) -> Path:
+        return self.root / ref.digest[:2] / f"{ref.digest}.png"
+
+    def put(self, pixels: np.ndarray, camera: str) -> ImageRef:
+        frame = _require_frame(pixels)
+        ref = ImageRef(
+            digest=pixel_digest(frame),
+            camera=camera,
+            height=frame.shape[0],
+            width=frame.shape[1],
+            channels=frame.shape[2],
+        )
+        destination = self.path(ref)
+        if not destination.exists():
+            buffer = io.BytesIO()
+            Image.fromarray(frame[..., 0] if frame.shape[2] == 1 else frame).save(buffer, format="PNG")
+            # The name covers the pixels, not the PNG bytes, and get() checks the pixels: another writer's file stays.
+            _publish_once(destination, buffer.getvalue())
+        return ref
+
+    def get(self, ref: ImageRef) -> np.ndarray:
+        with Image.open(self.path(ref)) as image:
+            pixels = np.asarray(image)
+        if pixels.ndim == 2:
+            pixels = pixels[..., None]
+        if pixels.shape != (ref.height, ref.width, ref.channels) or pixel_digest(pixels) != ref.digest:
+            raise ValueError(f"{self.path(ref)} does not hold the frame {ref.digest}; the store was modified")
+        return pixels
+
+    def contains(self, ref: ImageRef) -> bool:
+        return self.path(ref).is_file()
+
+
+class TrajectoryStore:
+    """One versioned JSON file per trajectory under ``root/trajectories/``, beside the :class:`ImageStore` its frames
+    live in (``root/images/``). Writing checks that every frame is stored; rewriting an id with other content raises."""
+
+    def __init__(self, root: str | Path):
+        self.root = Path(root)
+        self.images = ImageStore(self.root / "images")
+
+    def path(self, trajectory_id: str) -> Path:
+        if not trajectory_id or "/" in trajectory_id or trajectory_id.startswith("."):
+            raise ValueError(f"trajectory id {trajectory_id!r} is not a plain file name")
+        return self.root / "trajectories" / f"{trajectory_id}.json"
+
+    def write(self, trajectory: RobotTrajectory) -> Path:
+        missing = [ref.digest for ref in trajectory.image_refs() if not self.images.contains(ref)]
+        if missing:
+            raise FileNotFoundError(
+                f"trajectory {trajectory.trajectory_id!r} names {len(missing)} frames not in {self.images.root}, "
+                f"first {missing[0]}; put every frame through ImageStore.put before writing the trajectory"
+            )
+        destination = self.path(trajectory.trajectory_id)
+        _write_bytes_once(destination, canonical_json(to_json_dict(trajectory)))
+        return destination
+
+    def read(self, trajectory_id: str) -> RobotTrajectory:
+        return from_json_dict(RobotTrajectory, json.loads(self.path(trajectory_id).read_bytes()))
+
+    def trajectory_ids(self) -> list[str]:
+        directory = self.root / "trajectories"
+        return sorted(p.stem for p in directory.glob("*.json")) if directory.is_dir() else []
+
+    def __iter__(self) -> Iterator[RobotTrajectory]:
+        return (self.read(trajectory_id) for trajectory_id in self.trajectory_ids())
+
+
+@dataclass(frozen=True)
+class ManifestEntry:
+    path: str
+    sha256: str
+    size: int
+
+
+@dataclass(frozen=True)
+class ArtifactManifest:
+    """A named, hashed list of files relative to a root. :attr:`digest` names the whole manifest, so a config that
+    records it pins every byte the run read."""
+
+    name: str
+    entries: tuple[ManifestEntry, ...]
+    metadata: dict[str, Any]
+
+    def __post_init__(self):
+        paths = [entry.path for entry in self.entries]
+        if paths != sorted(set(paths)):
+            raise ValueError(f"manifest {self.name!r}: entries must be unique and sorted by path")
+
+    @property
+    def digest(self) -> str:
+        return sha256_hex(canonical_json(to_json_dict(self)["data"]))
+
+
+def build_manifest(
+    root: str | Path, paths: Iterable[str | Path], name: str, metadata: dict[str, Any]
+) -> ArtifactManifest:
+    """A manifest of ``paths`` (relative to ``root``, or absolute under it as spelled), hashing each file now. An entry
+    keeps the path it was given: through a symbolic link it hashes the target, so :func:`verify_manifest` raises once
+    the link names other bytes. A path that leaves ``root``, by ``..`` or by a link, raises."""
+    root = Path(root).absolute()
+    resolved_root = root.resolve()
+    entries = []
+    for path in paths:
+        requested = root / path
+        inside = (
+            requested.is_relative_to(root)
+            and ".." not in requested.relative_to(root).parts
+            and requested.resolve().is_relative_to(resolved_root)
+        )
+        if not inside or not requested.is_file():
+            raise ValueError(f"manifest {name!r}: {path} is not a file inside {root}")
+        entries.append(
+            ManifestEntry(
+                path=requested.relative_to(root).as_posix(),
+                sha256=file_sha256(requested),
+                size=requested.stat().st_size,
+            )
+        )
+    return ArtifactManifest(name=name, entries=tuple(sorted(entries, key=lambda e: e.path)), metadata=metadata)
+
+
+def write_manifest(manifest: ArtifactManifest, path: str | Path) -> Path:
+    destination = Path(path)
+    _write_bytes_once(destination, canonical_json(to_json_dict(manifest)))
+    return destination
+
+
+def read_manifest(path: str | Path) -> ArtifactManifest:
+    return from_json_dict(ArtifactManifest, json.loads(Path(path).read_bytes()))
+
+
+def verify_manifest(manifest: ArtifactManifest, root: str | Path) -> None:
+    """Raises when a listed file under ``root`` is missing or differs in size or sha256."""
+    root = Path(root)
+    problems = []
+    for entry in manifest.entries:
+        path = root / entry.path
+        if not path.is_file():
+            problems.append(f"{entry.path}: missing")
+        elif path.stat().st_size != entry.size or file_sha256(path) != entry.sha256:
+            problems.append(f"{entry.path}: changed")
+    if problems:
+        raise ValueError(
+            f"manifest {manifest.name!r} ({manifest.digest}) no longer matches {root}: {problems[:10]}"
+            + (f" and {len(problems) - 10} more" if len(problems) > 10 else "")
+        )
