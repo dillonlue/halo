@@ -31,10 +31,11 @@ would score another input than the policy acted on. A chat policy must also rend
 recorded: the digest covers the messages, frames and tools, not a processor or chat template changed under the same
 model path.
 
-`sampled_decisions` picks every decision whose [`trace_kind`](README.md#sampling-traces) is `categorical` or
-`gaussian` and skips `deterministic` ones. It raises on a `flow_sde` decision, whose densities are tensors in the
-store that no row builder reads yet. A chat completion that decoded into no action counts: it ended its episode as
-`invalid_action`, and the `valid_outputs` penalty has to reach its tokens.
+`sampled_decisions` picks every decision whose [`trace_kind`](README.md#sampling-traces) is `categorical`,
+`gaussian` or `flow_sde` and skips `deterministic` ones. A `flow_sde` decision's likelihood is the behavior
+log-density of each denoising transition, a tensor in the trajectory store, so the call takes the store's
+`TensorStore` and raises on a flow decision without it. A chat completion that decoded into no action counts: it
+ended its episode as `invalid_action`, and the `valid_outputs` penalty has to reach its tokens.
 
 - A chat decision is scored by teacher forcing the sampled token ids after the prompt the inference worker rendered,
   through the same `render_chat_inputs`. Logits are divided by the sampling temperature, the distribution the
@@ -121,6 +122,66 @@ steps on one round of CloseFridge rollouts from the SFT checkpoint (one A100, ba
 
 Every run's first step had a ratio of exactly 1, and the worker's chunk log-densities sat 0.15 to 0.24 nats from the
 trainer's.
+
+## Flow-SDE decisions
+
+A flow policy's decision is scored transition by transition: each of its K stochastic denoising steps is one
+likelihood unit ([Densities and ratios](flow-sde.md#densities-and-ratios)). `ContinuousPolicyTrainer` calls none of
+this yet: it still scores GEM-4's chunk density in its own forward.
+
+`PolicyEvaluation` (`policy_evaluation.py`) is what scoring hands the objective, for any policy:
+
+- `log_probs [N, U]`, fp32, under the policy being trained, carrying its gradient;
+- `behavior_log_probs [N, U]`, fp32 and detached, as the behavior policy recorded them;
+- `unit_mask [N, U]`, bool, the units the objective counts;
+- `values [N]`, fp32, the critic's value of each decision's pre-action state, or None.
+
+`log_ratios()` is `log_probs - behavior_log_probs` on counted units and exactly 0 on the others, so a masked NaN or
+inf gives a ratio of 1 and a zero gradient at its log-prob. A padding decision has no counted unit, and
+`unit_mask.any(dim=1)` masks its value.
+
+`flow_update_rows` (`flow_update_rows.py`) makes one row per decision of a rollout. A row holds the prepared payload,
+checked against the recorded digest as GEM-4's rows are. It also holds the recorded path (`flow_states`,
+`flow_times`, `flow_diffusion`) and the behavior log-density of each transition (`rollout_log_probs`), all read back
+through the `TensorStore`, which re-hashes every tensor. The schedule and policy fingerprints, `executed_steps` and
+`decisions_to_end` complete it. It raises on a decision another policy version sampled, on one without a
+stochastic flow path, and on a changed input.
+
+`FlowUpdateCollator` stacks rows and builds the policy's observation tensors through the policy's own
+`build_observations`. With `decisions_per_batch`, it pads a short batch with copies of its last row that
+`decision_mask` marks False. `outer_targets.py` attaches the outer targets for the whole
+decision: `attach_group_advantages` gives every row its rollout's group-relative advantage, and `attach_gae_inputs`
+gives the `trajectory_index` and `rewards` GAE reads.
+
+`evaluate_flow_rows(policy, batch, *, schedule, fingerprints, with_values=False)` (`flow_evaluation.py`) rescores
+the recorded transitions with `rescore_flow_trace`, never on a resampled path. It returns `log_probs [N, K]` and the
+rows' `rollout_log_probs` as the behavior log-densities. Every transition of a real decision counts, and every
+padding decision is masked. The policy is the module a wrap such as FSDP2 shards in place. Each of its methods runs
+as exactly one call of the module itself, `self(...)`, so the wrap's hooks unshard what it reads:
+
+- `encode_observation(observations)` runs once per batch and returns the conditioning;
+- `state_values(conditioning)`, under `with_values`, values the pre-action state from the conditioning alone,
+  before any velocity call;
+- `velocity(noisy_actions, timesteps, conditioning)` runs once per step, passes both inputs to that call by
+  keyword and leaves the conditioning unchanged.
+
+A forward pre-hook, which runs after FSDP2's input cast, checks every call. It raises before the forward runs when
+`noisy_actions` or `timesteps` arrives in a dtype other than fp32, and the evaluator raises when a method runs no
+forward or several or the velocity passes its inputs positionally. FSDP2's `cast_forward_inputs` rounds τ=0.7 to
+0.6992 in bf16, and Halo's FSDP2 wrap sets it unless a layer class declares `FP32_INTERLAYER_RESIDUAL_ATTR`, so a
+flow policy needs that cast off before it trains under FSDP2.
+
+A row sampled under another schedule fingerprint or time grid also raises, and so does one sampled with another
+checkpoint, processor or normalization fingerprint than `fingerprints`, which names the files the trained policy
+loaded. The densities are fp32, computed outside the policy's forward.
+
+`tests/common/target_reaching.py` is a toy with a known optimum. A point starts at the origin and takes 4 steps, in
+chunks of 2, toward a target in [-0.75, 0.75]²; the reward is minus the final squared distance, and a constant
+action reaches 0. A small flow policy implements the interface, and its rollouts are recorded in schema 1.3 with
+each path in a `TensorStore`. `tests/cpu/robotics/test_flow_rl.py` runs a reference GRPO loop, which is not the
+trainer: rows, Halo's `group_relative_advantages` and the evaluator's clipped per-transition surrogate. At a
+`sqrt_tau` schedule of scale 0.4 over 4 steps, 25 rounds of 8 groups of 8 rollouts raise the expected reward on
+held-out targets from -0.64 to -0.26. Negated advantages lower it.
 
 ## Synchronous rounds
 

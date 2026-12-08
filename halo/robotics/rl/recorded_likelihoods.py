@@ -1,10 +1,11 @@
-"""The trainer-side log-likelihood of what a rollout recorded, through the policy's training forward: the sampled
-tokens of a chat decision under teacher forcing, or the sampled action chunk of GEM-4 under its Gaussian. The
-decision's context is rebuilt from the trajectory and must hash to the digest and render the prompt ids the rollout
-recorded, so the trainer scores exactly the input the policy acted on."""
+"""What a rollout recorded of each sampled decision's likelihood, and its trainer-side log-likelihood through the
+policy's training forward: the sampled tokens of a chat decision under teacher forcing, or GEM-4's sampled chunk under
+its Gaussian. The decision's context is rebuilt from the trajectory and must hash to the digest and render the prompt
+ids the rollout recorded, so the trainer scores exactly the input the policy acted on."""
 
 import torch
 
+from halo.robotics.artifacts import TensorStore
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.rollouts.policy_workers import gem4_inputs, render_chat_inputs
 from halo.robotics.schema import PolicyDecision, RobotTrajectory
@@ -37,23 +38,28 @@ def decision_context(
     )
 
 
-def sampled_decisions(trajectory: RobotTrajectory) -> list[tuple[PolicyDecision, torch.Tensor]]:
-    """Each decision whose output recorded a token or Gaussian likelihood (its ``trace_kind``), with that likelihood
-    flattened to fp32; a ``deterministic`` decision is skipped. A chat completion that decoded into no action is one of
-    them: it was sampled, and its episode's reward answers for it. Raises on a ``flow_sde`` decision, whose densities
-    no row builder reads yet."""
+def sampled_decisions(
+    trajectory: RobotTrajectory, tensors: TensorStore | None = None
+) -> list[tuple[PolicyDecision, torch.Tensor]]:
+    """Each decision whose output recorded a token, Gaussian or Flow-SDE likelihood (its ``trace_kind``), with that
+    likelihood flattened to fp32; a ``deterministic`` decision is skipped. A chat completion that decoded into no action
+    is one of them: it was sampled, and its episode's reward answers for it. A ``flow_sde`` decision's likelihood is
+    the behavior log-density of each denoising transition, read from ``tensors``, the trajectory store's tensors;
+    without them such a decision raises."""
     sampled = []
     for decision in trajectory.decisions:
         output = decision.output
         if output.trace_kind == "deterministic":
             continue
         if output.trace_kind == "flow_sde":
-            raise ValueError(
-                f"{trajectory.trajectory_id} decision {decision.decision_index} recorded a flow_sde trace, whose "
-                "transition densities are tensors in the trajectory store; no flow row builder reads them yet, so "
-                "these checks cannot score a flow policy's decisions"
-            )
-        recorded = output.token_logprobs if output.trace_kind == "categorical" else output.action_log_probs
+            if tensors is None:
+                raise ValueError(
+                    f"{trajectory.trajectory_id} decision {decision.decision_index} recorded a flow_sde trace, whose "
+                    "transition densities are tensors in the trajectory store: pass its TensorStore as tensors"
+                )
+            recorded = tensors.get(output.flow_trace.log_densities)
+        else:
+            recorded = output.token_logprobs if output.trace_kind == "categorical" else output.action_log_probs
         sampled.append((decision, torch.tensor(recorded, dtype=torch.float32).flatten()))
     return sampled
 

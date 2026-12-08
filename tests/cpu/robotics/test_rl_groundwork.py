@@ -248,12 +248,17 @@ def test_a_malformed_completion_is_scored_with_the_decisions_before_it(tmp_path)
     )
 
 
-def test_a_flow_decision_raises_and_a_deterministic_one_is_skipped(tmp_path):
-    """A flow decision's densities are tensors these checks do not read: skipping it would score a store of flow
-    rollouts as if nothing had been sampled."""
+def test_a_flow_decision_reads_its_densities_from_the_store_and_a_deterministic_one_is_skipped(tmp_path):
+    """A flow decision's densities are tensors in the store. Without the store it raises: skipping it would score a
+    store of flow rollouts as if nothing had been sampled."""
     images, tensors = ImageStore(tmp_path / "images"), TensorStore(tmp_path / "tensors")
-    with pytest.raises(ValueError, match="rollout-flow decision 0 recorded a flow_sde trace.*no flow row builder"):
-        sampled_decisions(build_flow_rollout(images, tensors))
+    rollout = build_flow_rollout(images, tensors)
+    with pytest.raises(ValueError, match="rollout-flow decision 0 recorded a flow_sde trace.*pass its TensorStore"):
+        sampled_decisions(rollout)
+    scored = sampled_decisions(rollout, tensors)
+    assert [decision.decision_index for decision, _ in scored] == [0, 1]
+    for decision, densities in scored:
+        assert torch.equal(densities, torch.tensor(tensors.get(decision.output.flow_trace.log_densities)))
     noise_free = build_flow_rollout(images, tensors, schedule_kind="zero")
     chunk = noise_free.decisions[1].output.action_chunk
     gaussian = PolicyOutput("gem4", 3, chunk, {"temperature": 1.0}, policy_actions=chunk, action_log_probs=chunk)
