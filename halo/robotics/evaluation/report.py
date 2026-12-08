@@ -1,6 +1,6 @@
 """An evaluation report under the cohort's name: its digest, the simulator it was frozen against and its settings,
-each run's policy and settings, and the metrics of each run compared, as JSON for machines and a Markdown table for
-people."""
+each run's policy, settings and embodiment adapter, and the metrics of each run compared, as JSON for machines and a
+Markdown table for people."""
 
 import dataclasses
 import json
@@ -42,11 +42,20 @@ def _identity_text(identity: Mapping[str, Mapping[str, str]]) -> str:
     return ", ".join(packages)
 
 
+def _adapter_text(adapter: Mapping[str, Any] | None) -> str:
+    """``libero (domain_id 11, scene_camera robot0_agentview_left, ...)``: the adapter's name, then its other entries
+    sorted; ``none`` for a run that records none."""
+    if adapter is None:
+        return "none"
+    entries = ", ".join(f"{key} {value}" for key, value in sorted(adapter.items()) if key != "adapter")
+    return f"{adapter.get('adapter')} ({entries})"
+
+
 def write_report(
     cohort: EvaluationCohort, runs: Mapping[str, tuple[CohortMetrics, dict[str, Any]]], directory: Path
 ) -> tuple[Path, Path]:
-    """``runs`` maps a run name (``feedback-off``, ``feedback-on``, a policy name) to its metrics and run record.
-    Writes ``report.json`` and ``report.md`` into ``directory``."""
+    """``runs`` maps a run name (``feedback-off``, ``feedback-on``, a policy name) to its metrics and run record, whose
+    ``embodiment_adapter`` the table's first row shows. Writes ``report.json`` and ``report.md`` into ``directory``."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -80,6 +89,9 @@ def write_report(
         "",
         "| metric | " + " | ".join(names) + " |",
         "|---|" + "---|" * len(names),
+        "| embodiment adapter | "
+        + " | ".join(_adapter_text(runs[n][1].get("embodiment_adapter")) for n in names)
+        + " |",
     ]
     for label, key in _TABLE_ROWS:
         lines.append(f"| {label} | " + " | ".join(_cell(getattr(runs[n][0], key)) for n in names) + " |")

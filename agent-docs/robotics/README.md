@@ -134,6 +134,48 @@ building the optimizer.
 - Normalization: `compute_bounds_q99` takes each dimension's 1st and 99th percentile over the dataset;
   `normalize` maps that range onto [-1, 1] and clips, `denormalize` inverts it.
 
+### LIBERO adapter
+
+`libero.py` runs the release as LIBERO-Object trained it, on PandaOmron held as a fixed arm, with no training
+(`collect_rollouts.py --gem4-adapter libero`). `Gem4LiberoPolicy` subclasses `Gem4RobotPolicy` and overrides only the
+proprio, the instruction, the frame conversion, the action mapping and what an output keeps of its sample.
+`load_gem4_libero_policy` loads the release ungrown, with 13 domain rows and no extra decoder, on the domain row (11)
+and BOUNDS_Q99 statistics its `meta.json` names. Before any weight loads, it refuses a directory that does not hold
+`meta.json` beside `model.pt`, and `LiberoRelease` refuses a release fine-tuned on another LIBERO suite, whose arena
+places the base elsewhere. Each convention comes from upstream's LIBERO evaluation, LIBERO on robosuite 1.4 and
+RoboCasa 1.0.1 on robosuite 1.5.2:
+
+| Convention | LIBERO-Object | PandaOmron in RoboCasa | Adapter |
+|---|---|---|---|
+| Arm deltas | OSC_POSE, 0.05 m and 0.5 rad per unit, in the world frame of a base at (-0.6, 0, 0) with no rotation | Same scales, in the arm's base frame (`input_ref_frame: base`) | Copied: a LIBERO delta is a base-frame delta whatever the base's yaw in the kitchen |
+| Gripper | The release outputs 1 open, 0 closed; command -1 opens, +1 closes | Same command | -1 above 0.5, else +1, as upstream |
+| Base, torso, mode | None | Dimensions 7 to 11 | `PANDA_OMRON_HOLD_BASE`: zero base velocity, zero torso delta, arm mode -1 |
+| Proprio | eef position in the world, axis-angle of the eef body quaternion, two finger joints | eef pose relative to the base centre, quaternion with w >= 0 | Position plus (-0.6, 0, 0); quaternion signed to x >= 0, LIBERO's sign for a downward gripper |
+| Frames | MuJoCo's bottom-up render rotated 180 degrees, resized to 224 before SigLIP's transform | Stored top-down | Wrist mirrored left to right; scene turned to `--gem4-scene-orientation`; both resized to 224 first |
+| Prompt | No trailing period | Ends in a period | One trailing period removed |
+
+The scene orientation's default, `mirror`, reproduces upstream's pixels. LIBERO's agent view faces the robot, while
+every PandaOmron camera looks forward from behind the arm, so mirrored scene frames reverse both image axes against
+the robot's frame. `none` keeps the stored frame, which agrees left to right. `raw` restores the bottom-up rows,
+which agree on both axes but show the kitchen upside down. Each rollout's `embodiment_adapter` provenance records the
+orientation, cameras and domain row.
+
+The adapter decodes the mean chunk only and records no `policy_actions`: a sampled chunk's densities are over LIBERO's
+7-D action, which no RoboCasa update rescores. Before the model loads, `collect_rollouts.py` refuses the adapter
+beside a bounds flag (`--gem4-bounds`, `--bounds-store`, `--bounds-manifest`), on a directory other than the
+release, with a `--revision`, above temperature 0, and with a GEM-4 camera some episode does not render.
+
+Gaps the adapter leaves open:
+
+- The release never saw a kitchen, PandaOmron's cameras or its tasks.
+- PandaOmron starts with the gripper 0.24 m ahead of its base and 0.59 m above it (the diagnostic cohort's
+  CloseCabinet start), outside LIBERO-Object's 1st to 99th percentiles (0.45 to 0.69 m ahead, 0.01 to 0.34 m above),
+  so the proprio's x and z clip to -1 and +1 there.
+- robosuite 1.5 moves the gripper command 0.2 per step, where LIBERO's robosuite 1.4 moved it 0.01 per 2 ms
+  substep, 0.25 per step.
+
+`scripts/robocasa/check_libero_adapter.py` checks the arm, base and gripper motion on a live simulator.
+
 ### Stochastic head
 
 `StateIndependentGaussian` holds one learned log standard deviation per action dimension (`action_std_init`, 0.1 in

@@ -10,6 +10,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from typing import get_args
 
 from halo.robotics.artifacts import ImageStore, TrajectoryStore
 from halo.robotics.datasets.splits import read_split
@@ -23,13 +24,17 @@ from halo.robotics.feedback.feedback_workers import (
 )
 from halo.robotics.policies.chat_policy import ChatPromptFormat
 from halo.robotics.policies.gem4.checkpoints import is_gem4_release
+from halo.robotics.policies.gem4.libero import LIBERO_FRAME_ORIENTATION
+from halo.robotics.policies.gem4.processing import FrameOrientation
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
+from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS, verify_simulator_action_space
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_loading import (
     GEM4_BOUNDS_FILE,
     demonstration_arrays,
     load_chat_policy,
+    load_gem4_libero_policy,
     load_gem4_policy,
     read_gem4_bounds,
     write_gem4_bounds,
@@ -58,6 +63,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--bounds-manifest", type=Path, default=None, help="GEM-4 release: split manifest to compute bounds from"
     )
+    parser.add_argument(
+        "--gem4-adapter",
+        default="robocasa",
+        choices=["robocasa", "libero"],
+        help="GEM-4: RoboCasa's own domain row (robocasa), or the release run as LIBERO trained it (libero)",
+    )
+    parser.add_argument(
+        "--gem4-scene-orientation",
+        default=None,
+        choices=get_args(FrameOrientation),
+        help=f"LIBERO adapter: how the scene frame is turned (default {LIBERO_FRAME_ORIENTATION}, upstream's)",
+    )
+    parser.add_argument("--gem4-scene-camera", default=None, help=f"GEM-4: scene camera (default {GEM4_SCENE_CAMERA})")
     simulators = parser.add_mutually_exclusive_group(required=True)
     simulators.add_argument(
         "--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch"
@@ -116,11 +134,49 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _policy(args: argparse.Namespace, store: TrajectoryStore):
+def _resolve_scene_camera(args: argparse.Namespace) -> str:
+    """The scene camera a GEM-4 policy reads: ``--gem4-scene-camera``, else GEM-4's own."""
+    return args.gem4_scene_camera or GEM4_SCENE_CAMERA
+
+
+def _reject_store_of_another_adapter(store: TrajectoryStore, policy) -> None:
+    """Raises when ``store`` holds rollouts recorded through another embodiment adapter than ``policy``'s: a store
+    is one run, which reads the robot one way."""
+    others = [
+        t.trajectory_id
+        for t in store
+        if t.source == "policy_rollout" and (t.provenance or {}).get("embodiment_adapter") != policy.embodiment_adapter
+    ]
+    if others:
+        raise SystemExit(
+            f"{store.root} holds rollouts {others[:5]} recorded through another embodiment adapter than this run's "
+            f"{policy.embodiment_adapter}; collect into another --store"
+        )
+
+
+def _save_store_bounds(args: argparse.Namespace, policy) -> None:
+    """Writes ``policy``'s bounds into the store, which must hold no rollouts normalized with others."""
+    bounds = (policy.action_bounds, policy.proprio_bounds)
+    recorded = args.store / GEM4_BOUNDS_FILE
+    if recorded.is_file() and read_gem4_bounds(recorded) != bounds:
+        raise SystemExit(f"{args.store} holds rollouts normalized with other bounds; collect into another --store")
+    write_gem4_bounds(args.store, *bounds)
+
+
+def _load_policy(args: argparse.Namespace, store: TrajectoryStore):
     if args.policy == "chat":
         prompt = ChatPromptFormat(args.action_format, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS)
         return load_chat_policy(
             args.model, args.revision, prompt, store.images, device=args.device, policy_version=args.policy_version
+        )
+    if args.gem4_adapter == "libero":
+        return load_gem4_libero_policy(
+            args.model,
+            store.images,
+            device=args.device,
+            scene_orientation=args.gem4_scene_orientation or LIBERO_FRAME_ORIENTATION,
+            scene_camera=_resolve_scene_camera(args),
+            policy_version=args.policy_version,
         )
     if (args.bounds_store is None) != (args.bounds_manifest is None):
         raise SystemExit("--bounds-store and --bounds-manifest go together")
@@ -135,21 +191,74 @@ def _policy(args: argparse.Namespace, store: TrajectoryStore):
         raise SystemExit(
             "the GEM-4 release carries no bounds: give --gem4-bounds, or --bounds-store with --bounds-manifest"
         )
-    policy, worker = load_gem4_policy(
+    return load_gem4_policy(
         args.model,
         store.images,
         revision=args.revision,
         action_bounds=action_bounds,
         proprio_bounds=proprio_bounds,
         device=args.device,
+        scene_camera=_resolve_scene_camera(args),
         policy_version=args.policy_version,
     )
-    bounds = (policy.action_bounds, policy.proprio_bounds)
-    recorded = args.store / GEM4_BOUNDS_FILE
-    if recorded.is_file() and read_gem4_bounds(recorded) != bounds:
-        raise SystemExit(f"{args.store} holds rollouts normalized with other bounds; collect into another --store")
-    write_gem4_bounds(args.store, *bounds)
+
+
+def _policy(args: argparse.Namespace, store: TrajectoryStore):
+    """The policy and worker the flags name, once the store holds no rollouts of another embodiment adapter; a GEM-4
+    policy's bounds are written into it."""
+    policy, worker = _load_policy(args, store)
+    _reject_store_of_another_adapter(store, policy)
+    if args.policy == "gem4":
+        _save_store_bounds(args, policy)
     return policy, worker
+
+
+def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], settings: RolloutSettings) -> None:
+    """Raises, before any model loads, for GEM-4 flags this run cannot honour: adapter and camera flags off GEM-4, the
+    orientation flag without the LIBERO adapter, that adapter beside bounds, a checkpoint other than the release, a
+    revision or sampling, and a camera some episode does not render."""
+    libero = args.policy == "gem4" and args.gem4_adapter == "libero"
+    if args.policy != "gem4" and args.gem4_adapter != "robocasa":
+        raise SystemExit("--gem4-adapter chooses how a GEM-4 policy reads the robot; give --policy gem4")
+    if args.policy != "gem4" and args.gem4_scene_camera is not None:
+        raise SystemExit("--gem4-scene-camera picks the scene frame a GEM-4 policy reads; give --policy gem4")
+    if args.gem4_scene_orientation is not None and not libero:
+        raise SystemExit("--gem4-scene-orientation turns the LIBERO adapter's scene frame; give --gem4-adapter libero")
+    if args.policy != "gem4":
+        return
+    if libero:
+        given = [
+            flag
+            for flag, value in (
+                ("--gem4-bounds", args.gem4_bounds),
+                ("--bounds-store", args.bounds_store),
+                ("--bounds-manifest", args.bounds_manifest),
+            )
+            if value is not None
+        ]
+        if given:
+            raise SystemExit(
+                f"--gem4-adapter libero normalizes with the release's own LIBERO statistics; drop {', '.join(given)}"
+            )
+        if not is_gem4_release(args.model):
+            raise SystemExit(
+                f"--gem4-adapter libero runs the release as LIBERO trained it; {args.model} is not the release's "
+                "directory (meta.json beside model.pt)"
+            )
+        if args.revision is not None:
+            raise SystemExit(
+                f"--gem4-adapter libero loads the release directory {args.model} as it is, and --revision names a "
+                "Hub commit; drop --revision"
+            )
+        if settings.sampling.get("temperature", 0.0) > 0:
+            raise SystemExit(
+                f"--gem4-adapter libero decodes the release's mean chunk; this run samples at {settings.sampling}. "
+                "Give --temperature 0, or a cohort frozen at temperature 0."
+            )
+    for camera in (_resolve_scene_camera(args), GEM4_WRIST_CAMERA):
+        unseen = [spec.episode_id for spec in specs if camera not in spec.cameras]
+        if unseen:
+            raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; the GEM-4 policy reads it")
 
 
 def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None) -> RolloutSettings:
@@ -189,8 +298,8 @@ def _simulator_pool(
     )
 
 
-async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, worker) -> tuple[list, float]:
-    cohort = None if args.cohort is None else read_cohort(args.cohort)
+def _episode_specs(args: argparse.Namespace, cohort: EvaluationCohort | None) -> list[EpisodeSpec]:
+    """The cohort's episodes or the seeded ``--task`` ones, each repeated ``--group-size`` times."""
     if cohort is not None:
         specs = list(cohort.episodes)
     elif args.task is None or args.horizon is None:
@@ -209,9 +318,18 @@ async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, wor
             )
             for i in range(args.episodes)
         ]
-    specs = [spec for spec in specs for _ in range(args.group_size)]
-    settings = _rollout_settings(args, cohort)
+    return [spec for spec in specs for _ in range(args.group_size)]
 
+
+async def _collect(
+    args: argparse.Namespace,
+    store: TrajectoryStore,
+    policy,
+    worker,
+    cohort: EvaluationCohort | None,
+    specs: list[EpisodeSpec],
+    settings: RolloutSettings,
+) -> tuple[list, float]:
     async def checked(client, session):
         verify_simulator_action_space(session.action_space)
 
@@ -241,10 +359,14 @@ async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, wor
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    cohort = None if args.cohort is None else read_cohort(args.cohort)
+    specs = _episode_specs(args, cohort)
+    settings = _rollout_settings(args, cohort)
+    _reject_gem4_flags(args, specs, settings)
     store = TrajectoryStore(args.store)
     args.store.mkdir(parents=True, exist_ok=True)
     policy, worker = _policy(args, store)
-    trajectories, elapsed = asyncio.run(_collect(args, store, policy, worker))
+    trajectories, elapsed = asyncio.run(_collect(args, store, policy, worker, cohort, specs, settings))
     steps = decisions = invalid = 0
     for trajectory in trajectories:
         store.write(trajectory)
@@ -278,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
         "worker_batches": worker.batches_run,
         "feedback": args.feedback,
         "feedback_events": sum(len(t.feedback) for t in trajectories),
+        "embodiment_adapter": policy.embodiment_adapter,
     }
     print(json.dumps(summary), flush=True)
     return 0

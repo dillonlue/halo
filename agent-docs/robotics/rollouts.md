@@ -20,8 +20,10 @@ A rollout is a `policy_rollout` [trajectory](README.md):
 - every step's observation before the action, and the action executed, clipped into the action space;
 - every decision's input digest, its prompt token ids (from the policy's own render, else the engine's), and the
   output exactly as sampled, unclipped, with the policy version that produced it and the sampling settings;
-- the feedback events shown, the initial-state digest the simulator reported, the realized scene, and the
-  identity of the simulator the episode ran on.
+- the feedback events shown, the initial-state digest the simulator reported, the realized scene, the
+  identity of the simulator the episode ran on, and the policy's `embodiment_adapter`: for GEM-4, its adapter
+  (`robocasa` or `libero`), domain row and cameras, and for the LIBERO adapter its frame turns; None for a chat
+  policy.
 
 An undecodable output is recorded with its reason and no actions, and the episode ends as `invalid_action`.
 `RolloutSettings.max_policy_lag` raises `StalePolicyError` when a worker answers from weights older than the newest
@@ -46,11 +48,15 @@ sampling setting. An episode cancelled while its decision waits drops only its o
 or a checkpoint. GEM-4's release is grown by RoboCasa's domain row on load and takes its q01/q99 bounds from a split
 of ingested demonstrations (`--bounds-store` and `--bounds-manifest`) or a bounds file (`--gem4-bounds`); a
 [fine-tuned checkpoint](robocasa-sft.md#gem-4-vla) carries the bounds it was trained with. The bounds in use are
-written beside the rollouts (`robocasa_bounds.json`), where the [RL checks](rl.md) read them, and a store that holds
-other bounds is refused. The grown parts start from `growth_seed`: unseeded, two processes built different policies
-from the same release and acted differently on the same cohort. Each policy loads in bf16 as it trains: a chat
-policy's parameters take the run-dtype cast, and a GEM-4 fine-tune loads through `load_saved_policy`, at the RoPE
-frequencies it trained with ([GEM-4-VLA → Loading the release](README.md#loading-the-release)).
+written beside the rollouts (`robocasa_bounds.json`), where the [RL checks](rl.md) read them. A store that holds
+other bounds is refused, and so is one holding rollouts recorded through another embodiment adapter. The grown parts
+start from `growth_seed`: unseeded, two processes built different policies from the same release and acted
+differently on the same cohort. Each policy loads in bf16 as it trains: a chat policy's parameters take the run-dtype
+cast, and a GEM-4 fine-tune loads through `load_saved_policy`, at the RoPE frequencies it trained with
+([GEM-4-VLA → Loading the release](README.md#loading-the-release)).
+
+`load_gem4_libero_policy` loads the release ungrown instead, on its own LIBERO-Object domain row and statistics, and
+writes those as the store's bounds ([GEM-4-VLA → LIBERO adapter](README.md#libero-adapter)).
 
 Two runs of one cohort start from identical simulator states. NVIDIA EGL on two A100 nodes rendered a few pixels
 of some frames one intensity level apart (about 0.01% of a 256×256 frame), so a policy can see slightly different
@@ -67,6 +73,15 @@ python scripts/robocasa/collect_rollouts.py --policy gem4 --model <release or ch
     --bounds-store <store> --bounds-manifest <manifests>/train.json \
     --sim-endpoints http://127.0.0.1:<port> --task CloseFridge --scene-split target \
     --episodes 2 --horizon 48 --executed-steps 8 --store <rollouts>
+```
+
+`--gem4-scene-camera` picks the scene camera a GEM-4 policy reads (`robot0_agentview_left` by default), and is
+refused with a chat policy. `--gem4-adapter libero` runs the release through the
+[LIBERO adapter](README.md#libero-adapter), whose section lists what the script refuses before loading it:
+
+```bash
+python scripts/robocasa/collect_rollouts.py --policy gem4 --gem4-adapter libero --model <release> \
+    --cohort <cohort.json> --sim-endpoints <urls> --store <rollouts>
 ```
 
 On a GPU node, MuJoCo renders through NVIDIA EGL when the server runs with `MUJOCO_GL=egl` and

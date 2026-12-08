@@ -1,9 +1,9 @@
 """What GEM-4-VLA reads besides its weights: the instruction as a fixed-length Gemma prompt, and camera frames through
-SigLIP's resize, crop and normalization, batched from prepared payloads. A LIBERO frame is rotated 180 degrees by the
-caller first, as the release's training data was."""
+SigLIP's resize, crop and normalization, batched from prepared payloads. A payload may turn its stored frames and resize
+them first, as the LIBERO adapter does to match the release's training frames."""
 
 import logging
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import torch
@@ -23,6 +23,22 @@ CROP_SIZE = 224
 
 # Instructions whose cut prompt was already logged, so a run warns once per instruction, not once per decision.
 _cut_instructions: set[str] = set()
+
+# How a stored frame (top-down rows, as Halo keeps every frame) is turned before preprocessing: ``none`` keeps it,
+# ``mirror`` flips it left to right, ``raw`` restores MuJoCo's bottom-up rows.
+FrameOrientation = Literal["none", "mirror", "raw"]
+
+
+def orient_frame(frame: np.ndarray, orientation: FrameOrientation) -> np.ndarray:
+    """A stored frame ``[H, W, 3]`` turned to ``orientation``. Mirroring it reproduces MuJoCo's render rotated 180
+    degrees, the form LIBERO's training frames took."""
+    if orientation == "none":
+        return frame
+    if orientation == "mirror":
+        return frame[:, ::-1]
+    if orientation == "raw":
+        return frame[::-1]
+    raise ValueError(f"orient_frame: unknown orientation {orientation!r}")
 
 
 def format_prompt(instruction: str) -> str:
@@ -64,13 +80,19 @@ def tokenize_instructions(
     )
 
 
-def preprocess_frames(frames: torch.Tensor) -> torch.Tensor:
-    """uint8 ``[B, H, W, 3]`` frames to the float ``[B, 3, 224, 224]`` pixel values the vision tower reads."""
+def preprocess_frames(frames: torch.Tensor, *, frame_size: int | None = None) -> torch.Tensor:
+    """uint8 ``[B, H, W, 3]`` frames to the float ``[B, 3, 224, 224]`` pixel values the vision tower reads.
+    ``frame_size`` first resizes a frame of another size to that square, bicubic and antialiased, clamped to [0, 1],
+    as upstream's LIBERO evaluation does."""
     if frames.dtype != torch.uint8 or frames.dim() != 4 or frames.shape[-1] != 3:
         raise ValueError(
             f"preprocess_frames takes uint8 [B, H, W, 3] frames, got {frames.dtype} {tuple(frames.shape)}"
         )
     pixels = frames.permute(0, 3, 1, 2).to(torch.float32) / 255.0
+    if frame_size is not None and tuple(pixels.shape[-2:]) != (frame_size, frame_size):
+        pixels = F.interpolate(
+            pixels, size=(frame_size, frame_size), mode="bicubic", align_corners=False, antialias=True
+        ).clamp(0.0, 1.0)
     height, width = pixels.shape[-2:]
     short, long = min(height, width), max(height, width)
     resized_long = int(RESIZE_SHORTER_SIDE * long / short)
@@ -82,15 +104,25 @@ def preprocess_frames(frames: torch.Tensor) -> torch.Tensor:
     return (pixels - 0.5) / 0.5
 
 
+def _read_frame(payload: dict[str, Any], key: str) -> np.ndarray:
+    frame = np.asarray(Image.open(payload[key]).convert("RGB"))
+    return np.ascontiguousarray(orient_frame(frame, payload.get("frame_orientations", {}).get(key, "none")))
+
+
 def build_gem4_batch(
     tokenizer: PreTrainedTokenizerBase, payloads: list[dict[str, Any]], prompt_max_len: int
 ) -> dict[str, torch.Tensor]:
-    """GEM-4's forward inputs, on the CPU in fp32, for prepared decision payloads: the frames their paths name, the
-    tokenized instruction, the normalized proprio and the domain."""
+    """GEM-4's forward inputs, on the CPU in fp32, for prepared decision payloads: the frames their paths name, turned
+    as a payload's ``frame_orientations`` asks and resized to its ``frame_size`` first, the tokenized instruction, the
+    normalized proprio and the domain. Raises when the payloads ask for different frame sizes."""
+    sizes = {payload.get("frame_size") for payload in payloads}
+    if len(sizes) != 1:
+        raise ValueError(f"build_gem4_batch: one batch resizes its frames one way, got frame sizes {sizes}")
+    (frame_size,) = sizes
 
     def frames(key: str) -> torch.Tensor:
-        stack = np.stack([np.asarray(Image.open(payload[key]).convert("RGB")) for payload in payloads])
-        return preprocess_frames(torch.from_numpy(stack))
+        stack = np.stack([_read_frame(payload, key) for payload in payloads])
+        return preprocess_frames(torch.from_numpy(stack), frame_size=frame_size)
 
     input_ids, attention_mask = tokenize_instructions(
         tokenizer, [payload["instruction"] for payload in payloads], prompt_max_len

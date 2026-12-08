@@ -1,6 +1,7 @@
 """Cohorts freeze the simulator's identity, its native horizons (an override marked as one), the scene each seed
-resolves to and the decision settings under one digest; a run on another simulator or kitchen, or with other
-settings, is refused; metrics count each outcome; the report is titled with the cohort and carries its simulator."""
+resolves to and the decision settings under one digest; a run on another simulator or kitchen, with other settings
+or through mixed embodiment adapters is refused; metrics count each outcome; the report is titled with the cohort and
+carries its simulator and each run's adapter."""
 
 import asyncio
 import dataclasses
@@ -10,7 +11,7 @@ import sys
 import aiohttp
 import pytest
 
-from halo.robotics.artifacts import ImageStore
+from halo.robotics.artifacts import ImageStore, TrajectoryStore
 from halo.robotics.evaluation.cohorts import (
     EvaluationCohort,
     EvaluationSettings,
@@ -35,6 +36,7 @@ OTHER_COMMIT = "1" * 40
 SETTINGS = EvaluationSettings(executed_steps=2, sampling={"temperature": 0.0})
 BUILD_SCRIPT = load_script_module("scripts/robocasa/build_cohort.py")
 COLLECT_SCRIPT = load_script_module("scripts/robocasa/collect_rollouts.py")
+REPORT_SCRIPT = load_script_module("scripts/robocasa/report_evaluation.py")
 
 
 def _frozen(episodes_per_task=2) -> EvaluationCohort:
@@ -283,8 +285,12 @@ def test_metrics_refuse_a_partial_or_mismatched_run(tmp_path):
         (_recorded(executed_steps=None), "other settings"),
         (_recorded(temperature=1.0), "other settings"),
         ({"simulator": FAKE_IDENTITY}, "other settings"),
+        (
+            {**_recorded(), "embodiment_adapter": {"adapter": "libero", "scene_orientation": "none"}},
+            "embodiment adapter",
+        ),
     ],
-    ids=["other_commit", "no_record", "executed_steps", "whole_chunks", "temperature", "no_settings"],
+    ids=["other_commit", "no_record", "executed_steps", "whole_chunks", "temperature", "no_settings", "adapter"],
 )
 def test_metrics_refuse_rollouts_off_the_frozen_simulator_or_settings(tmp_path, provenance, match):
     cohort = _frozen()
@@ -323,6 +329,37 @@ def test_report_is_titled_with_the_cohort_and_carries_its_simulator(tmp_path):
     assert "Each decision executes 2 actions" in lines[3]
     table = "\n".join(lines)
     assert "| success rate | 0.500 | 0.500 |" in table and "| success after a correction | n/a | 0.000 |" in table
+    assert "| embodiment adapter | none | none |" in table
+
+
+def test_report_evaluation_records_and_shows_each_run_s_adapter_and_refuses_a_mixed_store(tmp_path):
+    cohort = _frozen()
+    cohort_path = write_cohort(cohort, tmp_path / "cohort.json")
+    robocasa_row = {"adapter": "robocasa", "domain_id": 13, "scene_camera": "robot0_agentview_left"}
+    libero = {"adapter": "libero", "domain_id": 11, "scene_orientation": "none"}
+
+    def store(name, *adapters):
+        rollouts = TrajectoryStore(tmp_path / name)
+        for rollout, adapter in zip(_rollouts(rollouts.root, cohort), adapters, strict=True):
+            provenance = {**rollout.provenance, "policy_id": f"gem4:{name}", "embodiment_adapter": adapter}
+            rollouts.write(
+                dataclasses.replace(rollout, trajectory_id=rollout.episode.episode_id, provenance=provenance)
+            )
+        return f"{name}={rollouts.root}"
+
+    out = tmp_path / "report"
+    runs = ["--run", store("robocasa-row", robocasa_row, robocasa_row), "--run", store("libero", libero, libero)]
+    assert REPORT_SCRIPT.main(["--cohort", str(cohort_path), *runs, "--out", str(out)]) == 0
+    report = json.loads((out / "report.json").read_text())
+    assert report["runs"]["robocasa-row"]["run"]["embodiment_adapter"] == robocasa_row
+    assert report["runs"]["libero"]["run"]["embodiment_adapter"] == libero
+    assert (
+        "| embodiment adapter | robocasa (domain_id 13, scene_camera robot0_agentview_left) "
+        "| libero (domain_id 11, scene_orientation none) |"
+    ) in (out / "report.md").read_text().splitlines()
+    mixed = ["--run", store("mixed", robocasa_row, libero)]
+    with pytest.raises(ValueError, match="another embodiment adapter"):
+        REPORT_SCRIPT.main(["--cohort", str(cohort_path), *mixed, "--out", str(tmp_path / "mixed-report")])
 
 
 if __name__ == "__main__":

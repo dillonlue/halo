@@ -48,8 +48,8 @@ def _uses_settings(trajectory: RobotTrajectory, settings: EvaluationSettings) ->
 
 def cohort_metrics(cohort: EvaluationCohort, trajectories: Sequence[RobotTrajectory]) -> CohortMetrics:
     """Raises unless ``trajectories`` holds exactly one rollout per cohort episode, each run on the cohort's simulator
-    with its settings: a missing or extra episode, another simulator or other settings would make two policies'
-    numbers incomparable."""
+    with its settings and all through one embodiment adapter: a missing or extra episode, another simulator, other
+    settings or a mix of adapters would make two policies' numbers incomparable."""
     by_episode = {t.episode.episode_id: t for t in trajectories}
     expected = {spec.episode_id: spec for spec in cohort.episodes}
     if len(by_episode) != len(trajectories) or set(by_episode) != set(expected):
@@ -70,6 +70,13 @@ def cohort_metrics(cohort: EvaluationCohort, trajectories: Sequence[RobotTraject
     if off_settings:
         raise ValueError(f"rollouts of {off_settings[:5]} record other settings than the cohort's {cohort.settings}")
     ordered = [by_episode[spec.episode_id] for spec in cohort.episodes]
+    adapter = (ordered[0].provenance or {}).get("embodiment_adapter")
+    off_adapter = [eid for eid, t in by_episode.items() if (t.provenance or {}).get("embodiment_adapter") != adapter]
+    if off_adapter:
+        raise ValueError(
+            f"rollouts of {off_adapter[:5]} record another embodiment adapter than {ordered[0].episode.episode_id}'s "
+            f"{adapter}; a run reads the robot one way, so collect each adapter into its own store"
+        )
     corrected = [bool(t.feedback) for t in ordered]
     successes = [t.success for t in ordered]
     outputs = [d.output.valid for t in ordered for d in t.decisions]

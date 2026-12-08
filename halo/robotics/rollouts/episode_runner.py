@@ -174,6 +174,7 @@ async def run_policy_episode(
             "scene": session.scene,
             "settings": _settings_record(settings),
             "simulator": simulator_identity,
+            "embodiment_adapter": policy.embodiment_adapter,
         },
     )
 

@@ -16,7 +16,7 @@ from halo.robotics.feedback.feedback_workers import (
     RuleFeedbackWorker,
     build_feedback_hook,
 )
-from halo.robotics.policies.policy_base import PreparedDecision
+from halo.robotics.policies.policy_base import PreparedDecision, RobotPolicyBase
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
@@ -171,7 +171,7 @@ def test_model_feedback_returns_the_critique_or_nothing(tmp_path):
         assert asyncio.run(ask(correction))[0].text == correction
 
 
-class StillPolicy:
+class StillPolicy(RobotPolicyBase):
     """Never moves, so the rule worker fires; ignores the feedback it is shown."""
 
     policy_id = "still"

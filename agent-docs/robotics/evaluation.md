@@ -33,8 +33,9 @@ frozen facts hash to another digest, or when the file holds no frozen cohort.
 ## Metrics
 
 `cohort_metrics` (`metrics.py`) refuses a run that does not hold exactly one rollout per cohort episode, that ran
-any episode under another spec than the cohort's, or whose rollouts record another simulator identity or other
-settings than the cohort froze. It reports:
+any episode under another spec than the cohort's, whose rollouts record another simulator identity or other
+settings than the cohort froze, or whose rollouts disagree on the
+[embodiment adapter](rollouts.md#what-a-rollout-records) they record. It reports:
 
 - task success rate, and the success rate split by whether the episode received a correction (recovery after
   feedback, and manipulation without it);
@@ -58,9 +59,9 @@ python scripts/robocasa/report_evaluation.py --cohort cohort.json --run feedback
 
 `build_cohort.py` takes `--sim-python` and `--sim-workers` in place of `--sim-endpoints` to launch its own
 servers. `report.md` is titled with the cohort's name and names its digest, simulator, settings and overridden
-horizons above the table of runs side by side. `report.json` holds the same cohort facts, each run's policies
-and settings, and its metrics. Rollout videos come from the simulator server's `--video-dir`
-([RoboCasa simulator server](robocasa-simulator.md#run)).
+horizons above the table of runs side by side, whose first row is each run's embodiment adapter. `report.json` holds
+the same cohort facts, each run's policies, settings and embodiment adapter, and its metrics. Rollout videos come from
+the simulator server's `--video-dir` ([RoboCasa simulator server](robocasa-simulator.md#run)).
 
 ### RoboCasa 1.0.1 diagnostic cohort
 
@@ -79,3 +80,17 @@ python scripts/robocasa/build_cohort.py --name robocasa-1.0.1-selected-diagnosti
 
 RoboCasa's registry gives these tasks horizons from 300 (StartCoffeeMachine) to 1,050 steps
 (PickPlaceCounterToMicrowave, OpenCabinet).
+
+The released GEM-4-FT-libero-object runs on it through the [LIBERO adapter](README.md#libero-adapter) once per scene
+orientation, each into its own store, beside its run on a RoboCasa row it never trained:
+
+```bash
+for orientation in mirror none raw; do
+  python scripts/robocasa/collect_rollouts.py --policy gem4 --gem4-adapter libero --model <release> \
+      --gem4-scene-orientation $orientation --cohort robocasa-1.0.1-selected-diagnostic-10x1.json \
+      --sim-endpoints <urls> --store runs/libero-$orientation
+done
+python scripts/robocasa/report_evaluation.py --cohort robocasa-1.0.1-selected-diagnostic-10x1.json \
+    --run robocasa-row=runs/robocasa-row --run libero-mirror=runs/libero-mirror \
+    --run libero-none=runs/libero-none --run libero-raw=runs/libero-raw --out report/
+```

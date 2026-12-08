@@ -38,10 +38,14 @@ class PreparedDecision:
 
 
 class RobotPolicyBase(ABC):
-    """A policy adapter: ``prepare`` builds the input, a worker runs it, ``interpret`` reads the result."""
+    """A policy adapter: ``prepare`` builds the input, a worker runs it, ``interpret`` reads the result.
+    ``embodiment_adapter`` records, in every rollout's provenance, how a policy maps the robot onto its inputs and
+    outputs (a GEM-4 policy's domain row, cameras and frame turns), so runs that read it differently are told apart;
+    None for a policy that records none."""
 
     policy_id: str
     action_spec: ActionSpec
+    embodiment_adapter: dict[str, Any] | None = None
 
     @abstractmethod
     def prepare(self, context: DecisionContext) -> PreparedDecision: ...

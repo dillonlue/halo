@@ -17,7 +17,7 @@ from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_EXTRA_ACTION_DIM, R
 
 def is_gem4_release(checkpoint: str) -> bool:
     """Whether ``checkpoint`` is the release's own directory (``meta.json`` and ``model.pt``)."""
-    return (Path(checkpoint) / "model.pt").is_file()
+    return all((Path(checkpoint) / name).is_file() for name in ("meta.json", "model.pt"))
 
 
 def gem4_bounds_blocks(action_bounds: BoundsQ99, proprio_bounds: BoundsQ99) -> dict:

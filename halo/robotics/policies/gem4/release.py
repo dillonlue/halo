@@ -260,6 +260,11 @@ def load_upstream_state(model: Gem4Policy, upstream: Mapping[str, torch.Tensor],
         )
 
 
+def read_release_meta(release_dir: str | Path) -> dict:
+    """The release's ``meta.json``, read without its weights."""
+    return json.loads((Path(release_dir) / "meta.json").read_text())
+
+
 def load_release(
     release_dir: str | Path,
     *,
@@ -274,7 +279,7 @@ def load_release(
     learned Gemma's RoPE at frequencies rounded to that dtype; the same cast here, after finalization rebuilds those
     non-persistent buffers in fp32, reproduces them."""
     release_dir = Path(release_dir)
-    meta = json.loads((release_dir / "meta.json").read_text())
+    meta = read_release_meta(release_dir)
     text_config, vision_config = resolve_backbone_configs()
     config = build_release_config(meta, text_config, vision_config, extra_action_dim=extra_action_dim)
     with torch.device(device):

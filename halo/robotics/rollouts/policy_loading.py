@@ -1,5 +1,6 @@
 """Policy plus inference worker for each supported model, from a Hub id or a checkpoint directory: Qwen3.5 and
-Ministral 3 as chat policies, GEM-4-VLA from its release (grown by RoboCasa's domain) or a fine-tuned checkpoint."""
+Ministral 3 as chat policies, GEM-4-VLA from its release (grown by RoboCasa's domain, or run as trained through the
+LIBERO adapter) or a fine-tuned checkpoint."""
 
 import json
 from pathlib import Path
@@ -16,11 +17,15 @@ from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, Too
 from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_blocks,
     gem4_bounds_from_blocks,
+    is_gem4_release,
     load_gem4_tokenizer,
     load_robocasa_gem4,
 )
+from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy, LiberoRelease
 from halo.robotics.policies.gem4.normalization import BoundsQ99
-from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.gem4.processing import FrameOrientation
+from halo.robotics.policies.gem4.release import load_release, read_release_meta
+from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_workers import ChatModelWorker, Gem4ModelWorker
 
@@ -72,6 +77,7 @@ def load_gem4_policy(
     revision: str | None = None,
     action_bounds: BoundsQ99 | None = None,
     proprio_bounds: BoundsQ99 | None = None,
+    scene_camera: str = GEM4_SCENE_CAMERA,
     policy_version: int = 0,
     max_batch: int = 8,
     growth_seed: int = 0,
@@ -97,8 +103,40 @@ def load_gem4_policy(
     if bounds is None:
         raise ValueError(f"{checkpoint} carries no RoboCasa bounds; pass action_bounds and proprio_bounds")
     tokenizer = load_gem4_tokenizer(checkpoint, revision=revision)
-    policy = Gem4RobotPolicy(f"gem4:{checkpoint}", images, action_bounds=bounds[0], proprio_bounds=bounds[1])
+    policy = Gem4RobotPolicy(
+        f"gem4:{checkpoint}", images, action_bounds=bounds[0], proprio_bounds=bounds[1], scene_camera=scene_camera
+    )
     return policy, Gem4ModelWorker(model, tokenizer, policy_version=policy_version, max_batch=max_batch)
+
+
+def load_gem4_libero_policy(
+    release_dir: str,
+    images: ImageStore,
+    *,
+    device: str,
+    scene_orientation: FrameOrientation,
+    scene_camera: str = GEM4_SCENE_CAMERA,
+    policy_version: int = 0,
+    max_batch: int = 8,
+) -> tuple[Gem4LiberoPolicy, Gem4ModelWorker]:
+    """The LIBERO-Object release through the LIBERO adapter: loaded as released, with no RoboCasa row and no extra
+    decoder, on the domain row and statistics its ``meta.json`` names. Raises, before any weight loads, for anything
+    but the release's own directory, since a fine-tune no longer is the policy LIBERO trained, and for a release of
+    another LIBERO suite."""
+    if not is_gem4_release(release_dir):
+        raise ValueError(
+            f"the LIBERO adapter runs the release as it was trained; {release_dir} is not a release directory "
+            "(meta.json beside model.pt)"
+        )
+    release = LiberoRelease.from_meta(read_release_meta(release_dir))
+    model, _ = load_release(release_dir, dtype=torch.bfloat16, device=device)
+    policy = Gem4LiberoPolicy(
+        f"gem4:{release_dir}", images, release=release, scene_orientation=scene_orientation, scene_camera=scene_camera
+    )
+    worker = Gem4ModelWorker(
+        model, load_gem4_tokenizer(release_dir), policy_version=policy_version, max_batch=max_batch
+    )
+    return policy, worker
 
 
 def demonstration_arrays(trajectories) -> tuple[np.ndarray, np.ndarray]:

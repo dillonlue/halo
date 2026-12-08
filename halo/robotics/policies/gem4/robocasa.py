@@ -1,5 +1,6 @@
 """RoboCasa's PandaOmron as a GEM-4-VLA domain: its row, its 12-D action read as the arm decoder's 7 dimensions plus the
-extra decoder's 5, and its 16-D state cut to the 8-D proprio, LIBERO's layout, that the proprio projector takes."""
+extra decoder's 5, the values of those 5 that keep it a fixed arm, and its 16-D state cut to the 8-D proprio, LIBERO's
+layout, that the proprio projector takes."""
 
 import itertools
 
@@ -29,6 +30,13 @@ _STATE_SLICES = {
         ROBOCASA_STATE_LAYOUT, itertools.accumulate(size for _, size in ROBOCASA_STATE_LAYOUT), strict=True
     )
 }
+# The eef pose is relative to the mobile base's centre site, which carries the arm's base frame unrotated.
+PANDA_OMRON_EEF_POS = _STATE_SLICES["robot0_base_to_eef_pos"]
+PANDA_OMRON_EEF_QUAT = _STATE_SLICES["robot0_base_to_eef_quat"]
+PANDA_OMRON_GRIPPER_QPOS = _STATE_SLICES["robot0_gripper_qpos"]
+# The extra dimensions that hold the base and torso still: zero base velocity (forward, side, yaw), a zero torso delta,
+# and arm mode (-1), in which the arm's goal follows its achieved pose as a fixed arm's does.
+PANDA_OMRON_HOLD_BASE = (0.0, 0.0, 0.0, 0.0, -1.0)
 
 
 def quat_to_axis_angle(quat_xyzw: torch.Tensor) -> torch.Tensor:
@@ -42,19 +50,24 @@ def quat_to_axis_angle(quat_xyzw: torch.Tensor) -> torch.Tensor:
     return quat_xyzw[..., :3] * scale.unsqueeze(-1)
 
 
+def validate_panda_omron_state(state: torch.Tensor) -> None:
+    """Raises unless ``state`` holds PandaOmron's 16-D state in its last dimension."""
+    if state.shape[-1] != PANDA_OMRON_STATE_DIM:
+        raise ValueError(f"a PandaOmron state is {PANDA_OMRON_STATE_DIM}-D, got {state.shape[-1]}")
+
+
 def panda_omron_proprio(state: torch.Tensor) -> torch.Tensor:
     """The 8-D proprio ``[eef_pos_rel, axis_angle(eef_quat_rel), gripper_qpos]`` of PandaOmron states
     ``[..., 16]``: LIBERO's layout (eef position, axis-angle, two finger joints), the input width of the release's
     proprio projector. RoboCasa's row of that projector starts random, so it learns this mapping from RoboCasa data.
     The eef pose is relative to the mobile base, the frame the arm acts in; base pose is left out, as LIBERO's fixed
     base has none."""
-    if state.shape[-1] != PANDA_OMRON_STATE_DIM:
-        raise ValueError(f"panda_omron_proprio takes {PANDA_OMRON_STATE_DIM}-D states, got {state.shape[-1]}")
+    validate_panda_omron_state(state)
     return torch.cat(
         [
-            state[..., _STATE_SLICES["robot0_base_to_eef_pos"]],
-            quat_to_axis_angle(state[..., _STATE_SLICES["robot0_base_to_eef_quat"]]),
-            state[..., _STATE_SLICES["robot0_gripper_qpos"]],
+            state[..., PANDA_OMRON_EEF_POS],
+            quat_to_axis_angle(state[..., PANDA_OMRON_EEF_QUAT]),
+            state[..., PANDA_OMRON_GRIPPER_QPOS],
         ],
         dim=-1,
     )

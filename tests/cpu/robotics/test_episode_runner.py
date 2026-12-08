@@ -1,8 +1,8 @@
 """The closed-loop episode runner against the real simulator server (fake simulator, own process): episodes end at
 native success, the horizon or an undecodable output, executed actions are clipped while sampled ones are kept, the
 next decision sees the action that ran last, decisions record their version and input digest, a rollout records the
-simulator it ran on, a stale worker is refused, concurrent episodes share batches, and a cancelled episode leaves the
-worker serving the rest."""
+simulator it ran on and the policy's embodiment adapter, a stale worker is refused, concurrent episodes share
+batches, and a cancelled episode leaves the worker serving the rest."""
 
 import asyncio
 import hashlib
@@ -84,9 +84,9 @@ class DigestPolicy(ScriptedPolicy):
 
 
 def test_an_episode_runs_to_native_success_and_records_every_step(tmp_path):
-    [trajectory] = _run(
-        tmp_path, [_spec()], DigestPolicy(chunk=2), ScriptedWorker(policy_version=5), RolloutSettings()
-    )
+    policy = DigestPolicy(chunk=2)
+    policy.embodiment_adapter = {"adapter": "scripted", "scene_orientation": "raw"}
+    [trajectory] = _run(tmp_path, [_spec()], policy, ScriptedWorker(policy_version=5), RolloutSettings())
     assert trajectory.source == "policy_rollout" and trajectory.success
     assert trajectory.termination.reason == "success" and trajectory.termination.step_index == 2
     assert [t.step_index for t in trajectory.transitions] == [0, 1, 2]
@@ -95,6 +95,7 @@ def test_an_episode_runs_to_native_success_and_records_every_step(tmp_path):
     assert trajectory.final_observation.step_index == 3
     simulator = json.loads((WIRE_FIXTURES / "server_identity.json").read_text())["identity"]
     assert trajectory.provenance["simulator"] == simulator
+    assert trajectory.provenance["embodiment_adapter"] == {"adapter": "scripted", "scene_orientation": "raw"}
     store = TrajectoryStore(tmp_path)
     store.write(trajectory)
     assert store.read(trajectory.trajectory_id) == trajectory

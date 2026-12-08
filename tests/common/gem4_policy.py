@@ -91,10 +91,9 @@ def tiny_gem4_actions(config: Gem4Config, batch: int, seed: int = 1) -> torch.Te
     return torch.randn(batch, config.action_chunk_len, config.total_action_dim, generator=generator)
 
 
-def robocasa_tiny_gem4_config() -> Gem4Config:
-    """The tiny policy at RoboCasa's shapes: a 224-pixel frame in four patches, 12-D actions, 8-D proprio, RoboCasa's
-    domain rows and the release's prompt length, which cuts a longer instruction."""
-    vision = SiglipVisionConfig(
+def _crop_vision_config() -> SiglipVisionConfig:
+    """A tiny SigLIP tower reading the 224-pixel crop in four patches."""
+    return SiglipVisionConfig(
         hidden_size=24,
         intermediate_size=48,
         num_hidden_layers=3,
@@ -103,13 +102,31 @@ def robocasa_tiny_gem4_config() -> Gem4Config:
         patch_size=CROP_SIZE // 2,
         hidden_act="gelu",
     )
+
+
+def robocasa_tiny_gem4_config() -> Gem4Config:
+    """The tiny policy at RoboCasa's shapes: a 224-pixel frame in four patches, 12-D actions, 8-D proprio, RoboCasa's
+    domain rows and the release's prompt length, which cuts a longer instruction."""
     return tiny_gem4_config(
-        vision_config=vision,
+        vision_config=_crop_vision_config(),
         num_domains=ROBOCASA_NUM_DOMAINS,
         action_dim=7,
         extra_action_dim=PANDA_OMRON_EXTRA_ACTION_DIM,
         proprio_dim=8,
         action_chunk_len=4,
+        prompt_max_len=Gem4Config.prompt_max_len,
+    )
+
+
+def libero_tiny_gem4_config() -> Gem4Config:
+    """The tiny policy at the LIBERO-Object release's shapes, as released: 13 domain rows, an 8-step chunk of 7-D
+    actions with no extra decoder, 8-D proprio, a 224-pixel frame and the release's prompt length."""
+    return tiny_gem4_config(
+        vision_config=_crop_vision_config(),
+        num_domains=13,
+        action_dim=7,
+        proprio_dim=8,
+        action_chunk_len=8,
         prompt_max_len=Gem4Config.prompt_max_len,
     )
 
