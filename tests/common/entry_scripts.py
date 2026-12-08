@@ -24,6 +24,7 @@ from transformers import (
 from halo.cli import TRAINING_ROOT, training_methods
 from halo.robotics.evaluation.cohorts import write_cohort
 from halo.robotics.policies.gem4.model import Gem4Policy
+from halo.trainers.continuous_policy.behavior_snapshot import RESTORED_LOG
 from tests.common.checkpoint_io import loading_problems
 from tests.common.gem4_policy import build_tiny_robocasa_gem4
 from tests.common.gem4_rollouts import write_recorded_rollouts
@@ -177,6 +178,16 @@ def _write_episode_cohort(data_dir: Path, _model: str) -> None:
     )
 
 
+def _behavior_snapshot_checks(output_dir: Path, resumed_stdout: str) -> dict[str, bool]:
+    """Whether the resume restored the behavior snapshot: rescoring the rows with the checkpoint's weights would log
+    the resumed step's ratio at 1 and its approx KL at 0."""
+    resumed_step = logged_steps(checkpoint_dir(output_dir, RESUMED_STEPS))[-1]
+    return {
+        "resume_restores_the_behavior_snapshot": RESTORED_LOG in resumed_stdout,
+        "resumed_step_keeps_the_old_policy": resumed_step["approx_kl"] > 0.0,
+    }
+
+
 @dataclass(frozen=True)
 class EntryScriptCase:
     """How one method's run is fed and its export read back. ``frozen_models`` counts models a launch loads beside the
@@ -185,7 +196,8 @@ class EntryScriptCase:
     ``rows``, or what ``write_data`` writes into the data directory from the run's starting model; ``data_fields`` names
     the config fields that point into it. ``build_model`` replaces the tiny family's checkpoint, and ``base`` loads the
     starting weights the export is compared against. ``simulator_flags`` serve the fake halo-robocasa server beside the
-    launches, which the run's ``environment_kwargs`` name with the cameras its cohort renders."""
+    launches, which the run's ``environment_kwargs`` name with the cameras its cohort renders.
+    ``resume_checks`` reads the output directory and the resume's stdout once the resume logged every step."""
 
     rows: Callable[[], DatasetDict] | None
     export: type = AutoModelForCausalLM
@@ -198,6 +210,7 @@ class EntryScriptCase:
     build_model: Callable[[Path], Path] | None = None
     base: type = AutoModelForCausalLM
     simulator_flags: tuple[str, ...] | None = None
+    resume_checks: Callable[[Path, str], dict[str, bool]] | None = None
 
     def save_data(self, data_dir: Path, model: str) -> None:
         if self.write_data is not None:
@@ -240,6 +253,7 @@ CASES: dict[str, EntryScriptCase] = {
         write_data=write_recorded_rollouts,
         build_model=build_tiny_robocasa_gem4,
         base=Gem4Policy,
+        resume_checks=_behavior_snapshot_checks,
     ),
     "robocasa-gem4-sft": EntryScriptCase(
         None,

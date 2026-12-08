@@ -76,12 +76,22 @@ over the batch's ratios. The training forward passes `perturb_head_input=False`:
 its action head's input, and on the tiny policy that put recorded samples up to 69,691 nats off.
 
 The ratio's old log-densities are the trainer's own, as verl and molt take theirs. Before the first step every rank
-runs every row through the wrapped policy at training's batch size, in training mode and under its autocast. The
-first step's ratio is then 1, whatever the inference worker computed. The worker's log-densities stay on each row as
+runs every row through the wrapped policy at training's batch size and in training mode. No autocast runs on either
+side: the worker and the trainer compute in the dtype the policy loaded in. The first step's ratio is then 1, whatever
+the inference worker computed. The worker's log-densities stay on each row as
 `rollout_log_probs`, and `rollout_gap` logs how far they sit from the trainer's. They are a poor stand-in for the old
 policy. From the SFT checkpoint on one A100, the worker scored one decision at a time and the trainer eight. A chunk
 sums 96 log-densities at a standard deviation of 0.1, so bf16 rounding of the mean adds up. With the worker's
 numbers as the old policy, a quarter of the chunks were clipped before any update.
+
+These scores, and under `value` the values, advantages and returns computed from them, are frozen before the first
+step in `behavior_snapshot.json` in `output_dir` (`behavior_snapshot.py`), with a digest of each row and the settings
+that computed them: `advantage_estimator`, `discount`, `gae_lambda` and `action_std_bounds`. A resume restores the
+snapshot of its checkpoint's run directory and rescores nothing. The weights it loads are partly trained, so their
+scores would put the ratio back at 1 and reset the trust region. A resume raises when that directory holds no
+snapshot, or one computed for other rows or settings; the round's update then reruns from the checkpoint its
+rollouts came from. A frame file counts by its name, its content digest, so a store read through another path still
+matches. A run resumed into another `output_dir` writes the snapshot there too.
 
 `advantage_estimator` picks the advantage:
 

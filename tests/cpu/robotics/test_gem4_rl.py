@@ -1,8 +1,11 @@
 """The GEM-4 policy update on recorded rollouts: the first step scores every sample at ratio 1 and moves the policy toward
-its advantages, PPO's targets come from the value head before the update, and the configuration refuses what an
-estimator does not read."""
+its advantages, PPO's targets come from the value head before the update, a resume trains against the snapshot the
+update started from, and the configuration refuses what an estimator does not read."""
 
+import copy
 import math
+import shutil
+from pathlib import Path
 
 import pytest
 import torch
@@ -14,6 +17,11 @@ from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator
 from halo.robotics.rollouts.policy_workers import Gem4ModelWorker
+from halo.trainers.continuous_policy.behavior_snapshot import (
+    SNAPSHOT_FILE,
+    restore_behavior_snapshot,
+    snapshot_settings,
+)
 from halo.trainers.continuous_policy.trainer import ContinuousPolicyTrainer, _at_level, policy_forward_inputs
 from halo.trainers.continuous_policy.value_targets import generalized_advantages
 from tests.common.gem4_policy import PROMPT_WORDS, robocasa_tiny_gem4_config
@@ -132,6 +140,62 @@ def test_the_ratio_reads_the_trainers_own_scores_and_logs_the_gap_to_the_rollout
     assert logged["ratio"] == pytest.approx(1.0, abs=1e-6)
     executed_elements = [sum(row["action_mask"]) * len(row["policy_actions"][0]) for row in rows]
     assert logged["rollout_gap"] == pytest.approx(0.5 * sum(executed_elements) / len(rows), rel=1e-4)
+
+
+def test_a_resumed_update_trains_against_the_old_policy_the_update_started_from(recorded, tmp_path):
+    """The resume loads partly trained weights; rescoring the rows with them would put the next step's ratio back at
+    1. Restored from the snapshot, the resumed step logs what the uninterrupted run's step 2 logged."""
+    store, policy, model, tokenizer = recorded
+    base = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    rows = _rows(store, policy, _config(tmp_path))
+
+    def run(name: str, max_steps: int, resume: bool = False):
+        policy_model = Gem4Policy(robocasa_tiny_gem4_config())
+        policy_model.load_state_dict(base)
+        run_rows = copy.deepcopy(rows)
+        saves = {"save_strategy": "steps", "save_steps": 1} if name == "resumed" else {}
+        config = _config(tmp_path, output_dir=str(tmp_path / name), max_steps=max_steps, **saves)
+        trainer = _trainer(policy_model, tokenizer, run_rows, config)
+        trainer.train(resume_from_checkpoint=resume or None)
+        return {entry["step"]: entry for entry in trainer.state.log_history if "loss" in entry}, run_rows
+
+    whole, whole_rows = run("whole", 2)
+    run("resumed", 1)
+    resumed, resumed_rows = run("resumed", 2, resume=True)
+    whole, resumed = whole[2], resumed[2]
+    assert [row["old_log_probs"] for row in resumed_rows] == [row["old_log_probs"] for row in whole_rows]
+    assert whole["ratio"] != pytest.approx(1.0, abs=1e-6)
+    for key in ("loss", "ratio", "approx_kl", "clip_fraction"):
+        assert resumed[key] == pytest.approx(whole[key], rel=1e-6, abs=1e-9), key
+
+    (tmp_path / "resumed" / SNAPSHOT_FILE).unlink()
+    with pytest.raises(ValueError, match="rerun the round's update"):
+        run("resumed", 3, resume=True)
+
+
+def test_a_snapshot_refuses_rows_or_settings_it_was_not_computed_for(recorded, tmp_path):
+    store, policy, model, tokenizer = recorded
+    config = _config(tmp_path)
+    rows = _rows(store, policy, config)
+    _trainer(model, tokenizer, rows, config).train()
+    run_dir = config.output_dir
+    # The same frames read through another path, as a store copied to another mount gives them.
+    shutil.copytree(store.images.root, tmp_path / "moved")
+    moved_frames = copy.deepcopy(rows)
+    for row in moved_frames:
+        for key in ("scene_image", "wrist_image"):
+            row[key] = str(tmp_path / "moved" / Path(row[key]).relative_to(store.images.root))
+    restore_behavior_snapshot(moved_frames, run_dir, snapshot_settings(config))
+    with pytest.raises(ValueError, match="computed under"):
+        restore_behavior_snapshot(copy.deepcopy(rows), run_dir, {**snapshot_settings(config), "discount": 0.5})
+    moved = copy.deepcopy(rows)
+    moved[3]["rollout_log_probs"][0][0] += 1.0
+    with pytest.raises(ValueError, match="row 3 differs"):
+        restore_behavior_snapshot(moved, run_dir, snapshot_settings(config))
+    reweighted = [{key: value for key, value in row.items() if key != "old_log_probs"} for row in rows]
+    reweighted[0]["advantages"] += 1.0
+    with pytest.raises(ValueError, match=r"row 0 arrives with other \['advantages'\]"):
+        restore_behavior_snapshot(reweighted, run_dir, snapshot_settings(config))
 
 
 def test_a_level_sums_only_the_executed_steps():

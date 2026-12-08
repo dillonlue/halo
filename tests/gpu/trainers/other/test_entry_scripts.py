@@ -8,7 +8,8 @@ the fake halo-robocasa server, which runs for both launches.
 The first launch must save both steps complete. The resume must pick ``checkpoint-2``, leave the checkpoints
 before it untouched (a restart from step 0 would rewrite them) and log steps one to three. The run must have had
 a gradient, and the last checkpoint must load as the method's export (``from_pretrained``, or a
-``SentenceTransformer``) with every weight it should hold, moved off the base model. One manifest row per
+``SentenceTransformer``) with every weight it should hold, moved off the base model, and pass the method's own resume
+checks: GEM-4 RL must restore its behavior snapshot, so its resumed step's approx KL is not 0. One manifest row per
 method; the row runs this file as one process (``launcher="python"``), and it starts the ranks. ``--family gpt_oss``
 trains a tiny MoE instead of the dense model, which the scripts' defaults put on the grouped-GEMM EP layers.
 
@@ -117,6 +118,8 @@ def _launch_twice(case, config: Path, output: Path, model: str) -> dict:
         learned = had_a_learning_signal(last)
         checks["run_had_a_learning_signal"] = learned
         checks.update(export_checks(case.export, last, model, learned=learned, base_class=case.base))
+        if case.resume_checks is not None:
+            checks |= case.resume_checks(output, resumed.stdout)
     return {"checks": checks}
 
 

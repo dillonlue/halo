@@ -2,6 +2,7 @@
 chunk's log-density, with GRPO's group-relative advantages or PPO's GAE and a clipped value loss, after RLinf's
 embodied PPO and GRPO (rlinf/algorithms/losses.py)."""
 
+import os
 from typing import Any
 
 import torch
@@ -13,6 +14,12 @@ from transformers.trainer_callback import TrainerCallback
 
 from halo.configs.continuous_policy import ContinuousPolicyConfig, LogprobLevel
 from halo.distributed.parallelism_config import ParallelismConfig
+from halo.trainers.continuous_policy.behavior_snapshot import (
+    build_behavior_snapshot,
+    restore_behavior_snapshot,
+    save_behavior_snapshot,
+    snapshot_settings,
+)
 from halo.trainers.continuous_policy.value_targets import attach_value_targets
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
 from halo.trainers.metrics.stored_metrics import StoredMetricsMixin
@@ -100,10 +107,24 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         )
         self._configure_distributed_modes()
 
-    def train(self, *args, **kwargs):
-        """Score every row with the weights the rollouts came from before the first step, then train."""
-        self._score_before_update()
-        return super().train(*args, **kwargs)
+    def _inner_training_loop(
+        self, batch_size=None, args=None, resume_from_checkpoint=None, trial=None, ignore_keys_for_eval=None
+    ):
+        """COLLECTIVE. Before the first step, score every row with the weights the rollouts came from and freeze the
+        result as the behavior snapshot beside the checkpoints. A resume, whose ``resume_from_checkpoint`` arrives
+        resolved to the checkpoint's path, restores the snapshot of that checkpoint's run instead, since the weights
+        it loads are partly trained."""
+        rows = [self.train_dataset[index] for index in range(len(self.train_dataset))]
+        settings = snapshot_settings(self.args)
+        if resume_from_checkpoint is not None:
+            source = os.path.dirname(os.path.abspath(resume_from_checkpoint))
+            restore_behavior_snapshot(rows, source, settings)
+            if source != os.path.abspath(self.args.output_dir):
+                save_behavior_snapshot(self.args.output_dir, build_behavior_snapshot(rows, settings))
+        else:
+            self._score_before_update(rows)
+            save_behavior_snapshot(self.args.output_dir, build_behavior_snapshot(rows, settings))
+        return super()._inner_training_loop(batch_size, args, resume_from_checkpoint, trial, ignore_keys_for_eval)
 
     def compute_loss(
         self,
@@ -151,11 +172,10 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         return (loss, outputs) if return_outputs else loss
 
     @torch.no_grad()
-    def _score_before_update(self) -> None:
-        """COLLECTIVE. Every rank runs every row, in order, through the wrapped model in training's batch size, mode
-        and autocast: the ratio's old log-densities, as verl and molt take them from the trainer rather than the
-        rollout engine, and under the value estimator the values GAE reads."""
-        rows = [self.train_dataset[index] for index in range(len(self.train_dataset))]
+    def _score_before_update(self, rows: list[dict[str, Any]]) -> None:
+        """COLLECTIVE. Every rank runs every row, in order, through the wrapped model in training's batch size and
+        mode: the ratio's old log-densities, as verl and molt take them from the trainer rather than the rollout
+        engine, and under the value estimator the values GAE reads."""
         self.model.train()
         size, values = self.args.per_device_train_batch_size, []
         for start in range(0, len(rows), size):
