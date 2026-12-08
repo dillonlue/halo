@@ -1,6 +1,7 @@
 """The server's session rules with a fake simulator: bounded sessions, idempotent and ordered steps, termination at
 success or the horizon, snapshots, idle reaping, the same answers over real HTTP, and the release it reports."""
 
+import dataclasses
 import http.client
 import importlib.metadata
 import json
@@ -10,8 +11,7 @@ import uuid
 
 import numpy as np
 import pytest
-from fake_simulator import FakeSimulator, build_fake_release
-from halo_robocasa.backend import ROBOCASA_SERVER
+from fake_simulator import TEST_BACKEND, FakeSimulator, build_fake_release
 from halo_simulator_server.protocol import ProtocolError, decode_array, decode_frame, encode_array
 from halo_simulator_server.server import SimulatorServer, build_http_server
 from halo_simulator_server.simulation import distribution_source, source_digest
@@ -21,21 +21,21 @@ def episode(**overrides):
     body = {
         "session_id": uuid.uuid4().hex,
         "episode_id": "ep-0",
-        "task": "CloseFridge",
-        "scene_split": "pretrain",
+        "task": "reach",
+        "scene_split": "train",
         "seed": 3,
         "horizon": 5,
-        "cameras": ["robot0_agentview_left", "robot0_eye_in_hand"],
+        "cameras": ["front", "wrist"],
         "image_height": 4,
         "image_width": 5,
         "scene": None,
-        "state_keys": ["robot0_base_pos", "robot0_gripper_qpos"],
+        "state_keys": ["arm_pos", "gripper_qpos"],
     }
     return {**body, **overrides}
 
 
 def step_body(request_id, rows=1, value=0.1, **extra):
-    return {"request_id": request_id, "actions": [[value] * 12 for _ in range(rows)], **extra}
+    return {"request_id": request_id, "actions": [[value] * 4 for _ in range(rows)], **extra}
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def server():
     return SimulatorServer(
         lambda request: FakeSimulator(request),
         build_fake_release(),
-        backend=ROBOCASA_SERVER,
+        backend=TEST_BACKEND,
         max_sessions=2,
         idle_timeout_s=60,
     )
@@ -53,10 +53,10 @@ def server():
 def test_session_reports_observation_scene_and_action_space(server):
     response = server.create_session(episode())
     assert response["observation"]["step_index"] == 0
-    assert set(response["observation"]["frames"]) == {"robot0_agentview_left", "robot0_eye_in_hand"}
-    frame = decode_frame(response["observation"]["frames"]["robot0_eye_in_hand"])
+    assert set(response["observation"]["frames"]) == {"front", "wrist"}
+    frame = decode_frame(response["observation"]["frames"]["wrist"])
     assert frame.shape == (4, 5, 3) and frame.dtype == np.uint8
-    assert response["action"]["dim"] == 12 and response["action"]["parts"][-1] == "mode"
+    assert response["action"]["dim"] == 4 and response["action"]["parts"][-1] == "gripper"
     assert len(response["initial_state_digest"]) == 64
 
 
@@ -94,7 +94,7 @@ def test_closed_simulators_are_reused_for_the_same_task(server):
     server.close_session(session["session_id"])
     server.create_session(episode(seed=9))
     assert FakeSimulator.built == 1
-    server.create_session(episode(task="OpenDrawer"))
+    server.create_session(episode(task="push"))
     assert FakeSimulator.built == 2
 
 
@@ -121,7 +121,7 @@ def test_a_chunk_stops_at_success(server):
 
 def test_the_horizon_terminates_an_unsuccessful_episode():
     server = SimulatorServer(
-        lambda request: FakeSimulator(request, success_at=None), build_fake_release(), backend=ROBOCASA_SERVER
+        lambda request: FakeSimulator(request, success_at=None), build_fake_release(), backend=TEST_BACKEND
     )
     session = server.create_session(episode(horizon=3))["session_id"]
     response = server.step(session, step_body("r1", rows=5))
@@ -139,9 +139,9 @@ def test_last_mode_returns_only_the_final_observation(server):
 @pytest.mark.parametrize(
     ("actions", "match"),
     [
-        ([[0.0] * 11], "rows of 12"),
-        ([[2.0] + [0.0] * 11], "out of bounds"),
-        ([[float("nan")] + [0.0] * 11], "non-finite"),
+        ([[0.0] * 3], "rows of 4"),
+        ([[2.0] + [0.0] * 3], "out of bounds"),
+        ([[float("nan")] + [0.0] * 3], "non-finite"),
     ],
 )
 def test_invalid_actions_are_refused_before_anything_runs(server, actions, match):
@@ -214,7 +214,7 @@ class _LongChunkSimulator(FakeSimulator):
 
 def test_a_chunk_running_past_the_idle_timeout_keeps_its_session():
     server = SimulatorServer(
-        lambda request: _LongChunkSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, idle_timeout_s=60
+        lambda request: _LongChunkSimulator(request), build_fake_release(), backend=TEST_BACKEND, idle_timeout_s=60
     )
     session_id = server.create_session(episode())["session_id"]
     session = server._session(session_id)
@@ -261,7 +261,7 @@ class _FailingSimulator(FakeSimulator):
 def test_a_simulator_failure_mid_chunk_closes_the_session_so_a_retry_cannot_run_it_twice(monkeypatch):
     monkeypatch.setattr(_FailingSimulator, "fail_at_step", 2)
     server = SimulatorServer(
-        lambda request: _FailingSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, max_sessions=1
+        lambda request: _FailingSimulator(request), build_fake_release(), backend=TEST_BACKEND, max_sessions=1
     )
     session_id = server.create_session(episode())["session_id"]
     simulator = server._session(session_id).simulator
@@ -284,7 +284,7 @@ def test_a_simulator_failure_mid_chunk_closes_the_session_so_a_retry_cannot_run_
 def test_a_failed_video_write_closes_the_simulator_and_frees_the_slot(monkeypatch):
     monkeypatch.setattr(_FailingSimulator, "fail_video", True)
     server = SimulatorServer(
-        lambda request: _FailingSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, max_sessions=1
+        lambda request: _FailingSimulator(request), build_fake_release(), backend=TEST_BACKEND, max_sessions=1
     )
     session_id = server.create_session(episode())["session_id"]
     simulator = server._session(session_id).simulator
@@ -299,7 +299,7 @@ def test_the_reaper_keeps_closing_sessions_after_one_close_fails(monkeypatch, ca
     server = SimulatorServer(
         lambda request: _FailingSimulator(request),
         build_fake_release(),
-        backend=ROBOCASA_SERVER,
+        backend=TEST_BACKEND,
         max_sessions=2,
         idle_timeout_s=0.0,
     )
@@ -386,7 +386,7 @@ def test_unknown_request_keys_are_refused(server):
     with pytest.raises(ProtocolError, match="unknown keys"):
         server.create_session(episode(colour="red"))
     with pytest.raises(ProtocolError, match="scene_split"):
-        server.create_session(episode(scene_split="test"))
+        server.create_session(episode(scene_split="pretrain"))
 
 
 def test_shutdown_closes_every_simulator(server):
@@ -409,7 +409,7 @@ def _call(port, method, path, body=None):
 
 def test_http_routes_match_the_in_process_answers():
     server = SimulatorServer(
-        lambda request: FakeSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, max_sessions=1
+        lambda request: FakeSimulator(request), build_fake_release(), backend=TEST_BACKEND, max_sessions=1
     )
     http_server = build_http_server(server, "127.0.0.1", 0)
     port = http_server.server_address[1]
@@ -417,9 +417,9 @@ def test_http_routes_match_the_in_process_answers():
     thread.start()
     try:
         status, info, _ = _call(port, "GET", "/v1/server_info")
-        assert status == 200 and info["protocol_version"] == "1.1" and info["name"] == "halo-robocasa"
+        assert status == 200 and info["protocol_version"] == "1.1" and info["name"] == TEST_BACKEND.name
         assert info["identity"] == build_fake_release().identity
-        assert info["native_horizons"] == {"CloseFridge": 6, "OpenDrawer": 750}
+        assert info["native_horizons"] == {"reach": 6, "push": 750}
         status, session, _ = _call(port, "POST", "/v1/sessions", episode())
         assert status == 200
         status, busy, retry = _call(port, "POST", "/v1/sessions", episode())
@@ -428,7 +428,7 @@ def test_http_routes_match_the_in_process_answers():
         status, stepped, _ = _call(port, "POST", f"/v1/sessions/{sid}/step", step_body("r1"))
         assert status == 200 and stepped["results"][0]["step_index"] == 0
         status, invalid, _ = _call(
-            port, "POST", f"/v1/sessions/{sid}/step", {"request_id": "r2", "actions": [[5] * 12]}
+            port, "POST", f"/v1/sessions/{sid}/step", {"request_id": "r2", "actions": [[5] * 4]}
         )
         assert status == 422 and invalid["error"]["code"] == "invalid_action"
         status, privileged, _ = _call(port, "GET", f"/v1/sessions/{sid}/privileged")
@@ -502,6 +502,24 @@ def test_a_data_digest_follows_every_file(tmp_path):
     (tmp_path / "tasks").mkdir()
     (tmp_path / "tasks" / "open_drawer.bddl").write_text("(define (problem p))\n")
     first = source_digest(tmp_path, "*")
-    assert source_digest(tmp_path) == source_digest(tmp_path / "missing")
     (tmp_path / "tasks" / "open_drawer.bddl").write_text("(define (problem q))\n")
     assert source_digest(tmp_path, "*") != first
+
+
+def test_a_digest_of_a_missing_tree_raises(tmp_path):
+    """A wrong path in a simulator's config would otherwise enter its identity as the digest of an empty tree."""
+    with pytest.raises(NotADirectoryError, match="names no source or data tree"):
+        source_digest(tmp_path / "missing", "*")
+
+
+def test_a_backend_without_replay_refuses_it_before_building_a_simulator():
+    """Building a simulator takes seconds and a session slot; a replay it cannot serve takes neither."""
+    FakeSimulator.built = 0
+    no_replay = dataclasses.replace(TEST_BACKEND, serves_replay=False)
+    server = SimulatorServer(lambda request: FakeSimulator(request), build_fake_release(), backend=no_replay)
+    held = server.create_session(episode())["session_id"]
+    with pytest.raises(ProtocolError) as refused:
+        server.replay({"episode": {}, "model_xml": "", "scene": {}, "states": [], "actions": [], "tolerance": 0})
+    assert (refused.value.status, refused.value.code) == (501, "not_supported")
+    assert FakeSimulator.built == 1 and server.health()["sessions"] == 1
+    server.close_session(held)

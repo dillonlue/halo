@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "halo-libero"
+version = "0.1.0"
+description = "LIBERO simulator server for Halo's robot post-training: native 7-D episodes behind the shared simulator protocol."
+requires-python = ">=3.11,<3.12"
+license = "LicenseRef-Halo"
+license-files = ["../../LICENSE", "../../APACHE-2.0.txt"]
+# LIBERO itself installs from a checkout (its wheel ships no assets; see agent-docs/robotics/libero-simulator.md). Its
+# requirements are pinned here: robosuite 1.4.0 as LIBERO pins it, and MuJoCo 3.3.1, since 3.4 and later settle
+# libero_spatial task 5's bowl on the ramekin's rim. torch is LIBERO's init-state loader; numpy 1.x reads its pickles.
+dependencies = [
+    "halo-simulator-server",
+    "robosuite==1.4.0",
+    "mujoco==3.3.1",
+    "numpy==1.26.4",
+    "bddl==1.0.1",
+    "gym==0.25.2",
+    "torch==2.5.1",
+    "easydict>=1.9",
+    "future>=0.18",
+    "cloudpickle>=2.1",
+    "matplotlib>=3.5",
+    "termcolor>=2.4",
+    "pyyaml>=6,<7",
+    "pillow>=10,<14",
+    "imageio>=2.35,<3",
+    "opencv-python-headless>=4.10,<5",
+]
+
+[project.scripts]
+halo-libero-server = "halo_libero.serve:main"
+
+[dependency-groups]
+dev = ["pytest>=9.0.0,<10.0.0"]
+
+[tool.uv.sources]
+halo-simulator-server = { path = "../halo-simulator-server", editable = true }
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+# robosuite declares the GUI OpenCV build and bddl a notebook tool, neither of which the server imports.
+override-dependencies = ["opencv-python; sys_platform == 'never'", "jupytext; sys_platform == 'never'"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/halo_libero"]
+
+[tool.pytest.ini_options]
+markers = ["live: needs a LIBERO checkout, its config and an EGL renderer"]
+addopts = "-m 'not live'"

@@ -18,7 +18,10 @@ from halo_simulator_server.protocol import EpisodeRequest
 def source_digest(root: Path, pattern: str = "*.py") -> str:
     """sha256 over the files under ``root`` matching ``pattern``, each one's relative path, length and bytes in path
     order. Over Python files, the default, it is the revision of the code that runs, whether it was installed editable
-    or from a wheel; over ``*``, the revision of a data tree."""
+    or from a wheel; over ``*``, the revision of a data tree. Raises ``NotADirectoryError`` when ``root`` is none, which
+    would otherwise hash like an empty tree."""
+    if not root.is_dir():
+        raise NotADirectoryError(f"{root} is not a directory, so it names no source or data tree to digest")
     digest = hashlib.sha256()
     for path in sorted(p for p in root.rglob(pattern) if p.is_file()):
         data = path.read_bytes()
@@ -106,13 +109,14 @@ class SimulatorBase(ABC):
     def finish_episode(self) -> str | None:
         """Ends the current episode and returns the path of its video, if one was recorded."""
 
-    @abstractmethod
     def replay(
         self, model_xml: str, scene: dict[str, Any], states: np.ndarray, actions: np.ndarray, tolerance: float
     ) -> dict[str, Any]:
         """Checks a recorded episode: whether its last recorded state passes the native success check, and how far an
         open-loop replay of its actions from its first state drifts from the recorded states and whether it succeeds.
-        Contact dynamics make open-loop drift normal; the recorded final state is the strict check."""
+        Contact dynamics make open-loop drift normal; the recorded final state is the strict check. A backend whose
+        ``ServerBackend.serves_replay`` is set overrides it; the server asks no other."""
+        raise NotImplementedError(f"{type(self).__name__} replays no recorded episodes")
 
     @abstractmethod
     def close(self) -> None: ...

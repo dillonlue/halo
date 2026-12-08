@@ -13,5 +13,5 @@ DEFAULT_STATE_KEYS = (
     "robot0_gripper_qpos",
 )
 ROBOCASA_SERVER = ServerBackend(
-    name="halo-robocasa", scene_splits=ROBOCASA_SCENE_SPLITS, default_state_keys=DEFAULT_STATE_KEYS
+    name="halo-robocasa", scene_splits=ROBOCASA_SCENE_SPLITS, default_state_keys=DEFAULT_STATE_KEYS, serves_replay=True
 )

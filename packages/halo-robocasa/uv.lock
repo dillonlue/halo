@@ -525,6 +525,9 @@ requires-dist = [
     { name = "pillow", specifier = ">=10" },
 ]
 
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=9.0.0,<10.0.0" }]
+
 [[package]]
 name = "hf-transfer"
 version = "0.1.9"

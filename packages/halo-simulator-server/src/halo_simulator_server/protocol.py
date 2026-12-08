@@ -23,11 +23,13 @@ _SESSION_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
 @dataclass(frozen=True)
 class ServerBackend:
     """What the server takes from the backend it serves: the ``name`` ``server_info`` reports, the scene splits a
-    request may name, and the state vectors a request without ``state_keys`` gets."""
+    request may name, the state vectors a request without ``state_keys`` gets, and whether its simulators replay
+    recorded episodes."""
 
     name: str
     scene_splits: tuple[str, ...]
     default_state_keys: tuple[str, ...]
+    serves_replay: bool
 
 
 class ProtocolError(ValueError):

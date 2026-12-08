@@ -14,3 +14,6 @@ dependencies = ["numpy>=1.26", "pillow>=10"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/halo_simulator_server"]
+
+[dependency-groups]
+dev = ["pytest>=9.0.0,<10.0.0"]

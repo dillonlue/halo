@@ -1,9 +1,9 @@
 """Serve the fake simulator over real HTTP with ``serve``'s arguments and ready line, for client tests that need a
 process to kill. ``--success-at 0`` never succeeds; ``--hang-once PATH`` hangs the step of the first server to create
-PATH; ``--stdout-bytes-per-step N`` prints N bytes on stdout at every step; ``--robocasa-commit`` and
-``--layout-shift`` make it another simulator, or one whose seeds draw other kitchens; ``--robocasa-state`` reports
-the RoboCasa state vectors a session asks for, the end effector's position among them, which a chat policy's robot
-tools expand from."""
+PATH; ``--fail-start-once PATH`` fails the start of the first server to create PATH; ``--stdout-bytes-per-step N``
+prints N bytes on stdout at every step; ``--robocasa-commit`` and ``--layout-shift`` make it another simulator, or one
+whose seeds draw other kitchens; ``--robocasa-state`` reports the RoboCasa state vectors a session asks for, the end
+effector's position among them, which a chat policy's robot tools expand from."""
 
 import argparse
 import json
@@ -18,10 +18,23 @@ from halo_robocasa.backend import ROBOCASA_SERVER
 from halo_simulator_server.server import SimulatorServer, build_http_server
 
 
+def _first_to_create(path: str | None) -> bool:
+    if path is None:
+        return False
+    try:
+        Path(path).touch(exist_ok=False)
+    except FileExistsError:
+        return False
+    return True
+
+
 class _ScriptedSimulator(FakeSimulator):
-    def __init__(self, request, success_at, layout_shift, hang_once, stdout_bytes_per_step, robocasa_state):
+    def __init__(
+        self, request, success_at, layout_shift, hang_once, fail_start_once, stdout_bytes_per_step, robocasa_state
+    ):
         super().__init__(request, success_at, layout_shift)
-        self.hang_once, self.stdout_bytes_per_step = hang_once, stdout_bytes_per_step
+        self.hang_once, self.fail_start_once = hang_once, fail_start_once
+        self.stdout_bytes_per_step = stdout_bytes_per_step
         self.robocasa_state = robocasa_state
 
     def _state_vectors(self):
@@ -38,14 +51,14 @@ class _ScriptedSimulator(FakeSimulator):
         # As RoboCasa's server does, only the vectors the session asked for.
         return {key: state[key] for key in self._request.state_keys}
 
+    def start(self, request):
+        if _first_to_create(self.fail_start_once):
+            raise RuntimeError("the reset raised a RandomizationError")
+        return super().start(request)
+
     def step(self, action):
-        if self.hang_once is not None:
-            try:
-                Path(self.hang_once).touch(exist_ok=False)
-            except FileExistsError:
-                pass
-            else:
-                time.sleep(3600)
+        if _first_to_create(self.hang_once):
+            time.sleep(3600)
         if self.stdout_bytes_per_step:
             sys.stdout.write(("." * 1023 + "\n") * (self.stdout_bytes_per_step // 1024))
             sys.stdout.flush()
@@ -59,6 +72,7 @@ def main() -> int:
     parser.add_argument("--max-sessions", type=int, default=1, help="episodes served at once")
     parser.add_argument("--success-at", type=int, default=3, help="step at which episodes succeed; 0 never")
     parser.add_argument("--hang-once", default=None, help="hang the step of the first server to create this file")
+    parser.add_argument("--fail-start-once", default=None, help="fail the start of the first server to create it")
     parser.add_argument("--stdout-bytes-per-step", type=int, default=0, help="bytes printed on stdout per step")
     parser.add_argument("--robocasa-commit", default="0" * 40, help="RoboCasa commit the release reports")
     parser.add_argument("--layout-shift", type=int, default=0, help="added to every seed's layout draw")
@@ -67,7 +81,13 @@ def main() -> int:
     success_at = args.success_at or None
     server = SimulatorServer(
         lambda request: _ScriptedSimulator(
-            request, success_at, args.layout_shift, args.hang_once, args.stdout_bytes_per_step, args.robocasa_state
+            request,
+            success_at,
+            args.layout_shift,
+            args.hang_once,
+            args.fail_start_once,
+            args.stdout_bytes_per_step,
+            args.robocasa_state,
         ),
         build_fake_release(args.robocasa_commit),
         backend=ROBOCASA_SERVER,

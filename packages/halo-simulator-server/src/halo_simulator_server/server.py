@@ -348,6 +348,14 @@ class SimulatorServer:
         return {"closed": True, "video_path": video}
 
     def replay(self, body: Any) -> dict[str, Any]:
+        """Replays a recorded episode on a simulator of the pool; a backend that serves no replay answers 501 before
+        any simulator is built or slot taken."""
+        if not self.backend.serves_replay:
+            raise ProtocolError(
+                f"replay: {self.backend.name} replays no recorded episodes",
+                status=HTTPStatus.NOT_IMPLEMENTED,
+                code="not_supported",
+            )
         if not isinstance(body, dict):
             raise ProtocolError("replay: the body is a JSON object")
         expected = {"episode", "model_xml", "scene", "states", "actions", "tolerance"}
