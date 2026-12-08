@@ -26,6 +26,7 @@ _SCRIPT_RULES = (
     ("examples/sft", "", "sft.py"),
     ("examples/sft/robocasa", "gem4-", "robocasa_gem4_sft.py"),
     ("examples/rl/robocasa", "gem4-", "robocasa_gem4_rl.py"),
+    ("examples/rl/robocasa", "chat-grpo-", "grpo/robocasa_chat.py"),
     ("examples/classification", "", "classification.py"),
     ("examples/embedding", "", "embedding.py"),
     ("examples/reward", "", "reward/reward_model.py"),

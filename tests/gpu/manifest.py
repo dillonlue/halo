@@ -2458,6 +2458,12 @@ MANIFEST: dict[str, TestSpec] = {
                 ("--method grpo/environmental", "--method grpo/online"),
                 markers=("gpu", "full", "2gpu", "vllm_server", "qwen3"),
             ),
+            # Trains Qwen3.5-4B, the checkpoint the vlm server pass serves; the dense pass leaves vlm rows out.
+            Row(
+                "--method grpo/robocasa-chat",
+                markers=("gpu", "full", "2gpu", "vllm_server", "vlm", "qwen3"),
+                timeout=3600,
+            ),
             *_rows(
                 tuple(
                     f"--method {method} --attn unset"

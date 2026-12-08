@@ -97,6 +97,7 @@ The trainer builds one row per assistant turn from the engine's sampled ids ([Tr
 - Return tool output as a message: `Message.tool(content, tool_call_id, name)`, or an `Observation: …` user turn for a text protocol. The loss mask comes from spans, not roles.
 - Keep `tool_calls` renderable. A trajectory the chat template cannot render, or whose turn spans cannot be located, is dropped as a masked row.
 - Rewrite earlier turns only in `observation_view`, and say so. The engine's prompt and the trainer's per-turn render both read it; one that rewrites earlier turns sets `rewrites_history_in_view = True` with it ([Single-row fallback](../objective.md#single-row-fallback)).
+- Show images as OpenAI `image_url` content parts of the environment's own messages, which reach the engine as they are. A dataset prompt reaches `reset()` as text, and an image part in it raises. Only `ImageEnvironmentalGRPOTrainer` trains on image turns ([Chat policies under environmental GRPO](../../../robotics/rl.md#chat-policies-under-environmental-grpo)).
 
 To log per-episode diagnostics, override `rollout_metrics(trajectory) -> dict[str, float]` and merge `super().rollout_metrics(trajectory)`; keys log under their full paths (`outcome/*`, `episode/*`). A string stamped under a slice name in `trajectory.info["slices"]` (`{"language": "cpp"}`) splits the `episode/*` keys as `<slice>/<value>/*` ([Logged metrics](../monitoring.md#logged-metrics)).
 

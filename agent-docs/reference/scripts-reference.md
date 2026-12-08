@@ -55,6 +55,7 @@ Which parallelism axes each trainer takes: [Trainer compatibility](trainer-archi
 | `scripts/training/grpo/online.py` | [Online GRPO](../training-methods/grpo/online.md) scored by the config's reward terms; [online SDPG](../training-methods/distillation/online-sdpg.md) with `--use_sdpg=true` |
 | `scripts/training/grpo/offline.py` | [Offline GRPO](../training-methods/grpo/offline.md) on pre-scored completions |
 | `scripts/training/grpo/environmental.py` | [Async GRPO with Environments](../training-methods/async-grpo/README.md); `environment_type` picks the [environment](../training-methods/async-grpo/environments/README.md#registry) |
+| `scripts/training/grpo/robocasa_chat.py` | [Environmental GRPO for chat robot policies](../robotics/rl.md#chat-policies-under-environmental-grpo) on RoboCasa, each decision showing the current frames |
 | `scripts/training/classification.py` | [Sequence classification](../training-methods/classification.md), multi-class or multi-label |
 | `scripts/training/embedding.py` | [Embedding fine-tuning](../training-methods/embedding.md) with SBERT losses |
 | `scripts/training/distillation/teacher_distill.py` | [Teacher distillation](../training-methods/distillation/teacher-distillation.md), off-policy, text or VLM |

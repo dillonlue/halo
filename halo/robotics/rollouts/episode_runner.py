@@ -14,6 +14,7 @@ import numpy as np
 from halo.robotics.policies.policy_base import DecisionContext, RobotPolicyBase
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import (
+    ActionSpec,
     EpisodeSpec,
     FeedbackEvent,
     PolicyDecision,
@@ -23,7 +24,7 @@ from halo.robotics.schema import (
     RobotTransition,
     Termination,
 )
-from halo.robotics.simulation.client import SimulatorClient, SimulatorSession
+from halo.robotics.simulation.client import SimulatorClient, SimulatorSession, StepBatch
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
 
 # Asked before each decision with the episode's client and session, the observations so far (the current one last),
@@ -74,6 +75,42 @@ def reject_unread_feedback(policy_class: type[RobotPolicyBase]) -> None:
             "they never conditioned. Run it without a feedback hook, or with a policy class that declares "
             "feedback_shown, such as ChatPolicy."
         )
+
+
+async def execute_decision(
+    client: SimulatorClient,
+    session: SimulatorSession,
+    output: PolicyOutput,
+    spec: ActionSpec,
+    executed_steps: int | None,
+    decision_index: int,
+    observation: RobotObservation,
+) -> tuple[list[RobotTransition], StepBatch]:
+    """Run the first ``executed_steps`` actions of a valid output's chunk (all of them when None), clipped to ``spec``,
+    from ``observation``: the transitions, each holding the observation before its step, and the simulator's answer."""
+    chunk = np.asarray(output.action_chunk, dtype=np.float64)
+    planned = len(chunk) if executed_steps is None else min(executed_steps, len(chunk))
+    batch = await client.step(
+        session,
+        np.clip(chunk[:planned], spec.low, spec.high),
+        request_id=f"{session.session_id}-{decision_index}",
+        policy_version=output.policy_version,
+    )
+    transitions = []
+    for offset, result in enumerate(batch.steps):
+        transitions.append(
+            RobotTransition(
+                step_index=result.step_index,
+                observation=observation,
+                executed_action=result.executed_action,
+                success=result.success,
+                reward_terms={"task_success": float(result.success)},
+                decision_index=decision_index,
+                chunk_offset=offset,
+            )
+        )
+        observation = result.observation
+    return transitions, batch
 
 
 async def run_policy_episode(
@@ -138,28 +175,11 @@ async def run_policy_episode(
                 )
             )
             break
-        chunk = np.asarray(output.action_chunk, dtype=np.float64)
-        planned = len(chunk) if settings.executed_steps is None else min(settings.executed_steps, len(chunk))
-        executed = np.clip(chunk[:planned], spec.low, spec.high)
-        batch = await client.step(
-            session,
-            executed,
-            request_id=f"{session.session_id}-{len(decisions)}",
-            policy_version=version,
+        executed, batch = await execute_decision(
+            client, session, output, spec, settings.executed_steps, len(decisions), observations[-1]
         )
-        for offset, result in enumerate(batch.steps):
-            transitions.append(
-                RobotTransition(
-                    step_index=result.step_index,
-                    observation=observations[-1],
-                    executed_action=result.executed_action,
-                    success=result.success,
-                    reward_terms={"task_success": float(result.success)},
-                    decision_index=len(decisions),
-                    chunk_offset=offset,
-                )
-            )
-            observations.append(result.observation)
+        transitions.extend(executed)
+        observations.extend(result.observation for result in batch.steps)
         decisions.append(
             PolicyDecision(
                 decision_index=len(decisions),

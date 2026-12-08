@@ -32,7 +32,8 @@ _MODELS_INDEX = REPO_ROOT / "agent-docs" / "models" / "README.md"
 _HUMAN_MATRIX = REPO_ROOT / "human-docs" / "supported-matrix.md"
 _ROLLOUT_SERVERS = REPO_ROOT / "agent-docs" / "infrastructure" / "rollout-servers.md"
 
-# No trainer refuses EP, ETP or TP, so the matrix carries the two axes a trainer declares.
+# The matrix carries the two axes a trainer declares; the paragraph under it names the one trainer refusing EP, ETP and
+# TP, ImageEnvironmentalGRPOTrainer.
 _TRAINER_AXIS_SUPPORT = {"CP": lambda cls: cls.SUPPORTS_CP, "PP": lambda cls: cls.PP_REFUSAL is None}
 
 # Derived, since a restated capability is a second copy, and one it forgets lets the restriction table omit that

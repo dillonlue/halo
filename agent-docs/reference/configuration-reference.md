@@ -206,6 +206,7 @@ Each trainer combines a **trainer config** (hyperparameters) with **script argum
 | `DistributedSelfDistillationTrainer` (offline SDPG) | [SFTConfig](#trl-trainer-configs) (TRL) | [SelfDistillScriptArguments](#selfdistillscriptarguments) | `distillation/self_distill.py` |
 | `EmbeddingTrainer` | [EmbeddingConfig](#embeddingconfig) (extends `SentenceTransformerTrainingArguments`) | [EmbeddingScriptArguments](#other-script-arguments) | `embedding.py` |
 | `ContinuousPolicyTrainer` | [ContinuousPolicyConfig](#continuouspolicyconfig) | [Gem4RLScriptArguments](#gem4rlscriptarguments) | `robocasa_gem4_rl.py` |
+| `ImageEnvironmentalGRPOTrainer` | [GRPOConfig](#trl-trainer-configs) (TRL) + [EnvironmentConfig](#environmentconfig) + [AsyncRolloutConfig](#asyncrolloutconfig) | [RoboCasaChatGRPOScriptArguments](#robocasachatgrposcriptarguments) | `grpo/robocasa_chat.py` |
 
 All distributed trainers parse the [ParallelismConfig](#parallelismconfig) parameters, in the YAML or on the CLI. A trainer refuses, before any model loads, what it does not support: a `context_parallel_size` or `pipeline_parallel_size` above 1 where its class does not declare that axis, the `lowp_*` knobs outside SFT and teacher distillation, and `init_from_scratch` outside SFT.
 
@@ -756,6 +757,18 @@ checkpoint the rollouts were sampled from, by the same path. **Source:** `halo/c
 | `rollout_store` | `str` | `"/path/to/rollouts"` | Trajectory store of the rollouts `collect_rollouts.py` wrote. |
 | `policy_version` | `int` | `0` | Version the rollouts were sampled at (`collect_rollouts.py --policy-version`), `>= 0`; a decision of another version raises. |
 | `reward_weights` | `dict[str, float]` | `{"task_success": 1.0}` | The episode reward as `term: weight` over `episode_reward`'s terms; YAML only, and at least one term. |
+
+### RoboCasaChatGRPOScriptArguments
+
+The fields of [CommonScriptArguments](#commonscriptarguments), whose `dataset` keeps its default, the
+[vision fields](#sftscriptarguments) `freeze_vision_tower`, `min_pixels` and `max_pixels`, and the field below
+([Chat policies under environmental GRPO](../robotics/rl.md#chat-policies-under-environmental-grpo)). `min_pixels` and
+`max_pixels` resize the trainer's frames alone, so the id check fails the first step unless the server resizes alike.
+**Source:** `halo/configs/robotics.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `episode_cohort` | `str` | `"/path/to/cohort.json"` | Episode cohort `build_cohort.py` wrote; each episode is one prompt row, a start state `num_generations` episodes play. |
 
 ### Other script arguments
 

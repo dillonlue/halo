@@ -49,8 +49,10 @@ class FakeSimulator(SimulatorBase):
             .reshape(self._request.image_height, self._request.image_width, 3)
             for i, camera in enumerate(self._request.cameras)
         }
-        state = {"robot0_base_pos": self._state[:3], "robot0_gripper_qpos": self._state[3:5]}
-        return observation_payload(self._step, frames, state, "close the fridge", self._step * 0.05)
+        return observation_payload(self._step, frames, self._state_vectors(), "close the fridge", self._step * 0.05)
+
+    def _state_vectors(self) -> dict[str, np.ndarray]:
+        return {"robot0_base_pos": self._state[:3], "robot0_gripper_qpos": self._state[3:5]}
 
     def start(self, request: EpisodeRequest) -> StartResult:
         self._request, self._step = request, 0

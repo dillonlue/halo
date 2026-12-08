@@ -112,12 +112,15 @@ them ([Reference model](../training-methods/grpo/offline.md#reference-model)).
 | `DistributedOnlineGRPOTrainer` | `GRPOTrainer` | No | No |
 | `DistributedSDPGTrainer` | `DistributedOnlineGRPOTrainer` | No | No |
 | `DistributedAsyncEnvironmentalGRPOTrainer` | `GRPOTrainer` | No | No |
+| `ImageEnvironmentalGRPOTrainer` | `DistributedAsyncEnvironmentalGRPOTrainer` | No | No |
 | `DistributedTeacherDistillationTrainer` | `Trainer` | No | No |
 | `DistributedSelfDistillationTrainer` | `DistributedSFTTrainer` | No | No |
 | `EmbeddingTrainer` | `SentenceTransformerTrainer` | No | No |
 | `ContinuousPolicyTrainer` | `Trainer` | No | No |
 
-No trainer refuses EP, TP or ETP. GPU rows run all three under SFT, DPO, offline, online and async GRPO,
+No trainer refuses EP, TP or ETP but `ImageEnvironmentalGRPOTrainer`, which trains image turns under plain data
+parallelism ([Chat policies under environmental GRPO](../robotics/rl.md#chat-policies-under-environmental-grpo)). GPU
+rows run all three under SFT, DPO, offline, online and async GRPO,
 SDPG, reward, classification, SMPO and teacher and self distillation; KTO and embedding are verified under EP
 and TP. A **No** PP trainer is refused at config time; see
 [Pipeline Parallelism](../parallelism/pipeline-parallelism.md).
@@ -560,6 +563,7 @@ these declares `RECORDS_LOSS_METRICS = False` and skips the flush (self-distilla
 | `DistributedDPOTrainer` | The frozen reference copy is never parallelized: under EP or TP it is a whole dense replica per rank, which precompute or PEFT avoids ([DPO → Reference model](../training-methods/preference/dpo.md#reference-model)) |
 | `DistributedTeacherDistillationTrainer` | The teacher forward runs under `torch.no_grad()` in `eval()` mode ([Teacher distillation](../training-methods/distillation/teacher-distillation.md)) |
 | `DistributedAsyncEnvironmentalGRPOTrainer` | Ray rollout actors against vLLM or SGLang servers (`rollout_backend`), generation overlapping training; `environment_type` resolves the environment through `halo/environments/registry.py` ([Async GRPO](../training-methods/async-grpo/README.md)) |
+| `ImageEnvironmentalGRPOTrainer` | Carries each turn's frames, expanded by the checkpoint's processor and checked against the engine's prompt ids, beside its row ([Chat policies under environmental GRPO](../robotics/rl.md#chat-policies-under-environmental-grpo)) |
 
 The `halo/trainers/grpo/` package keeps the online trainer (`online.py`), the `offline/` and `environmental/`
 packages, and these shared leaves at the top level: `on_policy.py`, the constructor spine

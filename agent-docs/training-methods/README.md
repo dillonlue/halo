@@ -30,7 +30,7 @@ Per-method rules: [Modality support](../reference/trainer-architecture.md#modali
 
 ## Parallelism support
 
-No trainer refuses EP, TP or ETP. CP and PP are declare-to-enable per trainer (`SUPPORTS_CP`, `PP_REFUSAL`); [Trainer Compatibility](../reference/trainer-architecture.md#trainer-compatibility) tables which trainers admit each and their limits.
+No trainer refuses EP, TP or ETP but the image environmental trainer, which trains under plain data parallelism. CP and PP are declare-to-enable per trainer (`SUPPORTS_CP`, `PP_REFUSAL`); [Trainer Compatibility](../reference/trainer-architecture.md#trainer-compatibility) tables which trainers admit each and their limits.
 
 ## Experiment tracking
 

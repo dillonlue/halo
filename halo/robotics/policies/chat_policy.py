@@ -42,6 +42,8 @@ _QWEN_PARAMETER = re.compile(r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>", re
 _MISTRAL_CALL = re.compile(
     r"\[TOOL_CALLS\]\s*([A-Za-z_][\w.]*)\s*\[ARGS\]\s*(\{.*?\})(?=\s*\[TOOL_CALLS\]|\s*$|</s>)", re.S
 )
+# The state vector robot tool calls expand from, whether or not the prompt shows it.
+_EEF_POSITION_KEY = "robot0_base_to_eef_pos"
 
 
 @dataclass(frozen=True)
@@ -217,6 +219,14 @@ class ChatPolicy(RobotPolicyBase):
     def tools(self) -> tuple[dict[str, Any], ...] | None:
         return ROBOT_TOOLS if self.prompt.action_format == "robot_tools" else None
 
+    @property
+    def observed_state_keys(self) -> tuple[str, ...]:
+        """The state vectors :meth:`prepare` reads off an observation: the prompt's, and under robot tools the end
+        effector's position the calls expand from."""
+        tools = self.prompt.action_format == "robot_tools"
+        keys = self.prompt.state_keys + ((_EEF_POSITION_KEY,) if tools else ())
+        return tuple(dict.fromkeys(keys))
+
     def render_prompt_ids(self, messages: list[dict[str, Any]], frames: list[ImageRef]) -> list[int]:
         rendered = self.processor.apply_chat_template(
             with_images(messages, frames, self.images),
@@ -240,7 +250,7 @@ class ChatPolicy(RobotPolicyBase):
                 )
             previous = context.previous_action
             gripper = previous[self.action_spec.component("gripper_close").start] if previous is not None else -1.0
-            tool_state = {"eef_position": list(current.state["robot0_base_to_eef_pos"]), "gripper_command": gripper}
+            tool_state = {"eef_position": list(current.state[_EEF_POSITION_KEY]), "gripper_command": gripper}
         digest = hashlib.sha256(
             canonical_json(
                 {
@@ -259,12 +269,16 @@ class ChatPolicy(RobotPolicyBase):
         }
         return PreparedDecision(digest=digest, payload=payload, prompt_token_ids=prompt_ids)
 
-    def decode(self, prepared: PreparedDecision, text: str) -> DecodedActions:
+    def decode(
+        self, prepared: PreparedDecision, text: str, tool_calls: list[dict[str, Any]] | None = None
+    ) -> DecodedActions:
+        """``tool_calls`` are the calls a server's tool parser returned, as ``[{"name", "arguments"}]``, read in place
+        of the calls written in ``text``."""
         if self.prompt.action_format == "action_tokens":
             return self._tokens.decode(text)
         state = prepared.payload["tool_state"]
         try:
-            calls = parse_tool_calls(text, self.tool_call_syntax)
+            calls = tool_calls or parse_tool_calls(text, self.tool_call_syntax)
         except ValueError as error:
             return DecodedActions(np.zeros((0, self.action_spec.dim)), str(error))
         return self._tools.decode(calls, RobotToolState(tuple(state["eef_position"]), state["gripper_command"]))
@@ -272,8 +286,9 @@ class ChatPolicy(RobotPolicyBase):
     def interpret(
         self, prepared: PreparedDecision, raw: dict[str, Any], *, policy_version: int, sampling: dict[str, Any]
     ) -> PolicyOutput:
-        """``raw`` holds the completion ``text`` and, when captured, its ``token_ids`` and ``token_logprobs``."""
-        decoded = self.decode(prepared, raw["text"])
+        """``raw`` holds the completion ``text`` and, when captured, its ``token_ids`` and ``token_logprobs`` and the
+        ``tool_calls`` a server's parser returned."""
+        decoded = self.decode(prepared, raw["text"], raw.get("tool_calls"))
         return PolicyOutput(
             policy_id=self.policy_id,
             policy_version=policy_version,

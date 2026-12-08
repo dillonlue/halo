@@ -31,11 +31,13 @@ from tests.common.entry_scripts import (
     write_run_config,
 )
 from tests.common.repo import REPO_ROOT, load_script_module
+from tests.common.robocasa_servers import SCRIPT_ENVIRONMENTS
 from tests.gpu.manifest import MANIFEST
 
 _ENTRY_SCRIPT_ROWS = "trainers/other/test_entry_scripts.py"
 _MODEL = "org/tiny-model"
 _SERVER_URL = "http://localhost:8000"
+_SIMULATOR_URL = "http://localhost:8100"
 # A launch passes a weight-transfer port of its own (the GPU runs draw a free one), never a field's default.
 _GROUP_PORT = 29517
 # What a CUDA-less host needs to build the training configs; the GPU runs pass neither.
@@ -101,7 +103,9 @@ def _parse_launch(method: str, config, overrides: list[str]) -> tuple[list, dict
 )
 def test_each_run_config_parses_with_its_scripts_own_arguments(tmp_path, method, overrides, max_steps, resumes):
     dataset = str(tmp_path / "data")
-    config = write_run_config(method, tmp_path, model=_MODEL, dataset_dir=dataset, server_url=_SERVER_URL)
+    config = write_run_config(
+        method, tmp_path, model=_MODEL, dataset_dir=dataset, server_url=_SERVER_URL, simulator_url=_SIMULATOR_URL
+    )
     server_fields = CASES[method].server_fields
 
     parsed, values = _parse_launch(method, config, overrides)
@@ -116,9 +120,11 @@ def test_each_run_config_parses_with_its_scripts_own_arguments(tmp_path, method,
     if server_fields is not None:
         assert (values[server_fields[0]], values[server_fields[1]]) == (_SERVER_URL, _GROUP_PORT)
     # environment_kwargs reach only the environment's constructor, and a GRPO knob environmental GRPO leaves unread
-    # (the launch's port among them) only its trainer's refusal: no parse reaches either.
+    # (the launch's port among them) only its trainer's refusal: no parse reaches either. An environment its script
+    # registers is built as the script builds it.
     for environment in (obj for obj in parsed if isinstance(obj, EnvironmentConfig)):
-        build_environment(environment.environment_type, environment.to_env_config())
+        spec = SCRIPT_ENVIRONMENTS.get(environment.environment_type, environment.environment_type)
+        build_environment(spec, environment.to_env_config())
         reject_unread_grpo_knobs(next(obj for obj in parsed if isinstance(obj, GRPOConfig)))
 
 

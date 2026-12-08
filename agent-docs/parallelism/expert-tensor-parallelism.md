@@ -192,7 +192,8 @@ The result is a standard HuggingFace checkpoint; ETP sharding is re-applied at m
 
 ## Limitations
 
-**Trainers.** No trainer refuses ETP or EP. Matrix:
+**Trainers.** No trainer refuses ETP or EP but the image environmental trainer, which trains under plain data
+parallelism. Matrix:
 [Trainer Compatibility](../reference/trainer-architecture.md#trainer-compatibility).
 
 **Models.** Every EP-capable MoE family

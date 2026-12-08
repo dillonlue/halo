@@ -9,7 +9,8 @@ RoboCasa rollouts carry what a policy-gradient step needs:
 `halo/robotics/rl/` turns those into rewards, trainer-side likelihoods and update rows. `ContinuousPolicyTrainer`
 (`halo/trainers/continuous_policy/`) updates GEM-4-VLA on them with GRPO or PPO, one synchronous round at a time. Two
 scripts check the pieces before a run: whether the trainer scores a rollout as the worker did, and whether one GRPO
-update moves the policy toward its advantages. Chat policies have no update path yet.
+update moves the policy toward its advantages. Chat policies train on their own episodes online, through
+[environmental GRPO](#chat-policies-under-environmental-grpo).
 
 ## Rewards
 
@@ -207,3 +208,108 @@ advantage-weighted change of their log-likelihoods is positive.
 
 This is a check run in one process, not a training path: it shares the objective's pieces with the trainer but none
 of its batching, sharding or weight sync.
+
+## Chat policies under environmental GRPO
+
+`scripts/training/grpo/robocasa_chat.py` (`halo launch robocasa-chat`) trains Qwen3.5 or Ministral 3 with
+[async environmental GRPO](../training-methods/async-grpo/README.md), sampled by Halo's vLLM image. Each episode of
+`episode_cohort` (`build_cohort.py`) is one prompt row, so a generation group starts from the one scene the cohort
+froze ([RoboCasaChatGRPOScriptArguments](../reference/configuration-reference.md#robocasachatgrposcriptarguments)).
+The recipes are `examples/rl/robocasa/chat-grpo-*.yaml`; each header gives the simulator, cohort, vLLM and trainer
+launch lines. Image rows train under plain FSDP2 data parallelism.
+
+### The environment
+
+`RoboCasaChatEnvironment` (`chat_environment.py`) is `environment_type: robocasa_chat`, which the script registers
+before its first build. Each episode holds one simulator session, opened round-robin on the servers with a free slot
+under an id the environment names, and closed when the episode is released or its start fails. Before training,
+`verify_backend` checks every server against the simulator `episode_cohort` was frozen against, which the script hands
+the environment as `simulator_identity`: round-robin would otherwise play one group's episodes under different
+RoboCasa revisions. A session must also resolve the kitchen its cohort episode pins and, where the cohort pins one,
+start from its digest: an episode that starts elsewhere fails at its reset, its session closed.
+
+- A turn is one decision, written by the chat policy's `decision_messages` with each frame as a PNG `image_url` data
+  URI. The view is Markovian: the engine reads the system turn and the latest decision alone
+  (`rewrites_history_in_view`), so rows are per turn.
+- An answer decodes through the chat policy's codecs: action tokens from the text, robot tool calls from the
+  server's parsed calls or else the text. The first `executed_steps` actions run clipped, through the closed-loop
+  runner's `execute_decision`. An answer that decodes to no action ends the episode as `invalid_action`. The next
+  turn's context carries the action that ran last, as the runner's does, so robot tools expand under the gripper
+  command in force.
+- Task success is the grade's objective, weighted by the run's `environment` reward term. `shaping_weights` adds other
+  `episode_reward` terms, each its own reward component. An episode the turn or token budget cuts ends `aborted`.
+- Each environment instance keeps its live episodes' frames in a directory of its own under `image_store` (point it
+  at node-local scratch). Releasing an episode deletes its frames, except those another live episode holds, since the
+  engine and the trainer read each turn's frames from its messages; closing the environment removes the directory. An
+  episode holds every simulator step's frames, at most horizon times cameras PNGs of about 50 KB for a 256x256 RoboCasa
+  frame: 900 frames, about 45 MB, at the recipes' 300-step horizon and three cameras. A step's disk peak is that times
+  the episodes live at once, which the simulators' session slots bound.
+
+| `environment_kwargs` key | Default | Meaning |
+|---|---|---|
+| `simulator_endpoints` | required | the `halo-robocasa` servers |
+| `image_store` | required | the directory each environment instance keeps its live episodes' frames under |
+| `simulator_identity` | set by the script | `episode_cohort`'s frozen simulator, which every server must run; the script refuses one in the YAML |
+| `action_format`, `tool_call_syntax` | `action_tokens`, `qwen_xml` | as in [Chat policies](chat-policies.md#action-formats) |
+| `cameras`, `state_keys`, `actions_per_decision`, `history`, `bins` | RoboCasa's cameras and state, 8, 0, 256 | the `ChatPromptFormat` the SFT rows used; a cohort episode must render every camera, and a robot-tools session also asks for `robot0_base_to_eef_pos`, which the calls expand from |
+| `executed_steps` | `null` | actions of each chunk run before the next decision; `null` runs the whole chunk |
+| `shaping_weights` | `{}` | `valid_outputs`, `actions_in_bounds` or `action_smoothness` by weight; `task_success` is refused |
+| `request_timeout_s`, `session_wait_s` | 300, 600 | a simulator request's deadline, and how long a reset waits out busy servers |
+
+### The trainer
+
+`ImageEnvironmentalGRPOTrainer` (`halo/trainers/grpo/environmental/image_trainer.py`) derives from the environmental
+trainer and carries each turn's frames beside its row:
+
+- The turn's view is rendered and expanded by the checkpoint's processor, and the expanded ids must equal the engine's
+  `prompt_token_ids`, as offline GRPO's VLM collator checks its stored ids. A turn that differs, or comes back without
+  them, fails the step on every rank.
+- The batch holds `pixel_values` and their grid (Qwen3.5) or sizes (Ministral 3) back to back, `num_images` per row and
+  `mm_token_type_ids` padded with the prompts. TRL's shuffle and split carry them with their rows, and TRL's loss
+  forward reads them. The policy recompute and the reference pass score with them too.
+- An image batch scores through TRL's full-logits forward on every rank, one chunk at a time. A chunk whose rows show no
+  image (padding and dummy rows) forwards none, since a vision tower fails on an empty `pixel_values`.
+- The round's pixels stay on the device until it trains: about 1.5 MB per Qwen3.5 frame in fp32.
+- The completions record shows `<image>` for each frame.
+- An image episode that falls back to one re-rendered row leaves the baseline, as that row holds no frames. A step
+  whose frames stack at two shapes (Pixtral keeps each frame whole) fails on every rank.
+
+It refuses `train_on_sampled_tokens: false`, `packed_microbatch_tokens`, `score_centering_top_k`,
+`isr_engine_reference`, `routing_replay` and `length_ordered_microbatches: true`, whose shared code builds text rows;
+unset, the length deal stays off. It refuses `rollout_backend: sglang`, as Halo's vLLM image serves the image turns. It
+refuses TP, ETP, EP, CP and PP: the TP leader's broadcast carries top-level tensors alone, CP would split a prompt's
+placeholders from its pixels, and EP and PP never ran with image rows. The script applies the vision fields, so a
+batch holding no image raises where its reduces could not pair with a peer's
+([Shard groups](../parallelism/data-parallelism.md#shard-groups)).
+
+### Serving
+
+- `--limit-mm-per-prompt '{"image": 3}'` admits three cameras; raise it with `history`.
+- Qwen3.5 takes 64 tokens for a 256x256 frame, 504 for a three-camera prompt. Ministral 3 resizes each frame to
+  280x280: 110 tokens a frame, 631 a prompt.
+- Serve Ministral 3 with its HF config and tokenizer at `--max-model-len 16384`, the most that config serves.
+  `--config-format mistral` lifts the cap but renders prompts through mistral_common, where token identity can
+  break first.
+- The trainer relies on vLLM returning the expanded image placeholders in `prompt_token_ids`; the id check fails the
+  first step where it does not.
+- Robot tools need the family's tool parser: `--enable-auto-tool-choice --tool-call-parser qwen3_xml` on Qwen3.5
+  ([Running it](../infrastructure/rollout-servers.md#running-it)). vLLM 0.32.0's parser coerces each argument to the
+  tool schema's type, so vectors and distances reach the codec as numbers. A call the engine cut at
+  `rollout_max_tokens` decodes to nothing.
+- The recipes sample at `rollout_top_p: 1.0`. Under `--logprobs-mode processed_logprobs` a top-p cut renormalizes every
+  uncertain token, so the engine's log-probs sit above the trainer's: at 0.95 the trainer read 0.036 nats per token
+  below them and half the tokens as certain, at 1.0 0.002 below.
+
+### Validation
+
+Qwen3.5-4B, from its base checkpoint with robot tools, has run the script against Halo's vLLM 0.32.0 image. Ministral
+3 3B, from its base checkpoint with action tokens, has run its preflight and two steps against the same image: the
+expanded image tokens matched the engine's on every turn, and the base model wrote no valid action-token block, so no
+step carried a gradient. Its trainer and engine log-probs differ by 0.147 nats per token on average (Qwen3.5: 0.023).
+One measured difference: vLLM resizes a 256-pixel Pixtral frame slightly differently from the trainer's processor,
+while at 280 pixels the two agree. Whether it accounts for the gap is untested, and Ministral 3's ratios are not to be
+trusted until the gap is explained.
+
+`tests/gpu/trainers/other/test_entry_scripts.py --method grpo/robocasa-chat` runs the script end to end on the `vlm`
+server pass ([Tests](../contributing/README.md#tests)), against the fake halo-robocasa server reporting RoboCasa's
+state: two steps saving each, a resume to the third, and the export loaded and moved off the base.

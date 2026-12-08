@@ -1,0 +1,60 @@
+# Environmental GRPO on RoboCasa for Ministral 3 3B as an action-token chat policy: each decision shows the three
+# current camera frames and the state, the policy answers with 8 actions as 256-bin integers, and the first 8 run
+# before the next decision. Each cohort episode is one start state its 8 generations share; the reward is task success,
+# plus a small share for answers that decode. Agent page: agent-docs/robotics/rl.md
+# Simulators (halo-robocasa environment, one session each): MUJOCO_GL=egl halo-robocasa-server --port 8100
+#   --max-sessions 4, one server per simulator_endpoints entry below.
+# Start states, frozen against those servers: python scripts/robocasa/build_cohort.py --name rl --tasks CloseFridge
+#   --horizons '{"CloseFridge": 300}' --episodes-per-task 50 --first-seed 1000 --executed-steps 8 --temperature 1.0
+#   --sim-endpoints http://127.0.0.1:8100 --out <cohort.json>
+# vLLM (halo:vllm-0.32.0, GPU 1), the SFT checkpoint by the same path the trainer loads, with its HF config and
+# tokenizer (no --config-format or --tokenizer-mode mistral, which render prompts through mistral_common; the HF config
+# serves at most a 16384-token context):
+#   VLLM_CUDA_DEVICES=1 VLLM_MODEL=<checkpoint> VLLM_TOOL_CALLING_FLAGS= VLLM_GPU_MEM=0.6
+#   VLLM_EXTRA_ARGS="--limit-mm-per-prompt '{\"image\": 3}' --max-model-len 16384"
+#   docker compose -f docker-compose.vllm.yml up vllm-server
+# Trainer (GPU 0): torchrun --nproc_per_node=1 scripts/training/grpo/robocasa_chat.py <this config>
+#   --model_name_or_path=<checkpoint> --episode_cohort=<cohort.json>
+
+# --- Model: the RoboCasa SFT checkpoint (examples/sft/robocasa/ministral3-3b-robocasa-action-tokens.yaml) ---
+model_name_or_path: checkpoints/ministral3-3b-robocasa-action-tokens
+episode_cohort: /path/to/robocasa/cohorts/rl.json
+use_liger_kernel: false        # Liger has no applier for this class
+use_peft: false
+
+# --- Environment ---
+environment_type: robocasa_chat
+max_turns: 40                  # decisions: a 300-step horizon at 8 executed actions each, with slack
+environment_kwargs:
+  simulator_endpoints: ["http://127.0.0.1:8100"]
+  image_store: /path/to/scratch/robocasa-rl-frames   # every frame of every episode lands here: node-local scratch
+  action_format: action_tokens
+  actions_per_decision: 8
+  executed_steps: 8
+  shaping_weights:
+    valid_outputs: 0.1         # the share of decisions that decode, beside task success at weight 1
+
+# --- Rollouts ---
+rollout_actor_budget: 8        # each actor runs many episodes; the simulators bound the concurrency
+rollout_max_tokens: 1024       # room for an 8-line block of 96 integers, which tokenize digit by digit
+rollout_temperature: 1.0
+rollout_top_p: 1.0            # vLLM's log-probs after a top-p cut sit above the trainer's at every uncertain token
+
+# --- GRPO: one start state of 8 episodes per step, each decision its own row ---
+num_generations: 8
+per_device_train_batch_size: 1
+steps_per_generation: 8
+gradient_accumulation_steps: 8
+beta: 0.0
+learning_rate: 1.0e-06
+lr_scheduler_type: constant
+max_steps: 200
+
+# --- Output ---
+output_dir: checkpoints/ministral3-3b-robocasa-chat-grpo
+save_steps: 50
+save_total_limit: 2
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true

@@ -14,16 +14,23 @@ import torch
 import yaml
 from datasets import Dataset, DatasetDict
 from sentence_transformers import SentenceTransformer
-from transformers import AutoModel, AutoModelForCausalLM, AutoModelForSequenceClassification
+from transformers import (
+    AutoModel,
+    AutoModelForCausalLM,
+    AutoModelForImageTextToText,
+    AutoModelForSequenceClassification,
+)
 
 from halo.cli import TRAINING_ROOT, training_methods
+from halo.robotics.evaluation.cohorts import write_cohort
 from halo.robotics.policies.gem4.model import Gem4Policy
 from tests.common.checkpoint_io import loading_problems
 from tests.common.gem4_policy import build_tiny_robocasa_gem4
 from tests.common.gem4_rollouts import write_recorded_rollouts
-from tests.common.models import QWEN3_0_6B
+from tests.common.models import QWEN3_0_6B, QWEN3_5_VLM_4B
 from tests.common.repo import REPO_ROOT
 from tests.common.robocasa_exports import write_demonstration_split
+from tests.common.robocasa_servers import build_fake_cohort
 from tests.common.tiny_models import TINY_DENSE_FAMILY, TINY_MOE_FAMILIES, build_tiny_family_checkpoint
 from tests.common.tokenizers import load_cached_tokenizer
 
@@ -44,8 +51,13 @@ TINY_LAYERS = 2
 # A MoE takes the grouped-GEMM EP layers at the scripts' defaults.
 TINY_FAMILIES = {"qwen3": TINY_DENSE_FAMILY, "gpt_oss": TINY_MOE_FAMILIES["gpt_oss"]}
 DEFAULT_FAMILY = "qwen3"
-# The checkpoint the dense vLLM tier serves, which a method generating through it must train.
+# The checkpoint the dense vLLM tier serves, which a method generating through it trains unless its case names another.
 SERVED_MODEL = QWEN3_0_6B
+_EPISODE_COHORT = "cohort.json"
+# The cameras a simulated run's cohort renders and its turns show, at a side Qwen3.5's processor scales up to its
+# minimum frame.
+_SIMULATED_CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
+_SIMULATED_FRAME_SIDE = 64
 
 
 def _turn(role: str, content: str) -> dict:
@@ -153,23 +165,39 @@ def _rollout_fields(data_dir: str) -> dict[str, str]:
     return {"rollout_store": f"{data_dir}/store"}
 
 
+def _cohort_fields(data_dir: str) -> dict[str, str]:
+    return {"episode_cohort": f"{data_dir}/{_EPISODE_COHORT}"}
+
+
+def _write_episode_cohort(data_dir: Path, _model: str) -> None:
+    """Two start states frozen against the fake simulator, each one generation group's."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    write_cohort(
+        build_fake_cohort(range(2), cameras=_SIMULATED_CAMERAS, side=_SIMULATED_FRAME_SIDE), data_dir / _EPISODE_COHORT
+    )
+
+
 @dataclass(frozen=True)
 class EntryScriptCase:
     """How one method's run is fed and its export read back. ``frozen_models`` counts models a launch loads beside the
     policy (DPO/KTO reference, distillation teacher). ``server_fields`` names a live-engine method's URL and port
-    fields. A run reads a dataset of ``rows``, or what ``write_data`` writes into the data directory from the run's
-    starting model; ``data_fields`` names the config fields that point into it. ``build_model`` replaces the tiny
-    family's checkpoint, and ``base`` loads the starting weights the export is compared against."""
+    fields, and ``served_model`` the checkpoint that engine serves, which the run trains. A run reads a dataset of
+    ``rows``, or what ``write_data`` writes into the data directory from the run's starting model; ``data_fields`` names
+    the config fields that point into it. ``build_model`` replaces the tiny family's checkpoint, and ``base`` loads the
+    starting weights the export is compared against. ``simulator_flags`` serve the fake halo-robocasa server beside the
+    launches, which the run's ``environment_kwargs`` name with the cameras its cohort renders."""
 
     rows: Callable[[], DatasetDict] | None
     export: type = AutoModelForCausalLM
     model_fields: tuple[str, ...] = ("model_name_or_path",)
     server_fields: tuple[str, str] | None = None
+    served_model: str = SERVED_MODEL
     frozen_models: int = 0
     data_fields: Callable[[str], dict[str, str]] = _dataset_field
     write_data: Callable[[Path, str], object] | None = None
     build_model: Callable[[Path], Path] | None = None
     base: type = AutoModelForCausalLM
+    simulator_flags: tuple[str, ...] | None = None
 
     def save_data(self, data_dir: Path, model: str) -> None:
         if self.write_data is not None:
@@ -190,6 +218,17 @@ CASES: dict[str, EntryScriptCase] = {
     ),
     "grpo/offline": EntryScriptCase(_graded_completions),
     "grpo/online": EntryScriptCase(_answered_prompts, server_fields=("vllm_server_base_url", "vllm_group_port")),
+    "grpo/robocasa-chat": EntryScriptCase(
+        None,
+        export=AutoModelForImageTextToText,
+        server_fields=("rollout_server_url", "rollout_group_port"),
+        served_model=QWEN3_5_VLM_4B,
+        data_fields=_cohort_fields,
+        write_data=_write_episode_cohort,
+        base=AutoModelForImageTextToText,
+        # Two ranks play a group of four episodes each at once.
+        simulator_flags=("--max-sessions", "8", "--robocasa-state"),
+    ),
     "preference/dpo": EntryScriptCase(_preference_pairs, frozen_models=1),
     "preference/kto": EntryScriptCase(_unpaired_preferences, frozen_models=1),
     "preference/smpo": EntryScriptCase(_preference_pairs),
@@ -256,10 +295,11 @@ def write_run_config(
     model: str,
     dataset_dir: str,
     server_url: str | None = None,
+    simulator_url: str | None = None,
     attention_unset: bool = False,
 ) -> Path:
-    """``method``'s recipe plus the run's settings, written to ``scratch``; ``dataset`` cannot be a CLI override, so
-    the config carries them all."""
+    """``method``'s recipe plus the run's settings, written to ``scratch``; ``dataset`` and ``environment_kwargs``
+    cannot be CLI overrides, so the config carries them all, with the frames of a simulated run under ``scratch``."""
     case = CASES[method]
     config = yaml.safe_load(recipe_path(method).read_text())
     if attention_unset:
@@ -268,6 +308,13 @@ def write_run_config(
     config.update(case.data_fields(dataset_dir), output_dir=str(scratch / "output"))
     if case.server_fields is not None:
         config[case.server_fields[0]] = server_url
+    if case.simulator_flags is not None:
+        config["environment_kwargs"] = {
+            **config["environment_kwargs"],
+            "simulator_endpoints": [simulator_url],
+            "image_store": str(scratch / "frames"),
+            "cameras": list(_SIMULATED_CAMERAS),
+        }
     path = scratch / "run.yaml"
     path.write_text(yaml.safe_dump(config))
     return path

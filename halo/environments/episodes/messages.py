@@ -16,8 +16,8 @@ REASONING_KEYS = ("thinking", "reasoning_content")
 
 
 def _content_text(content: Any) -> Any:
-    """Text parts concatenated, the way a chat template renders them. Any other part raises: an environment's
-    conversation is text, so an image part would be dropped unseen."""
+    """Text parts concatenated, the way a chat template renders them. Any other part raises: a task reaches its
+    environment as text, so an image part would be dropped unseen."""
     if not isinstance(content, list):
         return content
     other = [
@@ -28,8 +28,9 @@ def _content_text(content: Any) -> Any:
     if other:
         kinds = sorted({str(part.get("type")) if isinstance(part, dict) else type(part).__name__ for part in other})
         raise ValueError(
-            f"the task's user turn carries content parts other than text ({kinds}); an environment's "
-            "conversation is text, so only {'type': 'text', 'text': ...} parts can be handed to it"
+            f"the task's user turn carries content parts other than text ({kinds}); a task reaches its environment "
+            "as text, so only {'type': 'text', 'text': ...} parts can be handed to it. An environment that shows "
+            "images builds its own image parts"
         )
     return "".join(part["text"] for part in content)
 
@@ -56,7 +57,8 @@ def truncate_text(text: str, max_chars: int) -> str:
 @dataclass(slots=True)
 class Message:
     role: str  # "user", "assistant", "system", "tool"
-    content: str
+    # Text, or an environment's own OpenAI content parts (text and ``image_url``), which reach the engine as they are.
+    content: str | list[dict[str, Any]]
     name: str | None = None
     tool_calls: list[dict[str, Any]] | None = None
     tool_call_id: str | None = None
@@ -120,7 +122,7 @@ class Message:
         )
 
     @classmethod
-    def user(cls, content: str) -> "Message":
+    def user(cls, content: str | list[dict[str, Any]]) -> "Message":
         return cls(role="user", content=content)
 
     @classmethod
@@ -161,10 +163,14 @@ class Trajectory:
     _assistant_count: int = field(default=0, repr=False)
 
     def append_to_last_user(self, text: str) -> None:
-        """How an env states per-episode facts inside the prompt the model already reads."""
+        """How an env states per-episode facts inside the prompt the model already reads; a turn of content parts takes
+        them as one more text part."""
         for message in reversed(self.messages):
             if message.role == "user":
-                message.content += text
+                if isinstance(message.content, list):
+                    message.content = [*message.content, {"type": "text", "text": text}]
+                else:
+                    message.content += text
                 return
         raise ValueError("the trajectory has no user message to append to")
 

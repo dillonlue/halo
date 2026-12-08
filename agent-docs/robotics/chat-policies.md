@@ -44,6 +44,7 @@ processor, and `engine_messages` writes them as PNG `image_url` data URIs for a 
   `parse_tool_calls` reads Qwen3.5's XML calls and Ministral 3's `[TOOL_CALLS]name[ARGS]{json}` calls from the
   completion text. Every `<tool_call>` or `[TOOL_CALLS]` must begin a complete call, and every Qwen
   `<parameter=...>` must close, so an answer cut off mid-call is invalid and none of its earlier calls run.
+  `ChatPolicy.decode` takes the calls a server's tool parser returned in their place.
 
 `RobotToolCodec.encode` turns a demonstrated chunk into the calls that reproduce its net motion, for SFT targets. It
 keeps each part's net displacement, summed over every step, and the gripper change, not the per-step timing:

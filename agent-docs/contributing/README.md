@@ -88,12 +88,15 @@ The SGLang server needs only cuMem parity on top, the compose default
 
 Each server tier runs one pass per served model: the tests broadcast the trainer's own weights into
 the served model and assert the served policy moved, so server and trainer hold the same checkpoint.
-`SERVER_TIER` defaults to `not moe and not untied_dense` (serve `Qwen/Qwen3-0.6B`). The MoE passes
+`SERVER_TIER` defaults to `not moe and not untied_dense and not vlm` (serve `Qwen/Qwen3-0.6B`). The MoE passes
 restart the vLLM server on `Qwen/Qwen3-30B-A3B-Instruct-2507` for `SERVER_TIER='moe and not gptoss'` and
 on `unsloth/gpt-oss-20b-BF16` for `SERVER_TIER='moe and gptoss'`; SGLang's MoE pass serves gpt-oss alone
 (`SERVER_TIER=moe`). The vLLM `SERVER_TIER=untied_dense` pass serves `Qwen/Qwen3-8B` for the two dense
 `lora_head_fsdp_zero3` rows, whose LoRA adapter on `lm_head` needs a head not tied to the input
-embedding. On either engine the `moe` marker also selects the per-family rows of
+embedding. The vLLM `SERVER_TIER=vlm` pass serves `Qwen/Qwen3.5-4B` with `VLLM_TOOL_PARSER=qwen3_xml` and
+`--limit-mm-per-prompt '{"image": 3}'` for the RoboCasa chat entry-script row, which plays the fake halo-robocasa
+server's episodes with robot tools.
+On either engine the `moe` marker also selects the per-family rows of
 `trainers/grpo/test_weight_push_exact.py`, which skip unless `HALO_TEST_PUSH_EXACT_FRESH` is set and the
 server serves the row's checkpoint.
 

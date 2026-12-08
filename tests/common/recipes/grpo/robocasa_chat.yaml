@@ -1,0 +1,31 @@
+# Tiny RoboCasa chat GRPO recipe for the entry-script runs (tests/common/entry_scripts.py), which add the served
+# VLM, the episode cohort frozen against the fake halo-robocasa server, that server, its cameras and a frame store,
+# output_dir, the rollout server and weight-transfer port, and the step counts. The fake renders RoboCasa's state and
+# succeeds at its third step, so an episode whose first two calls decode succeeds on its second decision; robot tools,
+# as the served base model calls them where it writes no action-token block.
+attn_implementation: sdpa
+environment_type: robocasa_chat
+max_turns: 3
+environment_kwargs:
+  action_format: robot_tools
+  executed_steps: 2
+  # Beside success, a group whose calls all decode still parts on how smoothly its actions run.
+  shaping_weights:
+    valid_outputs: 0.5
+    action_smoothness: 1.0
+rollout_thinking: false
+rollout_top_p: 1.0
+rollout_actor_budget: 2
+rollout_max_tokens: 512
+rollout_connection_timeout: 180.0
+enable_prefetch: false
+num_generations: 4
+per_device_train_batch_size: 1
+steps_per_generation: 4
+gradient_accumulation_steps: 4
+beta: 0.0
+learning_rate: 1.0e-5
+lr_scheduler_type: constant
+logging_steps: 1
+report_to: none
+seed: 42

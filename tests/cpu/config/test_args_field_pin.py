@@ -103,6 +103,12 @@ _EXPECTED = {
         "eval_manifest": "None",
         "growth_seed": "0",
     },
+    "RoboCasaChatGRPOScriptArguments": {
+        "episode_cohort": "'/path/to/cohort.json'",
+        "freeze_vision_tower": "False",
+        "max_pixels": "None",
+        "min_pixels": "None",
+    },
     "KTOScriptArguments": {
         "freeze_vision_tower": "False",
         "max_pixels": "None",

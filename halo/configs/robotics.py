@@ -1,11 +1,11 @@
-"""Script arguments of the robot-policy entry points over a trajectory store: SFT on RoboCasa demonstrations, and a
-policy update on recorded RoboCasa rollouts."""
+"""Script arguments of the robot-policy entry points: SFT on RoboCasa demonstrations and a policy update on recorded
+RoboCasa rollouts, both over a trajectory store, and a chat policy's environmental GRPO over an episode cohort."""
 
 from dataclasses import dataclass, field
 from typing import ClassVar
 
 from halo.config_validation import require_int
-from halo.configs.script_arguments import CommonScriptArguments
+from halo.configs.script_arguments import CommonScriptArguments, VisionTrainingArguments
 
 
 @dataclass
@@ -61,3 +61,15 @@ class Gem4RLScriptArguments(CommonScriptArguments):
         require_int(type(self).__name__, ge=0, policy_version=self.policy_version)
         if not self.reward_weights:
             raise ValueError("Gem4RLScriptArguments.reward_weights names no reward term; give at least one")
+
+
+@dataclass
+class RoboCasaChatGRPOScriptArguments(VisionTrainingArguments, CommonScriptArguments):
+    """Each episode of ``episode_cohort`` is one prompt row, a start state ``num_generations`` episodes play."""
+
+    PROJECT_NAME: ClassVar[str] = "robocasa-chat-grpo"
+
+    episode_cohort: str = field(
+        default="/path/to/cohort.json",
+        metadata={"help": "Episode cohort JSON written by scripts/robocasa/build_cohort.py: the run's start states."},
+    )

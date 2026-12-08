@@ -17,6 +17,7 @@ from halo.environments.rollout_config import verify_template_closes_thinking
 from halo.environments.rollouts.engine_wire import generation_control_fields
 from halo.trainers.grpo.environmental.trajectory_tokenize import rollout_template_kwargs
 from tests.common.repo import REPO_ROOT
+from tests.common.robocasa_servers import SCRIPT_ENVIRONMENTS
 from tests.common.tokenizers import TemplateTokenizer
 
 # A thinking template with no switch: the generation prompt opens the block whatever the variables.
@@ -103,11 +104,12 @@ def test_a_no_thinking_example_passes_the_startup_gates(subtests):
     for path in _NO_THINKING_EXAMPLES:
         with subtests.test(path.name):
             config = yaml.safe_load(path.read_text())
-            build_environment(
-                config["environment_type"], config.get("environment_kwargs", {})
-            ).reject_settings_without_thinking()
-            tokenizer = TemplateTokenizer((REPO_ROOT / config["chat_template"]).read_text())
-            verify_template_closes_thinking(tokenizer, {"enable_thinking": False, "reasoning_effort": "low"})
+            environment = SCRIPT_ENVIRONMENTS.get(config["environment_type"], config["environment_type"])
+            build_environment(environment, config.get("environment_kwargs", {})).reject_settings_without_thinking()
+            # One that pins no template renders with its checkpoint's own, which its run checks at startup.
+            if "chat_template" in config:
+                tokenizer = TemplateTokenizer((REPO_ROOT / config["chat_template"]).read_text())
+                verify_template_closes_thinking(tokenizer, {"enable_thinking": False, "reasoning_effort": "low"})
 
 
 def test_the_script_checks_the_template_before_it_probes_the_servers():
