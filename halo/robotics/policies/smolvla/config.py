@@ -1,11 +1,12 @@
 """SmolVLA's config: the SmolVLM2 vision and text sub-configs, the action expert's width and attention interleave, the
-chunk and the padded state and action widths, the time embedding's periods and the MEAN_STD statistics the policy
-normalizes its state and unnormalizes its actions with."""
+chunk and the padded state and action widths, the time embedding's periods, the MEAN_STD statistics the policy
+normalizes its state and unnormalizes its actions with, and its value head."""
 
 from transformers import LlamaConfig, PreTrainedConfig
 from transformers.models.smolvlm.configuration_smolvlm import SmolVLMVisionConfig
 
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.policies.value_head import VALUE_HEAD_WIDTHS, validate_value_head_widths
 
 
 class SmolVLAConfig(PreTrainedConfig):
@@ -13,7 +14,9 @@ class SmolVLAConfig(PreTrainedConfig):
     zero-padded to ``max_state_dim`` and ``max_action_dim`` inside the model; a chunk holds ``chunk_size`` actions, of
     which a rollout executes ``n_action_steps``. Expert layer ``i`` attends to its own tokens beside the prefix when
     ``i % self_attn_every_n_layers == 0`` and cross-attends to the prefix alone otherwise. ``state_stats`` and
-    ``action_stats`` hold MEAN_STD ``mean`` and ``std`` lists; ``num_steps`` is the native Euler sampler's step count."""
+    ``action_stats`` hold MEAN_STD ``mean`` and ``std`` lists; ``num_steps`` is the native Euler sampler's step count.
+    ``value_head`` adds the state-value head a PPO update trains beside the policy, ``value_head_widths`` its hidden
+    layers' widths, and ``detach_critic_input`` keeps the value loss's gradient out of the prefix."""
 
     model_type = "smolvla"
     sub_configs_defaults = {"text_config": LlamaConfig, "vision_config": SmolVLMVisionConfig}
@@ -37,10 +40,14 @@ class SmolVLAConfig(PreTrainedConfig):
     normalization_eps: float = 1e-8
     state_stats: dict | None = None
     action_stats: dict | None = None
+    value_head: bool = False
+    value_head_widths: tuple[int, ...] | list[int] = VALUE_HEAD_WIDTHS
+    detach_critic_input: bool = True
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         self.camera_names = tuple(self.camera_names)
+        self.value_head_widths = validate_value_head_widths(self.value_head_widths)
         if not self.camera_names or self.state_dim > self.max_state_dim or self.action_dim > self.max_action_dim:
             raise ValueError(
                 f"SmolVLAConfig needs a camera, state_dim <= max_state_dim and action_dim <= max_action_dim, got "

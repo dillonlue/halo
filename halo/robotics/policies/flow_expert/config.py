@@ -1,15 +1,19 @@
-"""The flow expert's own dimensions: the action chunk it denoises, its width, depth, heads and learned query tokens, and
-the periods of its time embedding. The backbone's feature width and the proprioception's come from the conditioning
-adapter, never from this config."""
+"""The flow expert's own dimensions: the action chunk it denoises, its width, depth, heads and learned query tokens, the
+periods of its time embedding, and the policy's value head. The backbone's feature width and the proprioception's come
+from the conditioning adapter, never from this config."""
 
 from transformers import PreTrainedConfig
+
+from halo.robotics.policies.value_head import VALUE_HEAD_WIDTHS, validate_value_head_widths
 
 
 class FlowExpertConfig(PreTrainedConfig):
     """A chunk holds ``chunk_size`` actions of ``action_dim`` normalized values, the latent the flow runs over. The
     expert is ``num_layers`` decoder layers ``hidden_size`` wide with ``num_heads`` heads and an MLP
     ``intermediate_size`` wide, over the proprioception token, ``num_action_queries`` learned query tokens and the
-    chunk's tokens. The time embedding spreads its periods from ``min_period`` to ``max_period``, as SmolVLA's does."""
+    chunk's tokens. The time embedding spreads its periods from ``min_period`` to ``max_period``, as SmolVLA's does.
+    ``value_head`` adds the state-value head a PPO update trains beside the policy, ``value_head_widths`` its hidden
+    layers' widths, and ``detach_critic_input`` keeps the value loss's gradient out of the backbone."""
 
     model_type = "flow_expert"
 
@@ -23,9 +27,13 @@ class FlowExpertConfig(PreTrainedConfig):
     min_period: float = 4e-3
     max_period: float = 4.0
     rms_norm_eps: float = 1e-6
+    value_head: bool = False
+    value_head_widths: tuple[int, ...] | list[int] = VALUE_HEAD_WIDTHS
+    detach_critic_input: bool = True
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
+        self.value_head_widths = validate_value_head_widths(self.value_head_widths)
         sizes = {
             name: getattr(self, name)
             for name in (

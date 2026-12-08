@@ -1,7 +1,8 @@
 """The shared flow-matching action expert and the policy that puts it behind a backbone: a small transformer over the
 proprioception token, learned query tokens and the noisy chunk's tokens, cross-attending to the backbone's features
 and predicting the chunk's velocity; the policy encodes a decision through the backbone's adapter once and runs the
-expert once per denoising step, both as calls of its module."""
+expert once per denoising step, both as calls of its module, and a value head values the decision from its
+conditioning."""
 
 import contextlib
 from collections.abc import Mapping
@@ -18,6 +19,7 @@ from halo.robotics.policies.flow_expert.conditioning import ConditioningAdapterB
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.objective import flow_matching_loss
 from halo.robotics.policies.time_embedding import sinusoidal_time_embedding
+from halo.robotics.policies.value_head import StateValueHead
 
 # The std of the learned query and position tables at construction, the usual transformer embedding init.
 _EMBEDDING_INIT_STD = 0.02
@@ -26,12 +28,13 @@ _EMBEDDING_INIT_STD = 0.02
 @dataclass
 class FlowExpertOutput(ModelOutput):
     """The fp32 flow-matching ``loss`` alone when the forward was given target ``actions``; otherwise the fp32
-    ``velocity [B, chunk_size, action_dim]`` when it was given noisy actions, and the ``conditioning`` it encoded or was
-    given."""
+    ``velocity [B, chunk_size, action_dim]`` when it was given noisy actions, the ``conditioning`` it encoded or was
+    given, and the value head's fp32 ``state_values [B]`` under ``with_values``."""
 
     loss: torch.Tensor | None = None
     velocity: torch.Tensor | None = None
     conditioning: FlowConditioning | None = None
+    state_values: torch.Tensor | None = None
 
 
 class FlowExpertAttention(nn.Module):
@@ -155,9 +158,10 @@ class FlowActionExpert(nn.Module):
 class FlowExpertPolicy(PreTrainedModel):
     """A backbone, its conditioning adapter and a :class:`FlowActionExpert` behind the
     :class:`~halo.robotics.policies.flow_policy.FlowPolicy` interface. The backbone's parameters live under
-    ``backbone.`` and the expert's under ``expert.``, the names a run freezes or adapts them by. The forward takes the
-    adapter's observation tensors by keyword; with target ``actions`` and their ``target_mask`` it returns the
-    flow-matching loss, so Halo's SFT trainer trains the policy as it is."""
+    ``backbone.``, the expert's under ``expert.`` and the value head's, when it has one, under ``value_head.``: the
+    names a run freezes, adapts or groups them by. The forward takes the adapter's observation tensors by keyword; with
+    target ``actions`` and their ``target_mask`` it returns the flow-matching loss, so Halo's SFT trainer trains the
+    policy as it is."""
 
     config: FlowExpertConfig
     config_class = FlowExpertConfig
@@ -171,11 +175,30 @@ class FlowExpertPolicy(PreTrainedModel):
         self.backbone = backbone
         self.adapter = adapter
         self.expert = FlowActionExpert(config, adapter.feature_dim, adapter.proprio_dim)
+        self.value_head: StateValueHead | None = None
         self.post_init()
+        if config.value_head:
+            self.attach_value_head()
+
+    def attach_value_head(self) -> None:
+        """Add a fresh :class:`StateValueHead` over the conditioning's features and proprioception, at the device and
+        dtype of the expert's velocity projection, and set ``value_head`` in the config, so a saved policy rebuilds
+        with it. Run before sharding or building an optimizer; raises when the policy has one."""
+        if self.value_head is not None:
+            raise ValueError("FlowExpertPolicy already has a value head")
+        anchor = self.expert.velocity_proj.weight
+        head = StateValueHead(
+            self.adapter.feature_dim,
+            self.config.value_head_widths,
+            proprio_dim=self.adapter.proprio_dim,
+            detach_input=self.config.detach_critic_input,
+        )
+        self.value_head = head.to(device=anchor.device, dtype=anchor.dtype)
+        self.config.value_head = True
 
     def _init_weights(self, module: nn.Module) -> None:
         """Draws nothing: the backbone arrives holding its weights, which a plain module does not mark as initialized,
-        and the expert draws its own at construction."""
+        and the expert and value head draw their own at construction."""
 
     def forward(
         self,
@@ -185,21 +208,28 @@ class FlowExpertPolicy(PreTrainedModel):
         actions: torch.Tensor | None = None,
         target_mask: torch.Tensor | None = None,
         use_cache: bool = False,
+        with_values: bool = False,
         **observations: torch.Tensor,
     ) -> FlowExpertOutput:
         """Encodes ``observations`` unless ``conditioning`` is given. Then, given the normalized target ``actions [B,
         chunk_size, action_dim]`` and their bool ``target_mask [B, chunk_size]``, returns the flow-matching loss; given
-        fp32 ``noisy_actions`` at fp32 ``timesteps [B]``, their velocity. ``use_cache`` is the flag Halo's SFT trainer
-        passes every forward; the policy keeps no cache. Raises on an observation entry that is not a tensor, such as a
-        flag a trainer adds, which the adapter would otherwise receive. Raises when a grad-enabled call reuses a
-        conditioning encoded without grad while the backbone trains: its gradient would be lost, and after an update the
-        conditioning would be stale."""
+        fp32 ``noisy_actions`` at fp32 ``timesteps [B]``, their velocity, and under ``with_values`` each row's value.
+        ``use_cache`` is the flag Halo's SFT trainer passes every forward; the policy keeps no cache. Raises on an
+        observation entry that is not a tensor, such as a flag a trainer adds, which the adapter would otherwise
+        receive, and under ``with_values`` without a value head or beside target actions. Raises when a grad-enabled
+        call reuses a conditioning encoded without grad while the backbone trains: its gradient would be lost, and after
+        an update the conditioning would be stale."""
         flags = sorted(name for name, value in observations.items() if not isinstance(value, torch.Tensor))
         if flags:
             raise ValueError(
                 f"FlowExpertPolicy.forward takes observation tensors beside its own arguments, got {flags}: Halo's SFT "
                 "trainer adds skip_logits, return_token_accuracy and use_token_scaling under use_liger_kernel, so set "
                 "use_liger_kernel: false"
+            )
+        if with_values and self.value_head is None:
+            raise ValueError(
+                "FlowExpertPolicy.forward was asked for state values and has no value head: set value_head in its "
+                "config, or call attach_value_head before sharding"
             )
         if conditioning is None:
             if not observations:
@@ -215,9 +245,10 @@ class FlowExpertPolicy(PreTrainedModel):
                 "the backbone trains; encode_observation again under grad for every update"
             )
         if actions is not None:
-            if target_mask is None or noisy_actions is not None or timesteps is not None:
+            if target_mask is None or noisy_actions is not None or timesteps is not None or with_values:
                 raise ValueError(
-                    "FlowExpertPolicy.forward takes target actions with their target_mask and without noisy actions"
+                    "FlowExpertPolicy.forward takes target actions with their target_mask and without noisy actions "
+                    "or with_values"
                 )
             loss = flow_matching_loss(lambda x, tau: self.expert(x, tau, conditioning), actions, target_mask)
             # The loss alone: HF's evaluation detaches every other output as a prediction tensor.
@@ -225,12 +256,21 @@ class FlowExpertPolicy(PreTrainedModel):
         if (noisy_actions is None) != (timesteps is None):
             raise ValueError("FlowExpertPolicy.forward takes noisy_actions and timesteps together")
         velocity = None if noisy_actions is None else self.expert(noisy_actions, timesteps, conditioning)
-        return FlowExpertOutput(velocity=velocity, conditioning=conditioning)
+        values = None
+        if with_values:
+            values = self.value_head(conditioning.features, conditioning.feature_mask, conditioning.proprio)
+        return FlowExpertOutput(velocity=velocity, conditioning=conditioning, state_values=values)
 
     def encode_observation(self, observations: Mapping[str, torch.Tensor]) -> FlowConditioning:
         """The conditioning of one decision per row, read by every velocity call of that decision. Runs as a call of
         this module, so FSDP2's hooks unshard and reshard around it."""
         return self(**observations).conditioning
+
+    def state_values(self, conditioning: FlowConditioning) -> torch.Tensor:
+        """The value head's fp32 ``[B]`` value of each decision's pre-action state: the masked mean of the backbone's
+        features beside the proprioception through its MLP, never a sampled action or a denoising state. Runs as a call
+        of this module, so FSDP2's hooks unshard and reshard around it; raises without a value head."""
+        return self(conditioning=conditioning, with_values=True).state_values
 
     def velocity(
         self, noisy_actions: torch.Tensor, timesteps: torch.Tensor, conditioning: FlowConditioning

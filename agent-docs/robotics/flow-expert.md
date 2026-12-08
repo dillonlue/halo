@@ -21,6 +21,35 @@ Time runs from noise at τ=1 to the action at τ=0, with `x_τ = (1-τ)a + τε`
 each run as one call of the policy's module, so FSDP2's hooks unshard and reshard around them. The conditioning is the
 policy's own type, handed back unchanged to every velocity call of the decision that encoded it.
 
+## State values
+
+Flow-SDE PPO values the state before an action is sampled, V(o). `StateValueHead`
+(`halo/robotics/policies/value_head.py`) is the critic both flow policies carry. It reads only the conditioning a
+decision encodes once, before any velocity call, so no sampled action, noise or denoising state reaches it:
+
+- Each token is RMS-normalized in fp32 without a learned scale, and the tokens the mask keeps are mean-pooled. A
+  padded position adds nothing and receives no gradient, whatever it holds. A conditioning need not hold normalized
+  states (SmolVLA's prefix skips the text model's final norm), so the head normalizes them as that norm would.
+- The proprioception follows the pool when the policy hands one over. ReLU layers of `value_head_widths` then give one
+  output, computed in the head's dtype and returned as fp32 `[B]`.
+- The widths and init follow RLinf's π0.5 critic over the pooled prefix: (1024, 512, 256), Kaiming normal fanned out
+  on the hidden layers, a normal of std 0.02 on the output, zero biases.
+- `detach_critic_input`, on by default as in RLinf's OpenPI recipes, detaches the head's input, so a value loss
+  trains the head alone. Set it false to let the value loss reach the trunk.
+
+SmolVLA's head pools the last text layer's hidden states over the prefix's pad mask, the state token included. The
+expert policy's pools the adapter's `features` over `feature_mask` and appends `proprio`.
+
+`state_values(conditioning)` runs as one call of the module, `self(conditioning=..., with_values=True)`, the call
+[`evaluate_flow_rows`](rl.md#flow-sde-decisions) makes under `with_values`. Like a velocity call, a grad-enabled value
+call refuses a conditioning encoded without grad while the trunk trains, detached or not: its features predate the
+last update.
+
+`value_head: true` in the policy's config builds the head with the policy. `attach_value_head()` adds a fresh one to a
+policy loaded without it, such as SmolVLA's release, at the dtype and device of the velocity's output projection, and
+sets `value_head`, so a saved policy reloads with its head. Attach before sharding or building an optimizer. The head's
+parameters are exactly those named under `value_head.`, the attribute and prefix GEM-4's value head carries too.
+
 ## The expert
 
 `FlowActionExpert` (`model.py`) is a pre-norm transformer over three kinds of token:
@@ -51,7 +80,8 @@ A backbone's adapter subclasses `ConditioningAdapterBase` (`conditioning.py`). I
   `proprio [B, proprio_dim]`. A row whose mask keeps no feature raises, since its attention would be NaN.
 - `decode_actions(normalized_actions)` undoes the normalization the targets were trained in.
 
-`FlowExpertPolicy(config, backbone, adapter)` holds the backbone under `backbone.` and the expert under `expert.`.
+`FlowExpertPolicy(config, backbone, adapter)` holds the backbone under `backbone.`, the expert under `expert.` and
+the [value head](#state-values) under `value_head.`.
 Its forward takes the adapter's observation tensors by keyword. While no backbone parameter trains, the backbone
 runs without grad, and a conditioning encoded at sampling time stays valid for rescoring. While the backbone trains,
 a grad-enabled call refuses a conditioning encoded without grad. The policy's `post_init` draws no weight, so a
@@ -106,5 +136,6 @@ An MSE regression head trained on the same features puts none there: it predicts
 - `from_pretrained` cannot rebuild the policy, which needs its backbone and adapter: build it, then load the saved
   state dict. Halo's checkpoint disk-space check cannot size it either, and logs a warning instead.
 - Halo's FSDP2 wrap finds no decoder-layer list under `backbone` or `expert`, so it shards the policy as one group.
-- The policy has no critic head, so `evaluate_flow_rows` runs it with `with_values=False` only.
+- No trainer runs a value loss on a flow policy yet, and LoRA's `lora_modules_to_save` must name `value_head` for its
+  weights to train beside the adapters.
 - LoRA has been checked through SFT only, not under FSDP2 or the RL evaluator.

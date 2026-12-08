@@ -8,11 +8,13 @@ loads it yet.
 
 ## Velocity interface
 
-`SmolVLAPolicy` exposes the three calls of the [`FlowPolicy` interface](flow-expert.md#the-flowpolicy-interface):
+`SmolVLAPolicy` exposes the three calls of the [`FlowPolicy` interface](flow-expert.md#the-flowpolicy-interface),
+and the critic's call beside them:
 
 | Call | Takes | Returns |
 |---|---|---|
-| `encode_observation(observations)` | the observation tensors `build_smolvla_inputs` returns | `SmolVLAConditioning`: the prefix's pad mask `[B, P]` and each of the 32 text layers' keys, after RoPE, and values `[B, P, 5, 64]` |
+| `encode_observation(observations)` | the observation tensors `build_smolvla_inputs` returns | `SmolVLAConditioning`: the prefix's pad mask `[B, P]`, each of the 32 text layers' keys, after RoPE, and values `[B, P, 5, 64]`, and the last text layer's hidden states `[B, P, 960]` |
+| `state_values(conditioning)` | a conditioning | the value head's fp32 values `[B]` |
 | `velocity(noisy_actions, timesteps, conditioning)` | `[B, 50, 32]` states and fp32 times `[B]` | the fp32 velocity `[B, 50, 32]` |
 | `decode_actions(normalized_actions)` | a denoised chunk `[B, T, 32]` | the robot's fp32 actions `[B, T, 7]` |
 
@@ -42,6 +44,11 @@ The state enters the prefix through `state_proj`, which lerobot trains (`train_s
 depend on trainable weights. A grad-enabled velocity call therefore refuses a conditioning encoded without grad while
 any prefix parameter trains: rescoring after an update encodes again under grad. With the whole prefix frozen, a
 sampling-time conditioning stays valid for rescoring.
+
+The release has no value head. `attach_value_head()` adds the [shared critic](flow-expert.md#state-values), 1.64M
+parameters over the mean of the last text layer's hidden states, in fp32 beside the release's fp32 action head; its
+config fields are `value_head`, `value_head_widths` and `detach_critic_input`. The expert never reads those hidden
+states, so neither the head nor the extra conditioning field moves a velocity.
 
 ## Model
 
@@ -88,8 +95,8 @@ either side raises with the key lists. Each tensor is copied into its own alloca
 as unaligned views of the file, on which MKL rounds differently than on lerobot's copies. The load pins fp32
 matmuls to full precision.
 
-`load_saved_policy` reloads a `save_pretrained` directory at the dtypes it was saved in; `from_pretrained` would load
-the whole policy at one dtype.
+`load_saved_policy` reloads a `save_pretrained` directory at the dtypes it was saved in, its value head included;
+`from_pretrained` would load the whole policy at one dtype.
 
 ## Parity with lerobot
 

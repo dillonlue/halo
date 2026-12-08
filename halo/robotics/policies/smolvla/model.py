@@ -16,11 +16,13 @@
 # smolvlm_with_expert.py. Changes: the prefix and the action expert run as separate forwards of one module, the prefix
 # returning every text layer's keys and values as the conditioning in place of a cache dict; each decoder layer is a
 # module with its own forward; the joint training forward, real-time chunking, image special tokens, prefix padding,
-# the ALOHA adapters and torch.compile are dropped, and the time embedding moves to time_embedding.py. RoPE, the masks,
-# the eager attention and every dtype cast are lerobot's.
+# the ALOHA adapters and torch.compile are dropped, the time embedding moves to time_embedding.py, and the conditioning
+# also carries the last text layer's hidden states, which a value head pools. RoPE, the masks, the eager attention and
+# every dtype cast are lerobot's.
 """SmolVLA's flow policy: a SmolVLM2 prefix over the cameras, the instruction and the state, whose per-layer keys and
-values condition a half-width Llama action expert that predicts the velocity of a noisy action chunk. The prefix runs
-once per decision and the expert once per denoising step, both as calls of this module."""
+values condition a half-width Llama action expert that predicts the velocity of a noisy action chunk, and whose last
+hidden states a value head reads. The prefix runs once per decision and the expert once per denoising step, both as
+calls of this module."""
 
 import copy
 import math
@@ -38,6 +40,7 @@ from transformers.utils import ModelOutput
 from halo.robotics.policies.smolvla.config import SmolVLAConfig
 from halo.robotics.policies.smolvla.normalization import unnormalize_mean_std
 from halo.robotics.policies.time_embedding import sinusoidal_time_embedding
+from halo.robotics.policies.value_head import StateValueHead
 
 # lerobot's apply_rope default: SmolVLA never reads the text config's rope_theta.
 ROPE_MAX_WAVELENGTH = 10_000
@@ -45,22 +48,25 @@ ROPE_MAX_WAVELENGTH = 10_000
 
 @dataclass
 class SmolVLAConditioning(ModelOutput):
-    """One decision's prefix per row: ``pad_mask [B, P]`` marks the positions holding tokens, and ``prefix_keys`` and
-    ``prefix_values`` hold one ``[B, P, kv_heads, head_dim]`` tensor per text layer, keys after RoPE. Encoded with grad
-    enabled, they carry the prefix's gradient into every velocity call that reads them."""
+    """One decision's prefix per row: ``pad_mask [B, P]`` marks the positions holding tokens, ``prefix_keys`` and
+    ``prefix_values`` hold one ``[B, P, kv_heads, head_dim]`` tensor per text layer, keys after RoPE, and
+    ``prefix_hidden [B, P, hidden]`` is the last text layer's output, which the value head pools. Encoded with grad
+    enabled, they carry the prefix's gradient into every call that reads them."""
 
     pad_mask: torch.Tensor | None = None
     prefix_keys: tuple[torch.Tensor, ...] | None = None
     prefix_values: tuple[torch.Tensor, ...] | None = None
+    prefix_hidden: torch.Tensor | None = None
 
 
 @dataclass
 class SmolVLAOutput(ModelOutput):
-    """The fp32 ``velocity [B, chunk_size, max_action_dim]`` when the forward was given noisy actions, and the
-    ``conditioning`` it encoded or was given."""
+    """The fp32 ``velocity [B, chunk_size, max_action_dim]`` when the forward was given noisy actions, the
+    ``conditioning`` it encoded or was given, and the value head's fp32 ``state_values [B]`` under ``with_values``."""
 
     velocity: torch.Tensor | None = None
     conditioning: SmolVLAConditioning | None = None
+    state_values: torch.Tensor | None = None
 
 
 def build_expert_config(config: SmolVLAConfig) -> LlamaConfig:
@@ -195,8 +201,9 @@ class SmolVLADecoderLayer(nn.Module):
 class SmolVLAPolicy(PreTrainedModel):
     """SmolVLA's velocity network behind the :class:`~halo.robotics.policies.flow_policy.FlowPolicy` interface:
     :meth:`encode_observation` builds a decision's conditioning, :meth:`velocity` predicts the flow velocity under it
-    and :meth:`decode_actions` maps a denoised chunk to the robot's actions. Time runs from noise at τ=1 to the action
-    at τ=0, with ``x_τ = τ·ε + (1-τ)·a`` and velocity ``ε - a``, SmolVLA's own convention."""
+    and :meth:`decode_actions` maps a denoised chunk to the robot's actions; with a value head, :meth:`state_values`
+    values the decision's state from the conditioning alone. Time runs from noise at τ=1 to the action at τ=0, with
+    ``x_τ = τ·ε + (1-τ)·a`` and velocity ``ε - a``, SmolVLA's own convention."""
 
     config: SmolVLAConfig
     config_class = SmolVLAConfig
@@ -223,7 +230,26 @@ class SmolVLAPolicy(PreTrainedModel):
         self.action_out_proj = nn.Linear(expert.hidden_size, config.max_action_dim)
         self.action_time_mlp_in = nn.Linear(2 * expert.hidden_size, expert.hidden_size)
         self.action_time_mlp_out = nn.Linear(expert.hidden_size, expert.hidden_size)
+        self.value_head: StateValueHead | None = None
         self.post_init()
+        # After post_init, whose generic init would overwrite RLinf's: a head built here starts as an attached one.
+        if config.value_head:
+            self.attach_value_head()
+
+    def attach_value_head(self) -> None:
+        """Add a fresh :class:`StateValueHead` over the prefix's last hidden states, at the device and dtype of the
+        action head, and set ``value_head`` in the config, so a saved policy reloads with it. Run before sharding or
+        building an optimizer; raises when the policy has one."""
+        if self.value_head is not None:
+            raise ValueError("SmolVLAPolicy already has a value head")
+        anchor = self.action_out_proj.weight
+        head = StateValueHead(
+            self.config.text_config.hidden_size,
+            self.config.value_head_widths,
+            detach_input=self.config.detach_critic_input,
+        )
+        self.value_head = head.to(device=anchor.device, dtype=anchor.dtype)
+        self.config.value_head = True
 
     def forward(
         self,
@@ -235,13 +261,20 @@ class SmolVLAPolicy(PreTrainedModel):
         noisy_actions: torch.Tensor | None = None,
         timesteps: torch.Tensor | None = None,
         conditioning: SmolVLAConditioning | None = None,
+        with_values: bool = False,
     ) -> SmolVLAOutput:
         """Encodes the observation unless ``conditioning`` is given, then, given ``noisy_actions [B, chunk_size,
-        max_action_dim]`` at ``timesteps [B]``, predicts their velocity. The observation is ``pixel_values [B, cameras,
-        3, S, S]`` in [-1, 1], ``image_masks [B, cameras]``, the right-padded instruction ``input_ids`` and
-        ``attention_mask [B, T]``, and the normalized, zero-padded ``state [B, max_state_dim]``. Raises when a grad-
-        enabled call reuses a conditioning encoded without grad while the prefix holds a trainable parameter: its
-        gradient would be lost, and after an update the conditioning would be stale."""
+        max_action_dim]`` at ``timesteps [B]``, predicts their velocity, and under ``with_values`` values each row's
+        state from the conditioning. The observation is ``pixel_values [B, cameras, 3, S, S]`` in [-1, 1],
+        ``image_masks [B, cameras]``, the right-padded instruction ``input_ids`` and ``attention_mask [B, T]``, and the
+        normalized, zero-padded ``state [B, max_state_dim]``. Raises under ``with_values`` without a value head, and
+        when a grad-enabled call reuses a conditioning encoded without grad while the prefix holds a trainable
+        parameter: its gradient would be lost, and after an update the conditioning would be stale."""
+        if with_values and self.value_head is None:
+            raise ValueError(
+                "SmolVLAPolicy.forward was asked for state values and has no value head: set value_head in its "
+                "config, or call attach_value_head before sharding"
+            )
         observation = (pixel_values, image_masks, input_ids, attention_mask, state)
         if conditioning is None:
             if any(tensor is None for tensor in observation):
@@ -251,27 +284,37 @@ class SmolVLAPolicy(PreTrainedModel):
             conditioning = self._encode_prefix(*observation)
         elif any(tensor is not None for tensor in observation):
             raise ValueError("SmolVLAPolicy.forward takes an observation or its conditioning, not both")
-        elif noisy_actions is None:
-            raise ValueError("SmolVLAPolicy.forward was given a conditioning and no noisy actions to score under it")
+        elif noisy_actions is None and not with_values:
+            raise ValueError(
+                "SmolVLAPolicy.forward was given a conditioning with no noisy actions to score under it and no "
+                "with_values"
+            )
         elif (
             torch.is_grad_enabled()
             and not any(key.requires_grad for key in conditioning.prefix_keys)
             and self._has_trainable_prefix()
         ):
             raise ValueError(
-                "SmolVLAPolicy.forward: a gradient-bearing velocity call was given a conditioning encoded without grad "
-                "while the prefix trains; encode_observation again under grad for every update"
+                "SmolVLAPolicy.forward: a gradient-bearing call was given a conditioning encoded without grad while the "
+                "prefix trains; encode_observation again under grad for every update"
             )
         if (noisy_actions is None) != (timesteps is None):
             raise ValueError("SmolVLAPolicy.forward takes noisy_actions and timesteps together")
         velocity = None if noisy_actions is None else self._expert_velocity(noisy_actions, timesteps, conditioning)
-        return SmolVLAOutput(velocity=velocity, conditioning=conditioning)
+        values = self.value_head(conditioning.prefix_hidden, conditioning.pad_mask) if with_values else None
+        return SmolVLAOutput(velocity=velocity, conditioning=conditioning, state_values=values)
 
     def encode_observation(self, observations: Mapping[str, torch.Tensor]) -> SmolVLAConditioning:
         """The conditioning of one decision per row, computed once and read by every velocity call of that decision.
         ``observations`` holds the forward's observation tensors, as ``build_smolvla_inputs`` returns them. Runs as a
         call of this module, so FSDP2's hooks unshard and reshard around it."""
         return self(**observations).conditioning
+
+    def state_values(self, conditioning: SmolVLAConditioning) -> torch.Tensor:
+        """The value head's fp32 ``[B]`` value of each decision's pre-action state: the masked mean of the prefix's
+        last hidden states through its MLP, never a sampled action or a denoising state. Runs as a call of this module,
+        so FSDP2's hooks unshard and reshard around it; raises without a value head."""
+        return self(conditioning=conditioning, with_values=True).state_values
 
     def velocity(
         self, noisy_actions: torch.Tensor, timesteps: torch.Tensor, conditioning: SmolVLAConditioning
@@ -323,7 +366,9 @@ class SmolVLAPolicy(PreTrainedModel):
             hidden, key, value = layer(hidden, positions, mask)
             keys.append(key)
             values.append(value)
-        return SmolVLAConditioning(pad_mask=pad_mask, prefix_keys=tuple(keys), prefix_values=tuple(values))
+        return SmolVLAConditioning(
+            pad_mask=pad_mask, prefix_keys=tuple(keys), prefix_values=tuple(values), prefix_hidden=hidden
+        )
 
     def _expert_velocity(
         self, noisy_actions: torch.Tensor, timesteps: torch.Tensor, conditioning: SmolVLAConditioning
