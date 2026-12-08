@@ -7,6 +7,10 @@ from typing import Any
 
 import numpy as np
 
+from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.datasets.robocasa_demonstrations import build_demonstration
+from halo.robotics.datasets.splits import write_split_manifests
+
 ENV_ACTION_SLICES = {
     "end_effector_position": [0, 3],
     "end_effector_rotation": [3, 6],
@@ -89,3 +93,19 @@ def write_export(root: Path, payload: dict[str, Any], frames: dict[str, np.ndarr
         np.save(directory / "frames" / f"{camera}.npy", stack)
     (directory / "episode.json").write_text(json.dumps(payload))
     return directory
+
+
+def write_demonstration_split(root: Path, *, episodes: int = 2, length: int = 6) -> tuple[Path, Path]:
+    """A trajectory store of ``episodes`` synthetic demonstrations at ``root/store`` and a ``train`` manifest over all
+    of them at ``root/manifests/train.json``: what a GEM-4 SFT run reads."""
+    store = TrajectoryStore(root / "store")
+    ids = []
+    for index in range(episodes):
+        payload, frames = build_export(length=length, episode_index=index, seed=index)
+        trajectory = build_demonstration(
+            write_export(root / "exports", payload, frames), store.images, scene_split="target"
+        )
+        store.write(trajectory)
+        ids.append(trajectory.trajectory_id)
+    write_split_manifests(store, {"train": ids}, root / "manifests", metadata={"source": "synthetic demonstrations"})
+    return store.root, root / "manifests" / "train.json"

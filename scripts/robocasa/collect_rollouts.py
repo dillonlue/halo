@@ -22,6 +22,7 @@ from halo.robotics.feedback.feedback_workers import (
     build_feedback_hook,
 )
 from halo.robotics.policies.chat_policy import ChatPromptFormat
+from halo.robotics.policies.gem4.checkpoints import is_gem4_release
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS, verify_simulator_action_space
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
@@ -50,10 +51,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         choices=["action_tokens", "robot_tools"],
         help="chat policies: answer format",
     )
-    parser.add_argument("--gem4-bounds", type=Path, default=None, help="GEM-4: robocasa_bounds.json to normalize with")
-    parser.add_argument("--bounds-store", type=Path, default=None, help="GEM-4: store to compute bounds from")
     parser.add_argument(
-        "--bounds-manifest", type=Path, default=None, help="GEM-4: split manifest to compute bounds from"
+        "--gem4-bounds", type=Path, default=None, help="GEM-4 release: robocasa_bounds.json to normalize with"
+    )
+    parser.add_argument("--bounds-store", type=Path, default=None, help="GEM-4 release: store to compute bounds from")
+    parser.add_argument(
+        "--bounds-manifest", type=Path, default=None, help="GEM-4 release: split manifest to compute bounds from"
     )
     parser.add_argument("--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch")
     parser.add_argument(
@@ -101,16 +104,26 @@ def _policy(args: argparse.Namespace, store: TrajectoryStore):
     if args.policy == "chat":
         prompt = ChatPromptFormat(args.action_format, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS)
         return load_chat_policy(args.model, args.revision, prompt, store.images, device=args.device)
+    if (args.bounds_store is None) != (args.bounds_manifest is None):
+        raise SystemExit("--bounds-store and --bounds-manifest go together")
+    action_bounds = proprio_bounds = None
     if args.gem4_bounds is not None:
         action_bounds, proprio_bounds = read_gem4_bounds(args.gem4_bounds)
-    elif args.bounds_store is not None and args.bounds_manifest is not None:
+    elif args.bounds_store is not None:
         action_bounds, proprio_bounds = robocasa_bounds(
             *demonstration_arrays(read_split(TrajectoryStore(args.bounds_store), args.bounds_manifest))
         )
-    else:
-        raise SystemExit("GEM-4 needs --gem4-bounds, or --bounds-store with --bounds-manifest")
+    elif is_gem4_release(args.model):
+        raise SystemExit(
+            "the GEM-4 release carries no bounds: give --gem4-bounds, or --bounds-store with --bounds-manifest"
+        )
     policy, worker = load_gem4_policy(
-        args.model, store.images, action_bounds=action_bounds, proprio_bounds=proprio_bounds, device=args.device
+        args.model,
+        store.images,
+        revision=args.revision,
+        action_bounds=action_bounds,
+        proprio_bounds=proprio_bounds,
+        device=args.device,
     )
     bounds = (policy.action_bounds, policy.proprio_bounds)
     recorded = args.store / GEM4_BOUNDS_FILE

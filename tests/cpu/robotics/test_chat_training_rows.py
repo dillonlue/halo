@@ -14,7 +14,8 @@ from halo.robotics.artifacts import ImageStore
 from halo.robotics.datasets.robocasa_demonstrations import build_demonstration
 from halo.robotics.policies.action_tokens import ActionTokenCodec
 from halo.robotics.policies.chat_policy import ChatPromptFormat, decision_messages
-from halo.robotics.policies.chat_training_rows import chat_training_rows, demonstrated_decisions
+from halo.robotics.policies.chat_training_rows import chat_training_rows
+from halo.robotics.policies.demonstrated_decisions import demonstrated_decisions
 from halo.robotics.policies.robot_tools import RobotToolCodec, RobotToolState
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_STATE_KEYS
 from tests.common.robocasa_exports import CAMERAS, build_export, write_export
@@ -33,7 +34,9 @@ def test_one_row_per_decision_with_the_policy_prompt(demonstration, action_forma
     prompt = ChatPromptFormat(action_format, CAMERAS, ROBOCASA_STATE_KEYS, actions_per_decision=4)
     rows = list(chat_training_rows(trajectory, prompt, images))
     assert [r["step_index"] for r in rows] == [0, 4, 8] and len(rows) == math.ceil(11 / 4)
-    for row, decision in zip(rows, demonstrated_decisions(trajectory, prompt), strict=True):
+    for row, decision in zip(
+        rows, demonstrated_decisions(trajectory, stride=4, chunk_len=4, history=prompt.history), strict=True
+    ):
         messages = json.loads(row["messages"])
         assert messages[:-1] == decision_messages(decision.context, prompt)[0]
         assert messages[-1]["role"] == "assistant"
@@ -70,7 +73,10 @@ def test_action_token_targets_decode_to_the_demonstrated_chunk(demonstration):
 def test_history_shows_earlier_observations(demonstration):
     trajectory, _ = demonstration
     prompt = ChatPromptFormat("action_tokens", CAMERAS, ROBOCASA_STATE_KEYS, actions_per_decision=4, history=2)
-    steps = [[o.step_index for o in d.context.observations] for d in demonstrated_decisions(trajectory, prompt)]
+    steps = [
+        [o.step_index for o in d.context.observations]
+        for d in demonstrated_decisions(trajectory, stride=4, chunk_len=4, history=prompt.history)
+    ]
     assert steps == [[0], [2, 3, 4], [6, 7, 8]]
 
 

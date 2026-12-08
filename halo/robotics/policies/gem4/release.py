@@ -266,6 +266,7 @@ def load_release(
     extra_action_dim: int = 0,
     dtype: torch.dtype = torch.bfloat16,
     device: str | torch.device = "cpu",
+    attn_implementation: str | None = None,
 ) -> tuple[Gem4Policy, dict]:
     """The release in ``release_dir`` (its ``meta.json`` and ``model.pt``) as a :class:`Gem4Policy` built on
     ``device`` in ``dtype``, with its ``meta.json``. ``model.pt`` is memory-mapped, never read whole into host
@@ -277,7 +278,7 @@ def load_release(
     text_config, vision_config = resolve_backbone_configs()
     config = build_release_config(meta, text_config, vision_config, extra_action_dim=extra_action_dim)
     with torch.device(device):
-        model = Gem4Policy._from_config(config, dtype=dtype)
+        model = Gem4Policy._from_config(config, dtype=dtype, attn_implementation=attn_implementation)
     upstream = torch.load(release_dir / "model.pt", map_location="cpu", mmap=True, weights_only=True)
     load_upstream_state(model, upstream, release_lora_scaling(meta))
     finalize_loaded_model(model)
@@ -285,11 +286,18 @@ def load_release(
 
 
 def load_saved_policy(
-    checkpoint: str | Path, *, dtype: torch.dtype = torch.bfloat16, device: str | torch.device = "cpu"
+    checkpoint: str | Path,
+    *,
+    revision: str | None = None,
+    dtype: torch.dtype = torch.bfloat16,
+    device: str | torch.device = "cpu",
+    attn_implementation: str | None = None,
 ) -> Gem4Policy:
-    """A :class:`Gem4Policy` that ``save_pretrained`` wrote, cast whole to ``dtype`` after finalization as
-    :func:`load_release` casts: no checkpoint holds the RoPE frequencies the policy learned at, and a bare
-    ``from_pretrained`` rebuilds them in fp32."""
-    model = Gem4Policy.from_pretrained(checkpoint, dtype=dtype)
+    """A :class:`Gem4Policy` that ``save_pretrained`` wrote, at ``revision`` of a Hub repo, cast whole to ``dtype``
+    after finalization as :func:`load_release` casts: no checkpoint holds the RoPE frequencies the policy learned at,
+    and a bare ``from_pretrained`` rebuilds them in fp32."""
+    model = Gem4Policy.from_pretrained(
+        checkpoint, revision=revision, dtype=dtype, attn_implementation=attn_implementation
+    )
     finalize_loaded_model(model)
     return model.to(device=device, dtype=dtype)

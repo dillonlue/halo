@@ -89,9 +89,14 @@ def run(ctx):
     case = CASES[ARGS.method]
     scratch = Path(ctx.output_dir)
     served = case.server_fields is not None
-    model = SERVED_MODEL if served else str(build_tiny_model(scratch / "model", ARGS.family))
+    if served:
+        model = SERVED_MODEL
+    elif case.build_model is not None:
+        model = str(case.build_model(scratch / "model"))
+    else:
+        model = str(build_tiny_model(scratch / "model", ARGS.family))
     dataset_dir = scratch / "data"
-    case.rows().save_to_disk(str(dataset_dir))
+    case.save_data(dataset_dir)
     config = write_run_config(
         ARGS.method,
         scratch,
@@ -129,7 +134,7 @@ def run(ctx):
     if checks["resume_logs_every_step_once"]:
         learned = had_a_learning_signal(last)
         checks["run_had_a_learning_signal"] = learned
-        checks.update(export_checks(case.export, last, model, learned=learned))
+        checks.update(export_checks(case.export, last, model, learned=learned, base_class=case.base))
     return {"checks": checks}
 
 

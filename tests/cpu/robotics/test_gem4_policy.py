@@ -72,7 +72,7 @@ def test_inputs_land_in_the_documented_layout(policy):
             run(config.bos_token_id, 1),
             run(config.soft_prompt_token_start, soft),
             run(config.scene_token_start, images),
-            inputs["prompt_input_ids"],
+            inputs["input_ids"],
             run(config.wrist_token_start, images),
             run(config.proprio_token_id, 1),
             run(config.action_token_start, queries),
@@ -258,7 +258,7 @@ def test_gradients_reach_the_used_rows_and_skip_the_token_identity_table(policy)
 
 def test_prompts_must_be_padded_to_the_configured_length(policy):
     inputs = tiny_gem4_inputs(policy.config)
-    inputs["prompt_input_ids"] = inputs["prompt_input_ids"][:, :-1]
+    inputs["input_ids"] = inputs["input_ids"][:, :-1]
     with pytest.raises(ValueError, match="prompt_max_len"):
         policy(**inputs)
 

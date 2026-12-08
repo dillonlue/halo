@@ -90,8 +90,8 @@ class Gem4Policy(PreTrainedModel):
         self,
         scene_image: torch.Tensor,
         wrist_image: torch.Tensor,
-        prompt_input_ids: torch.Tensor,
-        prompt_attention_mask: torch.Tensor,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor,
         proprio: torch.Tensor,
         domain_id: torch.Tensor,
         wrist_mask: torch.Tensor | None = None,
@@ -99,17 +99,19 @@ class Gem4Policy(PreTrainedModel):
         action_mask: torch.Tensor | None = None,
         sample: bool = False,
         generator: torch.Generator | None = None,
+        use_cache: bool = False,
     ) -> Gem4PolicyOutput:
-        """Images are SigLIP-normalized ``[B, 3, H, W]``; the prompt is ``[B, prompt_max_len]``, right-padded;
-        ``proprio`` is ``[B, proprio_dim]`` and ``actions`` ``[B, T, total_action_dim]``, both normalized; ``wrist_mask``
-        (default all True) zeroes a missing wrist view and ``action_mask`` ``[B, T]`` (default all True) drops steps
-        from the loss. ``sample`` draws actions from the Gaussian; the mean is returned either way."""
+        """Images are SigLIP-normalized ``[B, 3, H, W]``; the prompt ``input_ids`` and its ``attention_mask`` are
+        ``[B, prompt_max_len]``, right-padded; ``proprio`` is ``[B, proprio_dim]`` and ``actions``
+        ``[B, T, total_action_dim]``, both normalized; ``wrist_mask`` (default all True) zeroes a missing wrist view and
+        ``action_mask`` ``[B, T]`` (default all True) drops steps from the loss. ``sample`` draws actions from the
+        Gaussian; the mean is returned either way."""
         config = self.config
         batch = domain_id.shape[0]
-        if prompt_input_ids.shape != (batch, config.prompt_max_len):
+        if input_ids.shape != (batch, config.prompt_max_len):
             raise ValueError(
                 f"Gem4Policy takes prompts padded to prompt_max_len={config.prompt_max_len}, got "
-                f"{tuple(prompt_input_ids.shape)}"
+                f"{tuple(input_ids.shape)}"
             )
         scene_features = self._image_features(scene_image)
         wrist_features = self._image_features(wrist_image)
@@ -122,8 +124,8 @@ class Gem4Policy(PreTrainedModel):
         if wrist_mask is not None:
             wrist_tokens = wrist_tokens * wrist_mask.view(batch, 1, 1).to(wrist_tokens.dtype)
 
-        input_ids, layout = self._layout_input_ids(prompt_input_ids)
-        token_embeds = self.language_model.embed_tokens(input_ids)
+        layout_ids, layout = self._layout_input_ids(input_ids)
+        token_embeds = self.language_model.embed_tokens(layout_ids)
         dtype = token_embeds.dtype
         inputs_embeds = torch.cat(
             [
@@ -141,21 +143,21 @@ class Gem4Policy(PreTrainedModel):
         # The token-identity half of the per-layer embeddings reads the placeholder ids, without grad as upstream
         # trained it; the half projected from inputs_embeds carries the gradient.
         with torch.no_grad():
-            per_layer_inputs = self.language_model.get_per_layer_inputs(input_ids)
-        positions = torch.arange(input_ids.shape[1], device=input_ids.device).unsqueeze(0).expand(batch, -1)
+            per_layer_inputs = self.language_model.get_per_layer_inputs(layout_ids)
+        positions = torch.arange(layout_ids.shape[1], device=layout_ids.device).unsqueeze(0).expand(batch, -1)
         hidden_states = self.language_model(
             inputs_embeds=inputs_embeds,
             per_layer_inputs=per_layer_inputs,
-            attention_mask=torch.ones_like(input_ids),
+            attention_mask=torch.ones_like(layout_ids),
             position_ids=positions,
-            use_cache=False,
+            use_cache=use_cache,
             output_hidden_states=list(config.head_layer_indices),
         ).hidden_states
         layers = [hidden_states[index] for index in config.head_layer_indices]
         task_mask = torch.cat(
             [
-                torch.ones(batch, 2 * config.num_image_tokens + 1, dtype=torch.bool, device=input_ids.device),
-                prompt_attention_mask.bool(),
+                torch.ones(batch, 2 * config.num_image_tokens + 1, dtype=torch.bool, device=layout_ids.device),
+                attention_mask.bool(),
             ],
             dim=1,
         )

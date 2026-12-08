@@ -104,8 +104,8 @@ def run(ctx) -> dict:
         output = model(
             scene_image=torch.from_numpy(reference["scene_image"]).to(ctx.device, dtype),
             wrist_image=torch.from_numpy(reference["wrist_image"]).to(ctx.device, dtype),
-            prompt_input_ids=torch.from_numpy(reference["prompt_input_ids"]).to(ctx.device),
-            prompt_attention_mask=torch.from_numpy(reference["prompt_attention_mask"]).to(ctx.device),
+            input_ids=torch.from_numpy(reference["prompt_input_ids"]).to(ctx.device),
+            attention_mask=torch.from_numpy(reference["prompt_attention_mask"]).to(ctx.device),
             proprio=torch.from_numpy(reference["proprio"]).to(ctx.device, dtype),
             domain_id=torch.full((count,), int(reference["domain_id"]), device=ctx.device),
             wrist_mask=torch.ones(count, dtype=torch.bool, device=ctx.device),

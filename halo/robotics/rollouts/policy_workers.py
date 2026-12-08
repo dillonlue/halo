@@ -9,11 +9,10 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any
 
-import numpy as np
 import torch
 from PIL import Image
 
-from halo.robotics.policies.gem4.processing import preprocess_frames, tokenize_instructions
+from halo.robotics.policies.gem4.processing import build_gem4_batch
 
 logger = logging.getLogger(__name__)
 
@@ -175,24 +174,11 @@ class ChatModelWorker(PolicyWorkerBase):
 
 
 def gem4_inputs(model, tokenizer, payloads: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
-    """GEM-4's forward inputs for a batch of prepared payloads, on the model's device and dtype."""
-    device, dtype = model.device, model.dtype
-
-    def frames(key: str) -> torch.Tensor:
-        stack = np.stack([np.asarray(Image.open(p[key]).convert("RGB")) for p in payloads])
-        return preprocess_frames(torch.from_numpy(stack)).to(device=device, dtype=dtype)
-
-    prompt_ids, prompt_mask = tokenize_instructions(
-        tokenizer, [p["instruction"] for p in payloads], model.config.prompt_max_len
-    )
-    return {
-        "scene_image": frames("scene_image"),
-        "wrist_image": frames("wrist_image"),
-        "prompt_input_ids": prompt_ids.to(device),
-        "prompt_attention_mask": prompt_mask.to(device),
-        "proprio": torch.tensor([p["proprio"] for p in payloads], device=device),
-        "domain_id": torch.tensor([p["domain_id"] for p in payloads], device=device),
-    }
+    """:func:`build_gem4_batch` on the model's device, its frames in the model's dtype."""
+    batch = build_gem4_batch(tokenizer, payloads, model.config.prompt_max_len)
+    for key in ("scene_image", "wrist_image"):
+        batch[key] = batch[key].to(dtype=model.dtype)
+    return {key: value.to(model.device) for key, value in batch.items()}
 
 
 class Gem4ModelWorker(PolicyWorkerBase):

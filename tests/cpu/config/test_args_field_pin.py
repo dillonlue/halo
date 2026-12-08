@@ -92,6 +92,12 @@ _EXPECTED = {
         "max_prompt_length": "None",
         "prompt_field": "'prompt'",
     },
+    "Gem4SFTScriptArguments": {
+        "decision_stride": "1",
+        "demonstration_store": "'/path/to/store'",
+        "eval_manifest": "None",
+        "growth_seed": "0",
+    },
     "KTOScriptArguments": {
         "freeze_vision_tower": "False",
         "max_pixels": "None",

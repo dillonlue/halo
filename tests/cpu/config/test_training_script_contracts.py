@@ -84,6 +84,20 @@ def test_loader_contract_is_not_vacuous():
     )
 
 
+def test_gem4_loads_thread_the_revision():
+    """A GEM-4 script loads a Hub fine-tune and its tokenizer at the run's pinned model_revision; a load without
+    ``revision=`` reads hub main."""
+    calls = [
+        (script.name, call)
+        for script in _TRAINING_SCRIPTS
+        for name in ("load_robocasa_gem4", "load_gem4_tokenizer")
+        for call in _named_calls(ast.parse(script.read_text(encoding="utf-8")), name)
+    ]
+    assert calls, "no GEM-4 load found across the training scripts; the revision contract is no longer tested"
+    unpinned = sorted(name for name, call in calls if "revision" not in {keyword.arg for keyword in call.keywords})
+    assert not unpinned, f"GEM-4 loads without revision= in {unpinned}"
+
+
 def test_training_script_index_is_nonempty():
     assert len(_TRAINING_SCRIPTS) >= 10
 
@@ -444,9 +458,10 @@ _TOKENIZER_SEAMS = (
     "configure_run_tokenizer",
 )
 
-# SentenceTransformers owns its tokenizer pipeline, so embedding.py resolves the length against the ST module. Listed
-# and not skipped, so a script that stops calling a seam cannot hide here.
-_NO_TOKENIZER_SEAM = frozenset({"embedding.py"})
+# SentenceTransformers owns its tokenizer pipeline, so embedding.py resolves the length against the ST module, and
+# robocasa_gem4_sft.py pads GEM-4's prompt to the policy's fixed prompt_max_len, which no length knob moves. Listed and
+# not skipped, so a script that stops calling a seam cannot hide here.
+_NO_TOKENIZER_SEAM = frozenset({"embedding.py", "robocasa_gem4_sft.py"})
 
 
 def _assigned_targets(tree: ast.AST, call: ast.Call) -> list[ast.expr] | None:

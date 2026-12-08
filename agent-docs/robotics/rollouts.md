@@ -41,13 +41,14 @@ sampling setting. An episode cancelled while its decision waits drops only its o
 - `Gem4ModelWorker` runs GEM-4-VLA's forward over the batch: the mean chunk at temperature 0, else a draw from its
   Gaussian with per-element log-densities.
 
-`halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id or a
-checkpoint. GEM-4's release is grown by RoboCasa's domain row on load, and its q01/q99 bounds come from a split
-of ingested demonstrations (`--bounds-store` and `--bounds-manifest`) or a bounds file (`--gem4-bounds`). The bounds
-in use are written beside the rollouts (`robocasa_bounds.json`), where the [RL checks](rl.md) read them, and a store
-that holds other bounds is refused. The grown parts start from `growth_seed`: unseeded, two processes built different
-policies from the same release and acted differently on the same cohort. Each policy loads in bf16 as it trains: a
-chat policy's parameters take the run-dtype cast, and a GEM-4 fine-tune loads through `load_saved_policy`, at the RoPE
+`halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id at `--revision`
+or a checkpoint. GEM-4's release is grown by RoboCasa's domain row on load and takes its q01/q99 bounds from a split
+of ingested demonstrations (`--bounds-store` and `--bounds-manifest`) or a bounds file (`--gem4-bounds`); a
+[fine-tuned checkpoint](robocasa-sft.md#gem-4-vla) carries the bounds it was trained with. The bounds in use are
+written beside the rollouts (`robocasa_bounds.json`), where the [RL checks](rl.md) read them, and a store that holds
+other bounds is refused. The grown parts start from `growth_seed`: unseeded, two processes built different policies
+from the same release and acted differently on the same cohort. Each policy loads in bf16 as it trains: a chat
+policy's parameters take the run-dtype cast, and a GEM-4 fine-tune loads through `load_saved_policy`, at the RoPE
 frequencies it trained with ([GEM-4-VLA → Loading the release](README.md#loading-the-release)).
 
 Two runs of one cohort start from identical simulator states. NVIDIA EGL on two A100 nodes rendered a few pixels

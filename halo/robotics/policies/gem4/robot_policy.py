@@ -1,6 +1,7 @@
-"""GEM-4-VLA behind :class:`RobotPolicyBase`: a decision's input is the scene and wrist frames, the 8-D proprio cut from
-the 16-D state and normalized, the instruction and the RoboCasa domain; its output is denormalized into RoboCasa's
-12-D action. A sampled chunk is kept in the policy's normalized space too, with its log-densities."""
+"""GEM-4-VLA behind :class:`RobotPolicyBase`: a decision's input is the scene and wrist frames, named by file once each
+passes the image store's digest check, the 8-D proprio cut from the 16-D state and normalized, the instruction and the
+RoboCasa domain; its output is denormalized into RoboCasa's 12-D action. A sampled chunk is kept in the policy's
+normalized space too, with its log-densities."""
 
 import hashlib
 from typing import Any
@@ -44,6 +45,9 @@ class Gem4RobotPolicy(RobotPolicyBase):
         ).unsqueeze(0)
         proprio = normalize(panda_omron_proprio(state).float(), self.proprio_bounds)[0]
         scene, wrist = observation.image(self.scene_camera), observation.image(self.wrist_camera)
+        for frame in (scene, wrist):
+            # The payload names files the worker or a training collator opens later; one replaced since raises here.
+            self.images.get(frame)
         payload = {
             "scene_image": str(self.images.path(scene)),
             "wrist_image": str(self.images.path(wrist)),

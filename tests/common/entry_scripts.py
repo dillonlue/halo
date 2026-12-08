@@ -17,9 +17,12 @@ from sentence_transformers import SentenceTransformer
 from transformers import AutoModel, AutoModelForCausalLM, AutoModelForSequenceClassification
 
 from halo.cli import TRAINING_ROOT, training_methods
+from halo.robotics.policies.gem4.model import Gem4Policy
 from tests.common.checkpoint_io import loading_problems
+from tests.common.gem4_policy import build_tiny_robocasa_gem4
 from tests.common.models import QWEN3_0_6B
 from tests.common.repo import REPO_ROOT
+from tests.common.robocasa_exports import write_demonstration_split
 from tests.common.tiny_models import TINY_DENSE_FAMILY, TINY_MOE_FAMILIES, build_tiny_family_checkpoint
 from tests.common.tokenizers import load_cached_tokenizer
 
@@ -137,17 +140,37 @@ def _sentence_pairs() -> DatasetDict:
     return _split([{"anchor": question, "positive": f"The sum is {answer}."} for question, answer in _sums()])
 
 
+def _dataset_field(data_dir: str) -> dict[str, str]:
+    return {"dataset": data_dir}
+
+
+def _demonstration_fields(data_dir: str) -> dict[str, str]:
+    return {"dataset": f"{data_dir}/manifests/train.json", "demonstration_store": f"{data_dir}/store"}
+
+
 @dataclass(frozen=True)
 class EntryScriptCase:
     """How one method's run is fed and its export read back. ``frozen_models`` counts models a launch loads beside the
     policy (DPO/KTO reference, distillation teacher). ``server_fields`` names a live-engine method's URL and port
-    fields."""
+    fields. A run reads a dataset of ``rows``, or what ``write_data`` writes into the data directory; ``data_fields``
+    names the config fields that point into it. ``build_model`` replaces the tiny family's checkpoint, and ``base``
+    loads the starting weights the export is compared against."""
 
-    rows: Callable[[], DatasetDict]
+    rows: Callable[[], DatasetDict] | None
     export: type = AutoModelForCausalLM
     model_fields: tuple[str, ...] = ("model_name_or_path",)
     server_fields: tuple[str, str] | None = None
     frozen_models: int = 0
+    data_fields: Callable[[str], dict[str, str]] = _dataset_field
+    write_data: Callable[[Path], object] | None = None
+    build_model: Callable[[Path], Path] | None = None
+    base: type = AutoModelForCausalLM
+
+    def save_data(self, data_dir: Path) -> None:
+        if self.write_data is not None:
+            self.write_data(data_dir)
+        else:
+            self.rows().save_to_disk(str(data_dir))
 
 
 CASES: dict[str, EntryScriptCase] = {
@@ -166,6 +189,14 @@ CASES: dict[str, EntryScriptCase] = {
     "preference/kto": EntryScriptCase(_unpaired_preferences, frozen_models=1),
     "preference/smpo": EntryScriptCase(_preference_pairs),
     "reward/reward-model": EntryScriptCase(_preference_pairs, export=AutoModelForSequenceClassification),
+    "robocasa-gem4-sft": EntryScriptCase(
+        None,
+        export=Gem4Policy,
+        data_fields=_demonstration_fields,
+        write_data=write_demonstration_split,
+        build_model=build_tiny_robocasa_gem4,
+        base=Gem4Policy,
+    ),
     "sft": EntryScriptCase(lambda: _conversations("prompt")),
 }
 
@@ -221,7 +252,7 @@ def write_run_config(
     if attention_unset:
         del config["attn_implementation"]
     config.update(dict.fromkeys(case.model_fields, model))
-    config.update(dataset=dataset_dir, output_dir=str(scratch / "output"))
+    config.update(case.data_fields(dataset_dir), output_dir=str(scratch / "output"))
     if case.server_fields is not None:
         config[case.server_fields[0]] = server_url
     path = scratch / "run.yaml"
@@ -312,10 +343,12 @@ def build_tiny_model(path: Path, family: str) -> Path:
     return path
 
 
-def export_checks(export: type, checkpoint: Path, base: str, *, learned: bool) -> dict[str, bool]:
+def export_checks(
+    export: type, checkpoint: Path, base: str, *, learned: bool, base_class: type = AutoModelForCausalLM
+) -> dict[str, bool]:
     """Whether ``checkpoint`` loads as ``export`` with every weight and, if ``learned``, holds weights moved off
-    ``base``."""
-    base_state = AutoModelForCausalLM.from_pretrained(base).state_dict()
+    ``base``, loaded as ``base_class``."""
+    base_state = base_class.from_pretrained(base).state_dict()
     if export is SentenceTransformer:
         backbone = SentenceTransformer(str(checkpoint), device="cpu")[0].auto_model
         trained = {f"model.{name}": tensor for name, tensor in backbone.state_dict().items()}

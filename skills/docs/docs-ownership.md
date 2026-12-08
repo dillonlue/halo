@@ -215,6 +215,7 @@ changes.
 | `halo/robotics/simulation/`, `packages/halo-robocasa/` | `agent-docs/robotics/robocasa-simulator.md` |
 | `halo/robotics/policies/{policy_base,chat_policy,chat_training_rows,action_tokens,robot_tools}.py` | `agent-docs/robotics/chat-policies.md` |
 | `halo/robotics/update_receipts.py` | `agent-docs/robotics/robocasa-sft.md` |
+| `halo/robotics/policies/demonstrated_decisions.py`, `halo/robotics/policies/gem4/demonstration_chunks.py`, `halo/robotics/policies/gem4/checkpoints.py`, `halo/configs/robotics.py`, `scripts/training/robocasa_gem4_sft.py` | `agent-docs/robotics/robocasa-sft.md` |
 | `halo/robotics/rollouts/`, `halo/robotics/policies/gem4/robot_policy.py` | `agent-docs/robotics/rollouts.md` |
 | `halo/robotics/feedback/` | `agent-docs/robotics/feedback.md` |
 | `halo/robotics/evaluation/` | `agent-docs/robotics/evaluation.md` |

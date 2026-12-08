@@ -109,7 +109,8 @@ def test_each_run_config_parses_with_its_scripts_own_arguments(tmp_path, method,
     assert values["max_steps"] == max_steps and values["save_steps"] == 1
     assert values["resume_from_checkpoint"] == resumes
     assert values["output_dir"] == str(tmp_path / "output")
-    assert values["dataset"] == dataset
+    for field, value in CASES[method].data_fields(dataset).items():
+        assert values[field] == value, field
     for field in CASES[method].model_fields:
         assert values[field] == _MODEL, field
     if server_fields is not None:

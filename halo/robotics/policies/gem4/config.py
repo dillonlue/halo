@@ -11,7 +11,8 @@ class Gem4Config(PreTrainedConfig):
     action head's input at ``action_dim * hidden_size``, and ``extra_action_dim`` adds a second decoder beside it
     (PandaOmron's base motion, torso and control mode). ``head_layer_indices`` names the Gemma hidden state each head
     block reads, by hidden-state index (0 is the embedding output). Placeholder ids are Gemma-4 ``<unused>`` tokens:
-    the per-layer embeddings read them even where a projected embedding replaces the token."""
+    the per-layer embeddings read them even where a projected embedding replaces the token. ``robocasa_bounds`` holds
+    the ``action`` and ``proprio`` q01/q99 blocks a RoboCasa fine-tune normalized with, so its checkpoints carry them."""
 
     model_type = "gem4_vla"
     sub_configs_defaults = {"text_config": Gemma4TextConfig, "vision_config": SiglipVisionConfig}
@@ -38,6 +39,7 @@ class Gem4Config(PreTrainedConfig):
     proprio_token_id: int = 259461
     soft_prompt_token_start: int = 259462
     wrist_token_start: int = 259494
+    robocasa_bounds: dict | None = None
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)

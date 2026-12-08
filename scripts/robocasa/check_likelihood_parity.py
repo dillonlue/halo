@@ -61,7 +61,12 @@ def main(argv: list[str] | None = None) -> int:
     else:
         action_bounds, proprio_bounds = read_gem4_bounds(args.store / GEM4_BOUNDS_FILE)
         policy, worker = load_gem4_policy(
-            args.model, store.images, action_bounds=action_bounds, proprio_bounds=proprio_bounds, device=args.device
+            args.model,
+            store.images,
+            revision=args.revision,
+            action_bounds=action_bounds,
+            proprio_bounds=proprio_bounds,
+            device=args.device,
         )
     model = worker.model.eval()
     gaps = []

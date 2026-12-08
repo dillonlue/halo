@@ -106,11 +106,12 @@ TOOL_BUILDS = frozenset(
     }
 )
 
-# ``from_config`` builds config-driven objects here, not a model.
+# ``from_config``, and a config class's ``from_pretrained``, build config-driven objects here, not a model.
 NON_MODEL_BUILDERS = frozenset(
     {
         ("scripts/training/grpo/offline.py", "main"),
         ("scripts/training/sft.py", "main"),
+        ("scripts/training/robocasa_gem4_sft.py", "main"),
         ("halo/rewards/terms.py", "from_config"),
         ("halo/rewards/terms.py", "parse_reward_terms"),
         ("halo/entrypoints/data_setup.py", "prepare_script_preference_data"),

@@ -711,6 +711,18 @@ The conversation-rendering and vision fields of [SFTScriptArguments](#sftscripta
 
 There is no `system_prompt`: the environment builds the rollout conversation from its own system prompt plus the dataset's user turn, so a config setting the key raises; set it with `environment_kwargs: {system_prompt: ...}` ([Async GRPO](../training-methods/async-grpo/README.md)). The ReAct presets (`react_math`, `react_search`) hardcode theirs and refuse the kwarg.
 
+### Gem4SFTScriptArguments
+
+The fields of [CommonScriptArguments](#commonscriptarguments), with `dataset` naming one train split manifest, plus the
+fields below ([RoboCasa SFT → GEM-4-VLA](../robotics/robocasa-sft.md#gem-4-vla)). **Source:** `halo/configs/robotics.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `demonstration_store` | `str` | `"/path/to/store"` | Trajectory store the split manifests were written over. |
+| `eval_manifest` | `str \| None` | `None` | Validation split manifest scored at each evaluation; unset = no evaluation rows. |
+| `decision_stride` | `int` | `1` | Demonstration steps between training chunks, `>= 1`; 1 trains on every step. |
+| `growth_seed` | `int` | `0` | Seed of the RoboCasa row grown onto a release checkpoint, `>= 0`; unused on a fine-tuned one. |
+
 ### Other script arguments
 
 These extend `CommonScriptArguments` with minimal additions:

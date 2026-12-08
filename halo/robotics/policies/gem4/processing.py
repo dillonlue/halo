@@ -3,9 +3,12 @@ SigLIP's resize, crop and normalization. A LIBERO frame is rotated 180 degrees b
 training data was."""
 
 import logging
+from typing import Any
 
+import numpy as np
 import torch
 import torch.nn.functional as F
+from PIL import Image
 from transformers import PreTrainedTokenizerBase
 
 from halo.log import warn_once
@@ -77,3 +80,26 @@ def preprocess_frames(frames: torch.Tensor) -> torch.Tensor:
     left = int(round((size[1] - CROP_SIZE) / 2.0))
     pixels = pixels[..., top : top + CROP_SIZE, left : left + CROP_SIZE]
     return (pixels - 0.5) / 0.5
+
+
+def build_gem4_batch(
+    tokenizer: PreTrainedTokenizerBase, payloads: list[dict[str, Any]], prompt_max_len: int
+) -> dict[str, torch.Tensor]:
+    """GEM-4's forward inputs, on the CPU in fp32, for prepared decision payloads: the frames their paths name, the
+    tokenized instruction, the normalized proprio and the domain."""
+
+    def frames(key: str) -> torch.Tensor:
+        stack = np.stack([np.asarray(Image.open(payload[key]).convert("RGB")) for payload in payloads])
+        return preprocess_frames(torch.from_numpy(stack))
+
+    input_ids, attention_mask = tokenize_instructions(
+        tokenizer, [payload["instruction"] for payload in payloads], prompt_max_len
+    )
+    return {
+        "scene_image": frames("scene_image"),
+        "wrist_image": frames("wrist_image"),
+        "input_ids": input_ids,
+        "attention_mask": attention_mask,
+        "proprio": torch.tensor([payload["proprio"] for payload in payloads], dtype=torch.float32),
+        "domain_id": torch.tensor([payload["domain_id"] for payload in payloads]),
+    }

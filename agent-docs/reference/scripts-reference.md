@@ -46,6 +46,7 @@ Which parallelism axes each trainer takes: [Trainer compatibility](trainer-archi
 | Script | Method |
 |--------|--------|
 | `scripts/training/sft.py` | [SFT](../training-methods/sft.md), text or VLM (auto-detected); `init_from_scratch` for [pre-training](../training-methods/pretraining.md) |
+| `scripts/training/robocasa_gem4_sft.py` | [GEM-4-VLA SFT](../robotics/robocasa-sft.md#gem-4-vla) on RoboCasa365 demonstrations from a trajectory store |
 | `scripts/training/preference/dpo.py` | [DPO](../training-methods/preference/dpo.md), text or VLM; TRL `loss_type` variants |
 | `scripts/training/preference/kto.py` | [KTO](../training-methods/preference/kto.md), text or VLM; unpaired binary feedback |
 | `scripts/training/preference/smpo.py` | [SMPO](../training-methods/preference/smpo.md), text or VLM; reference-free |
