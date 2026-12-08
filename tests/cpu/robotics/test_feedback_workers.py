@@ -1,8 +1,14 @@
 """Feedback workers fire on the failures they detect and stay quiet otherwise, read the gripper command that ran and
 oracle offsets in the base frame, take only an exact OK as on track, the trigger bounds how often, oracle feedback is
-marked privileged, and an episode's rewards are the same with feedback on and off."""
+marked privileged, a chat policy is shown exactly the corrections its decisions list while its rewards stay the same,
+each decision, an undecodable one included, is shown and lists the latest corrections its class declares, SFT
+decisions and rescoring show the same ones, a policy declares how many of them its input shows as a count of 0 or more,
+and an episode or a collection refuses a feedback hook for a policy that does not read it before asking the hook or
+opening a session."""
 
 import asyncio
+import dataclasses
+import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,15 +22,33 @@ from halo.robotics.feedback.feedback_workers import (
     RuleFeedbackWorker,
     build_feedback_hook,
 )
-from halo.robotics.policies.policy_base import PreparedDecision, RobotPolicyBase
+from halo.robotics.policies.action_tokens import ActionTokenCodec
+from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
+from halo.robotics.policies.demonstrated_decisions import demonstrated_decisions
+from halo.robotics.policies.gem4.libero import (
+    LIBERO_ACTION_DIM,
+    LIBERO_FRAME_ORIENTATION,
+    Gem4LiberoPolicy,
+    LiberoRelease,
+)
+from halo.robotics.policies.gem4.normalization import BoundsQ99
+from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
+from halo.robotics.rl.recorded_likelihoods import prepare_recorded
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
-from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
+from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, run_policy_episode
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
-from halo.robotics.schema import EpisodeSpec, PolicyDecision, PolicyOutput, RobotObservation
+from halo.robotics.schema import EpisodeSpec, FeedbackEvent, PolicyDecision, PolicyOutput, RobotObservation
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
+from tests.common.gem4_rollouts import build_rollout_policy, build_rollout_source
 from tests.common.robocasa_servers import build_fake_launch
 
 CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
+# One action that leaves the arm and base where they are, with the gripper open.
+STILL_CHUNK = ((0.0,) * 11 + (-1.0,),)
+# A state vector both the fake simulator's and a RoboCasa demonstration's observations carry.
+CHAT_PROMPT = ChatPromptFormat("action_tokens", CAMERAS, ("robot0_base_pos",))
+NON_READERS = ("StillPolicy", "Gem4RobotPolicy", "Gem4LiberoPolicy")
 
 
 def _observations(store, eef_path, fingers=(0.02, -0.02), eef_quat=(0.0, 0.0, 0.0, 1.0)):
@@ -172,7 +196,7 @@ def test_model_feedback_returns_the_critique_or_nothing(tmp_path):
 
 
 class StillPolicy(RobotPolicyBase):
-    """Never moves, so the rule worker fires; ignores the feedback it is shown."""
+    """Never moves, so the rule worker fires; reads no feedback, as the base declares by default."""
 
     policy_id = "still"
 
@@ -182,7 +206,28 @@ class StillPolicy(RobotPolicyBase):
         return PreparedDecision(digest="0" * 64, payload={})
 
     def interpret(self, prepared, raw, *, policy_version, sampling):
-        return PolicyOutput("still", policy_version, (((0.0,) * 11 + (-1.0,)),), sampling)
+        return PolicyOutput("still", policy_version, STILL_CHUNK, sampling)
+
+
+class TwoCorrectionsPolicy(RobotPolicyBase):
+    """Never moves; writes the step and every correction its context holds into its input, declares the latest two,
+    and from ``undecodable_from_step`` on answers with nothing it can decode."""
+
+    policy_id = "two-corrections"
+    action_spec = PANDA_OMRON_ACTION_SPEC
+    feedback_shown = 2
+
+    def __init__(self, undecodable_from_step: int | None = None):
+        self.undecodable_from_step = undecodable_from_step
+
+    def prepare(self, context):
+        payload = {"step": context.observations[-1].step_index, "feedback": [f.text for f in context.feedback]}
+        return PreparedDecision(digest="0" * 64, payload=payload)
+
+    def interpret(self, prepared, raw, *, policy_version, sampling):
+        if self.undecodable_from_step is not None and prepared.payload["step"] >= self.undecodable_from_step:
+            return PolicyOutput("two-corrections", policy_version, (), sampling, valid=False, error="no actions")
+        return PolicyOutput("two-corrections", policy_version, STILL_CHUNK, sampling)
 
 
 class NullWorker(PolicyWorkerBase):
@@ -190,27 +235,208 @@ class NullWorker(PolicyWorkerBase):
         return [{} for _ in payloads]
 
 
-def test_feedback_is_recorded_and_leaves_rewards_unchanged(tmp_path):
+def _correction(index: int, step: int, text: str | None = None) -> FeedbackEvent:
+    return FeedbackEvent(
+        index, "rule", "no_progress", text or f"Correction {index}.", "rule:test", step, (step,), privileged=False
+    )
+
+
+async def _correct_every_decision_but_the_first(client, session, observations, decisions, index):
+    return _correction(index, observations[-1].step_index) if decisions else None
+
+
+def _recording_hook(calls: list):
+    """A feedback hook that records each call it gets and issues nothing."""
+
+    async def hook(*args):
+        calls.append(args)
+
+    return hook
+
+
+def _prepared(policy, observation, feedback):
+    return policy.prepare(DecisionContext(observation.instruction, (observation,), feedback=feedback))
+
+
+def _unit_bounds(dim: int) -> BoundsQ99:
+    return BoundsQ99(q01=(-1.0,) * dim, q99=(1.0,) * dim, mask=(True,) * dim)
+
+
+def _policies(store, demonstration) -> dict[str, RobotPolicyBase]:
+    """One policy of each class, by class name, each able to prepare ``demonstration``'s observations."""
+    release = LiberoRelease(
+        domain_id=11, action_bounds=_unit_bounds(LIBERO_ACTION_DIM), proprio_bounds=_unit_bounds(8)
+    )
+    policies = (
+        StillPolicy(),
+        ChatPolicy("chat", CHAT_PROMPT, store.images),
+        build_rollout_policy(store, demonstration, "gem4:test"),
+        Gem4LiberoPolicy("gem4:libero", store.images, release=release, scene_orientation=LIBERO_FRAME_ORIENTATION),
+    )
+    return {type(policy).__name__: policy for policy in policies}
+
+
+def _run_episode(images, policy, worker, hook):
+    """One 12-step episode on the fake simulator, which never reports success, with ``hook`` asked before each
+    decision."""
     launch = build_fake_launch("--success-at", "0")
     spec = EpisodeSpec("ep", "CloseFridge", "pretrain", 0, 12, CAMERAS, 2, 3)
 
-    async def run(hook):
-        worker = NullWorker(policy_version=0)
-        async with SimulatorWorkerPool(ImageStore(tmp_path / "images"), launch=launch) as pool:
+    async def run():
+        async with SimulatorWorkerPool(images, launch=launch) as pool:
             try:
                 kwargs = {"feedback_hook": hook} if hook else {}
-                return (await collect_rollouts(pool, [spec], StillPolicy(), worker, RolloutSettings(), **kwargs))[0]
+                return (await collect_rollouts(pool, [spec], policy, worker, RolloutSettings(), **kwargs))[0]
             finally:
                 await worker.close()
 
-    hook = build_feedback_hook(
+    return asyncio.run(run())
+
+
+def _rule_hook():
+    return build_feedback_hook(
         RuleFeedbackWorker(window=4, progress_m=10.0, position_key="robot0_base_pos"), FeedbackTrigger(min_gap_steps=4)
     )
-    with_feedback, without = asyncio.run(run(hook)), asyncio.run(run(None))
+
+
+def test_a_chat_policy_is_shown_the_feedback_its_decisions_list_and_earns_the_same(tmp_path):
+    images = ImageStore(tmp_path / "images")
+    still = ActionTokenCodec(PANDA_OMRON_ACTION_SPEC).encode(np.asarray(STILL_CHUNK))
+    worker = CannedWorker(still)
+    with_feedback = _run_episode(images, ChatPolicy("chat", CHAT_PROMPT, images), worker, _rule_hook())
+    without = _run_episode(images, ChatPolicy("chat", CHAT_PROMPT, images), CannedWorker(still), None)
     # A 4-step window first fills at step 4; with a 4-step gap the 12-step episode gets corrections at 4 and 8.
     assert [f.issued_at_step for f in with_feedback.feedback] == [4, 8] and without.feedback == ()
     assert [t.reward_terms for t in with_feedback.transitions] == [t.reward_terms for t in without.transitions]
-    assert with_feedback.decisions[-1].feedback_indices == (0, 1)
+    # The prompt shows the latest correction alone, so the last decision lists the second and not the first.
+    assert with_feedback.decisions[-1].feedback_indices == (1,)
+    shown = [
+        [part["text"] for part in request["messages"][1]["content"] if part.get("text", "").startswith("Feedback: ")]
+        for request in worker.requests
+    ]
+    listed = [
+        [f"Feedback: {with_feedback.feedback[i].text}" for i in d.feedback_indices] for d in with_feedback.decisions
+    ]
+    assert shown == listed and any(shown)
+
+
+def test_each_decision_is_shown_and_lists_the_latest_corrections_its_class_declares(tmp_path):
+    images = ImageStore(tmp_path / "images")
+    worker = CannedWorker("")
+    episode = _run_episode(images, TwoCorrectionsPolicy(), worker, _correct_every_decision_but_the_first)
+    # One action a decision: 12 decisions, a correction before each but the first.
+    assert len(episode.feedback) == 11
+    assert [d.feedback_indices for d in episode.decisions] == [(), (0,)] + [(i - 1, i) for i in range(1, 11)]
+    listed = [[episode.feedback[i].text for i in d.feedback_indices] for d in episode.decisions]
+    assert [request["feedback"] for request in worker.requests] == listed
+    # Rescoring rebuilds each input from this record, and from one whose decisions list every correction issued so far.
+    every_issued = dataclasses.replace(
+        episode,
+        decisions=tuple(
+            dataclasses.replace(
+                d,
+                feedback_indices=tuple(f.feedback_index for f in episode.feedback if f.issued_at_step <= d.step_index),
+            )
+            for d in episode.decisions
+        ),
+    )
+    assert every_issued.decisions[-1].feedback_indices == tuple(range(11))
+    for record in (episode, every_issued):
+        assert [
+            prepare_recorded(TwoCorrectionsPolicy(), record, d).payload for d in record.decisions
+        ] == worker.requests
+
+
+def test_an_undecodable_answer_lists_only_the_corrections_its_input_held(tmp_path):
+    worker = CannedWorker("")
+    policy = TwoCorrectionsPolicy(undecodable_from_step=5)
+    episode = _run_episode(ImageStore(tmp_path / "images"), policy, worker, _correct_every_decision_but_the_first)
+    # Steps 0 to 4 run one action each; the decision at step 5, after five corrections, decodes to nothing.
+    undecodable = episode.decisions[-1]
+    assert episode.termination.reason == "invalid_action" and not undecodable.output.valid
+    assert len(episode.feedback) == 5 and undecodable.feedback_indices == (3, 4)
+    assert worker.requests[-1]["feedback"] == ["Correction 3.", "Correction 4."]
+
+
+def test_sft_decisions_show_the_corrections_their_policy_class_shows(tmp_path):
+    _, demonstration = build_rollout_source(tmp_path)
+    corrected = dataclasses.replace(demonstration, feedback=tuple(_correction(i, 2 * (i + 1)) for i in range(3)))
+    shown = {
+        policy_class.__name__: [
+            [f.feedback_index for f in d.context.feedback]
+            for d in demonstrated_decisions(corrected, policy_class=policy_class, stride=2, chunk_len=2)
+        ]
+        for policy_class in (TwoCorrectionsPolicy, ChatPolicy, Gem4RobotPolicy)
+    }
+    # Decisions at steps 0, 2, 4, 6 and 8; corrections issued at steps 2, 4 and 6.
+    assert shown == {
+        "TwoCorrectionsPolicy": [[], [0], [0, 1], [1, 2], [1, 2]],
+        "ChatPolicy": [[], [0], [1], [2], [2]],
+        "Gem4RobotPolicy": [[], [], [], [], []],
+    }
+
+
+@pytest.mark.parametrize("declared", [-1, True, 1.5, None])
+def test_a_class_declaring_feedback_shown_as_anything_but_a_count_is_refused(declared):
+    with pytest.raises(TypeError, match=re.escape(f"Declared.feedback_shown is {declared!r}")):
+        type("Declared", (StillPolicy,), {"feedback_shown": declared})
+
+
+def test_a_policy_declares_how_many_of_the_latest_corrections_its_input_shows(tmp_path):
+    """Given three corrections, ChatPolicy's input changes with the last alone; GEM-4, on RoboCasa's row or through
+    the LIBERO adapter, and a policy keeping the base's default build the same input whatever the corrections say."""
+    store, demonstration = build_rollout_source(tmp_path)
+    observation = demonstration.transitions[0].observation
+    corrections = tuple(_correction(i, 0) for i in range(3))
+    reworded = [
+        corrections[:i] + (_correction(i, 0, "Open the gripper first."),) + corrections[i + 1 :] for i in range(3)
+    ]
+    shown = {}
+    for name, policy in _policies(store, demonstration).items():
+        base = _prepared(policy, observation, corrections)
+        changed = [_prepared(policy, observation, feedback) for feedback in reworded]
+        shown[name] = [i for i, prepared in enumerate(changed) if prepared.digest != base.digest]
+        assert shown[name] == [i for i, prepared in enumerate(changed) if prepared.payload != base.payload], name
+        assert shown[name] == list(range(3 - type(policy).feedback_shown, 3)), name
+    assert shown == {"StillPolicy": [], "ChatPolicy": [2], "Gem4RobotPolicy": [], "Gem4LiberoPolicy": []}
+
+
+@pytest.mark.parametrize("name", NON_READERS)
+def test_an_episode_refuses_a_feedback_hook_its_policy_does_not_read_before_asking_it(tmp_path, name):
+    store, demonstration = build_rollout_source(tmp_path)
+    session = SimpleNamespace(observation=demonstration.transitions[0].observation)
+    worker, calls = NullWorker(policy_version=0), []
+    episode = run_policy_episode(
+        None,
+        session,
+        _policies(store, demonstration)[name],
+        worker,
+        RolloutSettings(),
+        simulator_identity={},
+        feedback_hook=_recording_hook(calls),
+    )
+    with pytest.raises(ValueError, match=f"{name} does not read feedback"):
+        asyncio.run(episode)
+    assert calls == [] and worker.decisions_answered == 0
+
+
+@pytest.mark.parametrize("name", NON_READERS)
+def test_a_collection_refuses_a_feedback_hook_its_policy_does_not_read_before_opening_a_session(tmp_path, name):
+    store, demonstration = build_rollout_source(tmp_path)
+    opened, calls = [], []
+
+    async def run_episode(spec, play):
+        opened.append(spec)
+
+    pool = SimpleNamespace(capacity=1, require_server_info=lambda: {"identity": {}}, run_episode=run_episode)
+    spec = EpisodeSpec("ep", "CloseFridge", "pretrain", 0, 12, CAMERAS, 2, 3)
+    policy, worker = _policies(store, demonstration)[name], NullWorker(policy_version=0)
+    collection = collect_rollouts(
+        pool, [spec], policy, worker, RolloutSettings(), feedback_hook=_recording_hook(calls)
+    )
+    with pytest.raises(ValueError, match=f"{name} does not read feedback"):
+        asyncio.run(collection)
+    assert opened == [] and calls == []
 
 
 if __name__ == "__main__":

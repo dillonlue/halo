@@ -11,7 +11,10 @@ Evaluation, trajectory collection and RL run RoboCasa episodes through one loop,
 4. The first `executed_steps` actions of the chunk run on the simulator.
 5. The steps are recorded.
 
-The episode ends at native success, at the horizon, or at an output the policy cannot turn into actions.
+The episode ends at native success, at the horizon, or at an output the policy cannot turn into actions. A feedback
+hook, asked before each decision, adds its event to the trajectory. Each decision's context holds, and its record
+lists, the latest corrections its policy shows; the runner refuses a hook for a policy that does not
+[read feedback](feedback.md#policies-that-read-feedback).
 
 ## What a rollout records
 

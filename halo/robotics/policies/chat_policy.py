@@ -190,6 +190,9 @@ class ChatPolicy(RobotPolicyBase):
     renders the prompt ids; without one the digest still pins the messages and frames, and the ids come from the
     engine."""
 
+    # decision_messages writes the latest feedback event into the user turn.
+    feedback_shown = 1
+
     def __init__(
         self,
         policy_id: str,

@@ -17,7 +17,7 @@ from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import BoundsQ99, denormalize, normalize
-from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision
+from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.recorded_likelihoods import (
     chat_token_logprobs,
@@ -90,15 +90,20 @@ def test_feedback_is_not_a_reward(rollout):
     assert episode_reward(more_feedback, weights) == episode_reward(rollout, weights)
 
 
-class DigestOfContext:
-    """A policy whose input digest is the hash of what it is shown, as a real policy's is."""
+class DigestOfContext(RobotPolicyBase):
+    """A policy whose input digest is the hash of what it is shown, as a real policy's is; it shows the latest
+    correction, as a chat policy does. Rescoring never interprets an answer."""
 
     policy_id = "digest"
+    feedback_shown = 1
 
     def prepare(self, context):
         shown = "|".join(o.images[0].digest for o in context.observations) + "|" + context.instruction
         shown += "|" + "|".join(f.text for f in context.feedback) + f"|{len(context.previous_outputs)}"
         return PreparedDecision(digest=hashlib.sha256(shown.encode()).hexdigest(), payload={})
+
+    def interpret(self, prepared, raw, *, policy_version, sampling):
+        raise NotImplementedError
 
 
 class RendersPromptIds(DigestOfContext):
@@ -111,7 +116,7 @@ class RendersPromptIds(DigestOfContext):
 def _recorded_by(policy, rollout):
     decisions = []
     for decision in rollout.decisions:
-        digest = policy.prepare(decision_context(rollout, decision, history=0)).digest
+        digest = policy.prepare(decision_context(rollout, decision, history=0, policy_class=type(policy))).digest
         decisions.append(dataclasses.replace(decision, conditioning_digest=digest))
     return dataclasses.replace(rollout, decisions=tuple(decisions))
 
@@ -120,7 +125,7 @@ def test_a_decision_context_rebuilds_to_the_recorded_input(rollout):
     policy = DigestOfContext()
     recorded = _recorded_by(policy, rollout)
     second = recorded.decisions[1]
-    context = decision_context(recorded, second, history=0)
+    context = decision_context(recorded, second, history=0, policy_class=DigestOfContext)
     assert context.observations[-1].step_index == second.step_index
     assert len(context.previous_outputs) == 1 and [f.text for f in context.feedback] == [rollout.feedback[0].text]
     prepare_recorded(policy, recorded, second)
@@ -238,7 +243,9 @@ def test_a_malformed_completion_is_scored_with_the_decisions_before_it(tmp_path)
     scored = sampled_decisions(failed)
     assert [decision.decision_index for decision, _ in scored] == [1, 2]
     torch.testing.assert_close(scored[-1][1], torch.tensor([-2.0, -0.5]))
-    assert decision_context(failed, malformed, history=0).observations[-1] == failed.final_observation
+    assert decision_context(failed, malformed, history=0, policy_class=ChatPolicy).observations[-1] == (
+        failed.final_observation
+    )
 
 
 def test_a_flow_decision_raises_and_a_deterministic_one_is_skipped(tmp_path):

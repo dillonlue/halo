@@ -15,7 +15,9 @@ function, so a policy trains on exactly the conditioning it acts on.
   recorded with `valid: false` and the reason, and no actions.
 
 A `DecisionContext` holds the instruction, the observations the policy is shown (the current one last), its earlier
-outputs in the episode and the feedback issued so far.
+outputs in the episode and the corrections it may show. A class declares in `feedback_shown` how many of the latest
+corrections its `prepare` shows, one for `ChatPolicy`, and only a class that shows some takes
+[corrective feedback](feedback.md#policies-that-read-feedback).
 
 ## Prompt format
 

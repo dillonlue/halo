@@ -84,7 +84,7 @@ train and 1,092 validation chunks, three demonstrations each):
 | One update (batch 8, learning rate 5e-5, constant) | loss 0.728, grad norm 135; 845 of 1,057 tensors changed against the grown release |
 | Resume to step 2 | loss 0.688 |
 | 110 updates (batch 16, the recipe's schedule) | loss 0.727 to 0.139; validation loss 0.163 at step 55, 0.154 at step 110; 4.6 chunks/s |
-| Ten 900-step target episodes from that checkpoint, rule feedback off and on (A100 PCIe 80GB) | 0 of 10 succeeded either way; 0 invalid outputs; 6.7 steps/s; 3 corrections per episode with feedback on |
+| Ten 900-step target episodes from that checkpoint (A100 PCIe 80GB) | 0 of 10 succeeded; 0 invalid outputs; 6.7 steps/s |
 
 A checkpoint with optimizer state takes about 35 GB.
 

@@ -10,7 +10,7 @@ from typing import Any
 from PIL import Image
 
 from halo.robotics.artifacts import ImageStore
-from halo.robotics.policies.chat_policy import ChatPromptFormat, assistant_message, decision_messages
+from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, assistant_message, decision_messages
 from halo.robotics.policies.demonstrated_decisions import demonstrated_decisions
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS
 from halo.robotics.schema import RobotTrajectory
@@ -23,7 +23,11 @@ def chat_training_rows(
     refused. Raises, naming the decision, when a chunk has no target the policy would accept: robot tool calls past
     its decision budget. Raises when a stored frame no longer holds the pixels its digest names."""
     for decision in demonstrated_decisions(
-        trajectory, stride=prompt.actions_per_decision, chunk_len=prompt.actions_per_decision, history=prompt.history
+        trajectory,
+        policy_class=ChatPolicy,
+        stride=prompt.actions_per_decision,
+        chunk_len=prompt.actions_per_decision,
+        history=prompt.history,
     ):
         messages, frames = decision_messages(decision.context, prompt)
         try:

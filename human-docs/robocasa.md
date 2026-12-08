@@ -92,10 +92,10 @@ with `--sim-python`, plus `--sim-workers` and `--egl-devices`. `halo run --list`
 For the GEM-4 release, pass `--policy gem4 --model <release dir>` and the demonstrations its action bounds come from:
 `--bounds-store store --bounds-manifest manifests/train.json`. A fine-tuned GEM-4 checkpoint needs only `--model`.
 
-Add `--feedback rule` or `--feedback oracle` for corrections. A chat policy reads each one in its later prompts.
-GEM-4's only text input is the task instruction, so its episodes record the corrections without acting on them.
-`--feedback self`, where the policy critiques its own frames, needs a chat policy. Add `--group-size 4` for GRPO
-groups that share their start.
+With a chat policy, add `--feedback rule` or `--feedback oracle` for corrections, each later prompt showing the
+latest one, or `--feedback self`, where it critiques its own frames. GEM-4's only text input is the task instruction,
+so the script refuses `--feedback` for it before loading the model. Add `--group-size 4` for GRPO groups that share
+their start.
 
 ## 6. Evaluate
 

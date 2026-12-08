@@ -64,6 +64,18 @@ def _settings_record(settings: RolloutSettings) -> dict[str, Any]:
     }
 
 
+def reject_unread_feedback(policy_class: type[RobotPolicyBase]) -> None:
+    """Raises for a policy class whose ``feedback_shown`` is 0: its input holds no correction, so a feedback hook's
+    corrections would reach the trajectory and never the model."""
+    if not policy_class.feedback_shown:
+        raise ValueError(
+            f"{policy_class.__name__} does not read feedback: its feedback_shown is 0, as its prepare writes no "
+            "correction into the model's input, so a feedback hook's corrections would be recorded beside rollouts "
+            "they never conditioned. Run it without a feedback hook, or with a policy class that declares "
+            "feedback_shown, such as ChatPolicy."
+        )
+
+
 async def run_policy_episode(
     client: SimulatorClient,
     session: SimulatorSession,
@@ -76,7 +88,11 @@ async def run_policy_episode(
     feedback_hook: FeedbackHook | None = None,
 ) -> RobotTrajectory:
     """One episode on ``session``; the trajectory's provenance records ``simulator_identity``, the identity of the
-    simulator the session runs on."""
+    simulator the session runs on. Each decision's context holds, and its ``feedback_indices`` list, the corrections
+    the policy's class shows (:meth:`RobotPolicyBase.resolve_shown_feedback`). Raises before the hook's first call for
+    a ``feedback_hook`` the policy does not read."""
+    if feedback_hook is not None:
+        reject_unread_feedback(type(policy))
     spec = policy.action_spec
     observations: list[RobotObservation] = [session.observation]
     transitions: list[RobotTransition] = []
@@ -92,11 +108,12 @@ async def run_policy_episode(
             event := await feedback_hook(client, session, observations, decisions, len(feedback))
         ):
             feedback.append(event)
+        shown, corrections = type(policy).resolve_shown_feedback(feedback)
         context = DecisionContext(
             instruction=instruction,
             observations=tuple(observations[-(settings.history + 1) :]),
             previous_outputs=tuple(outputs),
-            feedback=tuple(feedback),
+            feedback=corrections,
             previous_action=transitions[-1].executed_action if transitions else None,
         )
         prepared = policy.prepare(context)
@@ -116,7 +133,7 @@ async def run_policy_episode(
                     conditioning_digest=prepared.digest,
                     output=output,
                     executed_steps=0,
-                    feedback_indices=tuple(range(len(feedback))),
+                    feedback_indices=shown,
                     prompt_token_ids=prepared.prompt_token_ids or _engine_prompt_ids(raw),
                 )
             )
@@ -150,7 +167,7 @@ async def run_policy_episode(
                 conditioning_digest=prepared.digest,
                 output=output,
                 executed_steps=len(batch.steps),
-                feedback_indices=tuple(range(len(feedback))),
+                feedback_indices=shown,
                 prompt_token_ids=prepared.prompt_token_ids or _engine_prompt_ids(raw),
             )
         )
@@ -190,7 +207,9 @@ async def collect_rollouts(
     **episode_kwargs: Any,
 ) -> list[RobotTrajectory]:
     """Runs every spec through the started pool, at most ``max_in_flight`` at once (the pool's capacity when None), in
-    spec order of the result."""
+    spec order of the result. Raises before any session opens for a ``feedback_hook`` the policy does not read."""
+    if episode_kwargs.get("feedback_hook") is not None:
+        reject_unread_feedback(type(policy))
     identity = pool.require_server_info()["identity"]
     limit = asyncio.Semaphore(max_in_flight or pool.capacity)
 

@@ -3,8 +3,9 @@ and how a worker's raw result becomes a :class:`PolicyOutput`. Inference itself 
 holds no model and can live in the rollout scheduler."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 from halo.robotics.schema import ActionSpec, FeedbackEvent, PolicyOutput, RobotObservation
 
@@ -12,9 +13,9 @@ from halo.robotics.schema import ActionSpec, FeedbackEvent, PolicyOutput, RobotO
 @dataclass(frozen=True)
 class DecisionContext:
     """What a policy may condition on: the task instruction, the observations it is shown (oldest first, the last one
-    current), its own earlier outputs in this episode, the feedback issued so far, and the action executed just before
-    the current observation (None at the first step). A rollout may cut a chunk short, so that action need not be the
-    last of an earlier output."""
+    current), its own earlier outputs in this episode, the corrections it may show (oldest first), and the action
+    executed just before the current observation (None at the first step). A rollout may cut a chunk short, so that
+    action need not be the last of an earlier output."""
 
     instruction: str
     observations: tuple[RobotObservation, ...]
@@ -39,13 +40,34 @@ class PreparedDecision:
 
 class RobotPolicyBase(ABC):
     """A policy adapter: ``prepare`` builds the input, a worker runs it, ``interpret`` reads the result.
-    ``embodiment_adapter`` records, in every rollout's provenance, how a policy maps the robot onto its inputs and
-    outputs (a GEM-4 policy's domain row, cameras and frame turns), so runs that read it differently are told apart;
-    None for a policy that records none."""
+    ``feedback_shown`` is how many of the latest corrections a class's ``prepare`` writes into the model's input, 0 for
+    one that reads none. Every context a rollout, an SFT decision or a rescoring builds holds the corrections
+    :meth:`resolve_shown_feedback` picks; a rollout lists exactly them in each decision's ``feedback_indices`` and
+    refuses a feedback hook for a class that shows none. ``embodiment_adapter`` records, in every rollout's provenance,
+    how a policy maps the robot onto its inputs and outputs (a GEM-4 policy's domain row, cameras and frame turns), so
+    runs that read it differently are told apart; None for a policy that records none."""
 
+    feedback_shown: ClassVar[int] = 0
     policy_id: str
     action_spec: ActionSpec
     embodiment_adapter: dict[str, Any] | None = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        if type(cls.feedback_shown) is not int or cls.feedback_shown < 0:
+            raise TypeError(
+                f"{cls.__name__}.feedback_shown is {cls.feedback_shown!r}: declare how many of the latest corrections "
+                "its prepare writes into the model's input as an int, 0 or more"
+            )
+
+    @classmethod
+    def resolve_shown_feedback(
+        cls, feedback: Sequence[FeedbackEvent]
+    ) -> tuple[tuple[int, ...], tuple[FeedbackEvent, ...]]:
+        """The corrections ``prepare`` is shown out of ``feedback``, every one issued so far (oldest first): the latest
+        ``feedback_shown``, as their positions in ``feedback`` and as the events."""
+        first = max(len(feedback) - cls.feedback_shown, 0)
+        return tuple(range(first, len(feedback))), tuple(feedback[first:])
 
     @abstractmethod
     def prepare(self, context: DecisionContext) -> PreparedDecision: ...

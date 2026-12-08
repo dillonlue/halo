@@ -21,7 +21,7 @@ def gem4_training_rows(
 ) -> Iterator[dict[str, Any]]:
     """One row every ``stride`` steps. The target is clipped to [-1, 1] as the release was trained; a chunk cut short
     by the episode's end is zero-padded, and its ``action_mask`` keeps the padding out of the loss."""
-    for decision in demonstrated_decisions(trajectory, stride=stride, chunk_len=chunk_len):
+    for decision in demonstrated_decisions(trajectory, policy_class=type(policy), stride=stride, chunk_len=chunk_len):
         steps = len(decision.actions)
         targets = np.zeros((chunk_len, decision.actions.shape[1]), dtype=np.float32)
         targets[:steps] = normalize(torch.from_numpy(decision.actions).float(), policy.action_bounds).numpy()

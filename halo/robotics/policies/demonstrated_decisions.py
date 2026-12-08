@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from halo.robotics.policies.policy_base import DecisionContext
+from halo.robotics.policies.policy_base import DecisionContext, RobotPolicyBase
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
 from halo.robotics.schema import RobotTrajectory
 
@@ -25,11 +25,16 @@ class DemonstratedDecision:
 
 
 def demonstrated_decisions(
-    trajectory: RobotTrajectory, *, stride: int, chunk_len: int, history: int = 0
+    trajectory: RobotTrajectory,
+    *,
+    policy_class: type[RobotPolicyBase],
+    stride: int,
+    chunk_len: int,
+    history: int = 0,
 ) -> Iterator[DemonstratedDecision]:
-    """Every ``stride`` steps from step 0. A context shows ``history`` earlier observations and the feedback recorded
-    by then, as the episode did; ``actions`` holds the next ``chunk_len`` executed actions, fewer at the episode's
-    end."""
+    """Every ``stride`` steps from step 0. A context shows ``history`` earlier observations and, of the corrections
+    recorded by then, those ``policy_class`` shows, as its rollouts do; ``actions`` holds the next ``chunk_len``
+    executed actions, fewer at the episode's end."""
     if trajectory.source == "policy_rollout":
         raise ValueError(
             f"{trajectory.trajectory_id} is a policy rollout; SFT targets come from demonstrations (a successful "
@@ -40,12 +45,15 @@ def demonstrated_decisions(
     instruction = transitions[0].observation.instruction
     for start in range(0, len(transitions), stride):
         first_shown = max(0, start - history)
+        _, corrections = policy_class.resolve_shown_feedback(
+            tuple(f for f in trajectory.feedback if f.issued_at_step <= start)
+        )
         yield DemonstratedDecision(
             step_index=start,
             context=DecisionContext(
                 instruction=instruction,
                 observations=tuple(t.observation for t in transitions[first_shown : start + 1]),
-                feedback=tuple(f for f in trajectory.feedback if f.issued_at_step <= start),
+                feedback=corrections,
             ),
             actions=actions[start : start + chunk_len],
             gripper_before=float(actions[start - 1, _GRIPPER]) if start else -1.0,

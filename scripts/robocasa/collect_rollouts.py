@@ -22,14 +22,15 @@ from halo.robotics.feedback.feedback_workers import (
     RuleFeedbackWorker,
     build_feedback_hook,
 )
-from halo.robotics.policies.chat_policy import ChatPromptFormat
+from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
 from halo.robotics.policies.gem4.checkpoints import is_gem4_release
-from halo.robotics.policies.gem4.libero import LIBERO_FRAME_ORIENTATION
+from halo.robotics.policies.gem4.libero import LIBERO_FRAME_ORIENTATION, Gem4LiberoPolicy
 from halo.robotics.policies.gem4.processing import FrameOrientation
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
-from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA
+from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA, Gem4RobotPolicy
+from halo.robotics.policies.policy_base import RobotPolicyBase
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS, verify_simulator_action_space
-from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
+from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, reject_unread_feedback
 from halo.robotics.rollouts.policy_loading import (
     GEM4_BOUNDS_FILE,
     demonstration_arrays,
@@ -139,6 +140,13 @@ def _resolve_scene_camera(args: argparse.Namespace) -> str:
     return args.gem4_scene_camera or GEM4_SCENE_CAMERA
 
 
+def _resolve_policy_class(args: argparse.Namespace) -> type[RobotPolicyBase]:
+    """The class of the policy the flags name, known before any model loads; ``_load_policy`` builds that class."""
+    if args.policy == "chat":
+        return ChatPolicy
+    return Gem4LiberoPolicy if args.gem4_adapter == "libero" else Gem4RobotPolicy
+
+
 def _reject_store_of_another_adapter(store: TrajectoryStore, policy) -> None:
     """Raises when ``store`` holds rollouts recorded through another embodiment adapter than ``policy``'s: a store
     is one run, which reads the robot one way."""
@@ -164,12 +172,13 @@ def _save_store_bounds(args: argparse.Namespace, policy) -> None:
 
 
 def _load_policy(args: argparse.Namespace, store: TrajectoryStore):
-    if args.policy == "chat":
+    policy_class = _resolve_policy_class(args)
+    if policy_class is ChatPolicy:
         prompt = ChatPromptFormat(args.action_format, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS)
         return load_chat_policy(
             args.model, args.revision, prompt, store.images, device=args.device, policy_version=args.policy_version
         )
-    if args.gem4_adapter == "libero":
+    if policy_class is Gem4LiberoPolicy:
         return load_gem4_libero_policy(
             args.model,
             store.images,
@@ -261,6 +270,21 @@ def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], setti
             raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; the GEM-4 policy reads it")
 
 
+def _reject_feedback_flags(args: argparse.Namespace) -> None:
+    """Exits, before any model loads, for a ``--feedback`` mode whose corrections the flags' policy would not read."""
+    if args.feedback == "none":
+        return
+    policy_class = _resolve_policy_class(args)
+    try:
+        reject_unread_feedback(policy_class)
+    except ValueError:
+        raise SystemExit(
+            f"--feedback {args.feedback}: the policy these flags load, {policy_class.__name__}, writes no correction "
+            "into the model's input, so its rollouts would record corrections the model never saw. Give --feedback "
+            "none, or a policy that shows feedback, such as --policy chat."
+        ) from None
+
+
 def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None) -> RolloutSettings:
     """The cohort's settings, refusing a flag that asks for others; without a cohort, the flags'."""
     if cohort is None:
@@ -334,8 +358,6 @@ async def _collect(
         verify_simulator_action_space(session.action_space)
 
     trigger = FeedbackTrigger(every_decisions=args.feedback_every, max_events=args.feedback_max)
-    if args.feedback == "self" and args.policy != "chat":
-        raise SystemExit("--feedback self needs a chat policy, which can write a critique")
     feedback_worker = None
     if args.feedback == "rule":
         feedback_worker = RuleFeedbackWorker()
@@ -363,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     specs = _episode_specs(args, cohort)
     settings = _rollout_settings(args, cohort)
     _reject_gem4_flags(args, specs, settings)
+    _reject_feedback_flags(args)
     store = TrajectoryStore(args.store)
     args.store.mkdir(parents=True, exist_ok=True)
     policy, worker = _policy(args, store)

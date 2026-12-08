@@ -1,8 +1,8 @@
 """The LIBERO adapter: the LIBERO-Object release run as trained on PandaOmron, its domain row and statistics read
 from meta.json before the release loads ungrown; the 7-D mean chunk becomes PandaOmron's action, the proprio is
 LIBERO's, frames turn to the run's orientation and resize as upstream's evaluation does, the instruction loses its
-period; collect_rollouts.py refuses what the adapter cannot run before any model loads, records each adapter with its
-cameras, and keeps one adapter per store."""
+period; collect_rollouts.py refuses what the adapter cannot run before any model loads, feedback for GEM-4 through
+either adapter included, records each adapter with its cameras, and keeps one adapter per store."""
 
 import dataclasses
 import json
@@ -455,6 +455,45 @@ def test_collect_rollouts_refuses_what_the_adapter_cannot_run_before_loading(
         SCRIPT.main(_argv(release_dir, tmp_path / "store", *extra))
 
 
+@pytest.mark.parametrize("feedback", ["rule", "oracle"])
+@pytest.mark.parametrize(
+    ("policy_flags", "refused"),
+    [
+        (("--policy", "gem4"), "Gem4RobotPolicy"),
+        (("--policy", "gem4", "--gem4-adapter", "libero"), "Gem4LiberoPolicy"),
+        (("--policy", "chat"), None),
+    ],
+    ids=["gem4", "gem4-libero", "chat"],
+)
+def test_collect_rollouts_refuses_feedback_gem4_does_not_read_before_loading(
+    monkeypatch, release_dir, tmp_path, policy_flags, refused, feedback
+):
+    """GEM-4's input holds no feedback through either adapter, so ``--feedback`` exits before any model loads, with a
+    message and no traceback, as the script's other refusals do; a chat policy, whose prompt shows the latest
+    correction, goes on to load."""
+
+    class Loaded(Exception):
+        pass
+
+    def load(*_args, **_kwargs):
+        raise Loaded
+
+    for loader in ("load_chat_policy", "load_gem4_policy", "load_gem4_libero_policy"):
+        monkeypatch.setattr(SCRIPT, loader, load)
+    argv = [*policy_flags, "--model", str(release_dir), "--task", "CloseFridge", "--horizon", "10"]
+    argv += ["--sim-endpoints", "http://127.0.0.1:9", "--store", str(tmp_path / "store")]
+    argv += ["--temperature", "0", "--feedback", feedback]
+    if refused is None:
+        with pytest.raises(Loaded):
+            SCRIPT.main(argv)
+    else:
+        remedy = "Give --feedback none, or a policy that shows feedback, such as --policy chat."
+        with pytest.raises(
+            SystemExit, match=f"--feedback {feedback}: the policy these flags load, {refused}, .*{remedy}"
+        ):
+            SCRIPT.main(argv)
+
+
 def _reject(argv):
     args = SCRIPT.parse_args(argv)
     SCRIPT._reject_gem4_flags(args, SCRIPT._episode_specs(args, None), SCRIPT._rollout_settings(args, None))
@@ -534,10 +573,12 @@ def _gem4_argv(adapter: str, release_dir: Path, tmp_path: Path, *extra: str) -> 
 def test_collect_rollouts_records_the_adapter_orientation_and_camera_its_flags_ask_for(
     release_loads, release_dir, tmp_path, adapter, extra, recorded
 ):
-    """The policy collect_rollouts.py runs carries its flags into the ``embodiment_adapter`` record every rollout's
-    provenance copies, so two runs on different orientations or cameras are told apart."""
+    """The policy collect_rollouts.py runs is of the class it resolved before loading, and carries its flags into the
+    ``embodiment_adapter`` record every rollout's provenance copies, so two runs on different orientations or cameras
+    are told apart."""
     args = SCRIPT.parse_args(_gem4_argv(adapter, release_dir, tmp_path, *extra))
     policy, _ = SCRIPT._policy(args, TrajectoryStore(args.store))
+    assert type(policy) is SCRIPT._resolve_policy_class(args)
     assert policy.embodiment_adapter == recorded
     if adapter == "libero":
         assert policy.scene_orientation == recorded["scene_orientation"]
