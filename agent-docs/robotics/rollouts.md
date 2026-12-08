@@ -1,0 +1,67 @@
+# Closed-loop rollouts
+
+Evaluation, trajectory collection and RL run RoboCasa episodes through one loop, `run_policy_episode`
+(`halo/robotics/rollouts/episode_runner.py`). Each decision:
+
+1. The policy prepares the exact input from a `DecisionContext`, which carries the action that ran last: with
+   `executed_steps` shorter than the chunk, that is not the chunk's last action, and a chat policy's robot tools
+   expand under the gripper command it holds.
+2. An inference worker answers it.
+3. The policy interprets the answer.
+4. The first `executed_steps` actions of the chunk run on the simulator.
+5. The steps are recorded.
+
+The episode ends at native success, at the horizon, or at an output the policy cannot turn into actions.
+
+## What a rollout records
+
+A rollout is a `policy_rollout` [trajectory](README.md):
+
+- every step's observation before the action, and the action executed, clipped into the action space;
+- every decision's input digest, its prompt token ids (from the policy's own render, else the engine's), and the
+  output exactly as sampled, unclipped, with the policy version that produced it and the sampling settings;
+- the feedback events shown, the initial-state digest the simulator reported, and the realized scene.
+
+An undecodable output is recorded with its reason and no actions, and the episode ends as `invalid_action`.
+`RolloutSettings.max_policy_lag` raises `StalePolicyError` when a worker answers from weights older than the newest
+version minus the lag.
+
+## Inference workers
+
+`halo/robotics/rollouts/policy_workers.py` holds one model per worker. Concurrent episodes each submit a
+decision, and the worker runs what arrives within `batch_window_s`, up to `max_batch`, as one batch with one
+sampling setting. An episode cancelled while its decision waits drops only its own answer.
+
+- `ChatModelWorker` samples with transformers `generate` and records the sampled token ids, their
+  log-probabilities under the distribution they were drawn from (after temperature and top-p), and the prompt ids
+  it rendered.
+- `Gem4ModelWorker` runs GEM-4-VLA's forward over the batch: the mean chunk at temperature 0, else a draw from its
+  Gaussian with per-element log-densities.
+
+`halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id or a
+checkpoint. GEM-4's release is grown by RoboCasa's domain row on load, and its q01/q99 bounds come from a split
+of ingested demonstrations (`robocasa_bounds.json` beside the rollouts). The grown parts start from `growth_seed`:
+unseeded, two processes built different policies from the same release and acted differently on the same cohort. Each
+policy loads in bf16 as it trains: a chat policy's parameters take the run-dtype cast, and a GEM-4 fine-tune loads
+through `load_saved_policy`, at the RoPE frequencies it trained with
+([GEM-4-VLA → Loading the release](README.md#loading-the-release)).
+
+Two runs of one cohort start from identical simulator states. NVIDIA EGL on two A100 nodes rendered a few pixels
+of some frames one intensity level apart (about 0.01% of a 256×256 frame), so a policy can see slightly different
+inputs across machines.
+
+## Running it
+
+`scripts/robocasa/collect_rollouts.py` (`halo run robocasa/collect-rollouts`) launches simulator servers with
+`--sim-python`, or connects to running ones with `--sim-endpoints`. It runs seeded episodes, writes them to
+`--store`, and prints one JSON line per episode and a summary with success rate and throughput:
+
+```bash
+python scripts/robocasa/collect_rollouts.py --policy gem4 --model <release or checkpoint> \
+    --bounds-store <store> --bounds-manifest <manifests>/train.json \
+    --sim-endpoints http://127.0.0.1:<port> --task CloseFridge --scene-split target \
+    --episodes 2 --horizon 48 --executed-steps 8 --store <rollouts>
+```
+
+On a GPU node, MuJoCo renders through NVIDIA EGL when the server runs with `MUJOCO_GL=egl` and
+`MUJOCO_EGL_DEVICE_ID` set to a visible GPU.

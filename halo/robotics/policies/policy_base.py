@@ -12,12 +12,15 @@ from halo.robotics.schema import ActionSpec, FeedbackEvent, PolicyOutput, RobotO
 @dataclass(frozen=True)
 class DecisionContext:
     """What a policy may condition on: the task instruction, the observations it is shown (oldest first, the last one
-    current), its own earlier outputs in this episode, and the feedback issued so far."""
+    current), its own earlier outputs in this episode, the feedback issued so far, and the action executed just before
+    the current observation (None at the first step). A rollout may cut a chunk short, so that action need not be the
+    last of an earlier output."""
 
     instruction: str
     observations: tuple[RobotObservation, ...]
     previous_outputs: tuple[PolicyOutput, ...] = ()
     feedback: tuple[FeedbackEvent, ...] = ()
+    previous_action: tuple[float, ...] | None = None
 
     def __post_init__(self):
         if not self.observations:

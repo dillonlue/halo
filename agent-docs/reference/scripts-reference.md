@@ -283,6 +283,12 @@ sample, `--keep_fields` whitelists the output columns, `--output_format` picks t
 `--dry_run` writes nothing. The output is written beside `--output_path` and renamed
 into place, so a killed run leaves no truncated file.
 
+## RoboCasa scripts
+
+| Script | Description |
+|--------|-------------|
+| `scripts/robocasa/collect_rollouts.py` | Run closed-loop RoboCasa365 episodes with one policy (`--policy chat` or `gem4`, `--model`) over simulator servers it launches (`--sim-python`) or reaches (`--sim-endpoints`), write them to `--store` as `policy_rollout` trajectories, and print one JSON line per episode and a summary with success and throughput: [Closed-loop rollouts](../robotics/rollouts.md) |
+
 ## Profiling & benchmarks
 
 | Script | Description |

@@ -59,6 +59,7 @@ EAGER_LOADERS = frozenset(
         ("halo/model_loading/parallel/frozen_models.py", "load_frozen_auxiliary_model"),
         ("halo/model_loading/parallel/whole_model.py", "load_whole_model"),
         ("halo/model_loading/parallel/whole_model.py", "resolve_trainer_model"),
+        ("halo/robotics/rollouts/policy_loading.py", "load_chat_policy"),
     }
 )
 

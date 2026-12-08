@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import MISSING, dataclass, fields, is_dataclass
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
-SCHEMA_VERSION = (1, 0)
+SCHEMA_VERSION = (1, 1)
 SHA256_HEX_LENGTH = 64
 
 TrajectorySource = Literal["demonstration", "recovery_demonstration", "policy_rollout"]
@@ -166,8 +166,9 @@ class EpisodeSpec:
 class PolicyOutput:
     """One policy call: the predicted action chunk in :class:`ActionSpec` order, the sampling settings, and what a
     trainer needs to recompute its likelihood. Token policies fill ``token_ids``/``token_logprobs``; continuous
-    policies fill ``action_log_probs`` (per element of the chunk, in the policy's own action space). ``valid`` is
-    False when the output could not be decoded into an action, with the reason in ``error``."""
+    policies fill ``policy_actions``, the chunk as sampled in the policy's own action space (a denormalization need
+    not be invertible), and ``action_log_probs``, the log-density of each of its elements. ``valid`` is False when
+    the output could not be decoded into an action, with the reason in ``error``."""
 
     policy_id: str
     policy_version: int
@@ -179,6 +180,7 @@ class PolicyOutput:
     token_ids: tuple[int, ...] | None = None
     token_logprobs: tuple[float, ...] | None = None
     action_log_probs: tuple[tuple[float, ...], ...] | None = None
+    policy_actions: tuple[tuple[float, ...], ...] | None = None
 
     def __post_init__(self):
         if self.valid == bool(self.error):
@@ -191,10 +193,11 @@ class PolicyOutput:
                 f"PolicyOutput: token_ids and token_logprobs are recorded together and match in length, got "
                 f"{token_counts[0]} sampled tokens and {token_counts[1]} log-probabilities"
             )
-        if self.action_log_probs is not None and [len(row) for row in self.action_log_probs] != [
-            len(row) for row in self.action_chunk
-        ]:
-            raise ValueError("PolicyOutput: action_log_probs must have the shape of action_chunk")
+        shape = [len(row) for row in self.action_chunk]
+        for name in ("action_log_probs", "policy_actions"):
+            value = getattr(self, name)
+            if value is not None and [len(row) for row in value] != shape:
+                raise ValueError(f"PolicyOutput: {name} must have the shape of action_chunk")
 
 
 @dataclass(frozen=True)

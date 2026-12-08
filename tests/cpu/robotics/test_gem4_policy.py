@@ -1,16 +1,25 @@
 """GEM-4-VLA's forward on a tiny random policy: where each input lands in the Gemma sequence, the masked L1 loss, the
 per-domain rows a sample reads, domain growth that leaves existing rows untouched, the Gaussian's densities against
-``torch.distributions.Normal``, outputs readable as a mapping, and save/load round trips in fp32 and in bf16."""
+``torch.distributions.Normal``, outputs readable as a mapping, save/load round trips in fp32 and in bf16, and the
+RoboCasa adapter recording each sample in the policy's own action space."""
+
+import json
 
 import pytest
 import torch
 from torch.distributions import Normal
 
 from halo.model_loading.finalization import finalize_loaded_model
+from halo.robotics.artifacts import ImageStore
 from halo.robotics.policies.gem4.action_distribution import StateIndependentGaussian
 from halo.robotics.policies.gem4.model import Gem4Policy
+from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.projectors import DomainAwareLinear
 from halo.robotics.policies.gem4.release import load_saved_policy
+from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_ACTION_NORMALIZED
+from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.policy_base import PreparedDecision
+from halo.robotics.schema import PolicyOutput, from_json_dict, to_json_dict
 from tests.common.gem4_policy import tiny_gem4_actions, tiny_gem4_config, tiny_gem4_inputs
 
 # The per-domain tables: four domain-aware MLPs of two linears, each a weight and a bias table, and the soft prompts.
@@ -279,6 +288,26 @@ def test_a_bf16_policy_reloads_at_the_precision_it_was_saved_from(policy, tmp_pa
     inputs = tiny_gem4_inputs(policy.config)
     with torch.no_grad():
         assert torch.equal(reloaded(**inputs).mean_actions, policy(**inputs).mean_actions)
+
+
+def test_the_robocasa_adapter_records_the_sample_a_constant_dimension_loses(tmp_path):
+    """Denormalizing maps every sample of a dimension the demonstrations hold constant (q01 == q99, as PandaOmron's
+    torso is in CloseFridge) to one value, so only the normalized sample the output keeps can be rescored."""
+    torso = 10
+    q01, q99 = [-1.0] * 12, [1.0] * 12
+    q01[torso] = q99[torso] = 0.25
+    adapter = Gem4RobotPolicy(
+        "gem4:test",
+        ImageStore(tmp_path),
+        action_bounds=BoundsQ99(q01=tuple(q01), q99=tuple(q99), mask=PANDA_OMRON_ACTION_NORMALIZED),
+        proprio_bounds=BoundsQ99(q01=(-1.0,) * 8, q99=(1.0,) * 8, mask=(True,) * 8),
+    )
+    sample = torch.randn(4, 12, generator=torch.Generator().manual_seed(0)).tolist()
+    raw = {"actions": sample, "log_probs": [[-0.5] * 12] * 4}
+    output = adapter.interpret(PreparedDecision("0" * 64, {}), raw, policy_version=3, sampling={"temperature": 1.0})
+    assert len({row[torso] for row in output.action_chunk}) == 1
+    assert output.policy_actions == tuple(map(tuple, sample))
+    assert from_json_dict(PolicyOutput, json.loads(json.dumps(to_json_dict(output)))) == output
 
 
 if __name__ == "__main__":

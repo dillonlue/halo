@@ -23,7 +23,7 @@ from halo.robotics.policies.chat_policy import (
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.robot_tools import RobotToolCodec, RobotToolState
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
-from halo.robotics.schema import RobotObservation
+from halo.robotics.schema import PolicyOutput, RobotObservation
 from tests.common.models import MINISTRAL_3_3B, QWEN3_5_VLM_4B
 from tests.common.tokenizers import load_cached_processor
 
@@ -118,6 +118,22 @@ def test_the_prompt_is_the_exact_prefix_of_the_training_row(tmp_path, processor,
         .actions
     )
     np.testing.assert_allclose(decoded.actions, expected)
+
+
+def test_robot_tools_expand_under_the_gripper_command_that_ran(tmp_path):
+    """A rollout may run only the first actions of a chunk that closes at its end; the open command that ran holds."""
+    store = ImageStore(tmp_path)
+    policy = ChatPolicy("test", _prompt("robot_tools"), store)
+    chunk = np.zeros((4, 12))
+    chunk[:, 6], chunk[:, 11] = -1.0, -1.0
+    chunk[-1, 6] = 1.0
+    earlier = PolicyOutput("test", 0, tuple(map(tuple, chunk)), {})
+    context = DecisionContext(
+        "Close the fridge doors.", (_observation(store),), previous_outputs=(earlier,), previous_action=tuple(chunk[0])
+    )
+    assert policy.prepare(context).payload["tool_state"]["gripper_command"] == -1.0
+    with pytest.raises(ValueError, match="previous_action"):
+        policy.prepare(DecisionContext("Close the fridge doors.", (_observation(store),), previous_outputs=(earlier,)))
 
 
 def test_interpret_records_tokens_and_reports_malformed_output(tmp_path):

@@ -230,8 +230,13 @@ class ChatPolicy(RobotPolicyBase):
         current = context.observations[-1]
         tool_state = None
         if self.prompt.action_format == "robot_tools":
-            previous = context.previous_outputs[-1].action_chunk if context.previous_outputs else ()
-            gripper = previous[-1][self.action_spec.component("gripper_close").start] if previous else -1.0
+            if context.previous_outputs and context.previous_action is None:
+                raise ValueError(
+                    "ChatPolicy expands robot tool calls under the gripper command in force: give the context the "
+                    "action executed before this decision as previous_action"
+                )
+            previous = context.previous_action
+            gripper = previous[self.action_spec.component("gripper_close").start] if previous is not None else -1.0
             tool_state = {"eef_position": list(current.state["robot0_base_to_eef_pos"]), "gripper_command": gripper}
         digest = hashlib.sha256(
             canonical_json(

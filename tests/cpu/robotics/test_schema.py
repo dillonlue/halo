@@ -244,6 +244,12 @@ def test_policy_output_pairs_tokens_with_their_logprobs():
         PolicyOutput(policy_id="p", policy_version=0, action_chunk=(), sampling={}, valid=False)
 
 
+@pytest.mark.parametrize("field", ["action_log_probs", "policy_actions"])
+def test_a_continuous_policys_record_has_the_shape_of_its_chunk(field):
+    with pytest.raises(ValueError, match=f"{field} must have the shape of action_chunk"):
+        PolicyOutput(policy_id="p", policy_version=0, action_chunk=((0.0, 1.0),), sampling={}, **{field: ((0.0,),)})
+
+
 def test_decision_cannot_execute_more_than_it_predicted(store):
     decision = build_policy_rollout(store).decisions[0]
     with pytest.raises(ValueError, match="executed 3 steps of a 2-action chunk"):

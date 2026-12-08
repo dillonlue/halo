@@ -3,8 +3,10 @@ extra decoder's 5, and its 16-D state cut to the 8-D proprio, LIBERO's layout, t
 
 import itertools
 
+import numpy as np
 import torch
 
+from halo.robotics.policies.gem4.normalization import BoundsQ99, compute_bounds_q99
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_STATE_LAYOUT
 
 # The domain row RoboCasa takes once the release's 13 are grown by one.
@@ -56,3 +58,10 @@ def panda_omron_proprio(state: torch.Tensor) -> torch.Tensor:
         ],
         dim=-1,
     )
+
+
+def robocasa_bounds(actions: np.ndarray, states: np.ndarray) -> tuple[BoundsQ99, BoundsQ99]:
+    """The q01/q99 bounds of RoboCasa demonstrations for GEM-4: actions ``[N, 12]`` with gripper and mode passed
+    through, and the 8-D proprio cut from states ``[N, 16]``."""
+    proprio = panda_omron_proprio(torch.as_tensor(states, dtype=torch.float64)).numpy()
+    return compute_bounds_q99(actions, PANDA_OMRON_ACTION_NORMALIZED), compute_bounds_q99(proprio)

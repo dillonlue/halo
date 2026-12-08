@@ -1,0 +1,176 @@
+#!/usr/bin/env python
+"""Run closed-loop RoboCasa365 episodes with one policy and store them as policy_rollout trajectories.
+
+Launches ``--sim-workers`` halo-robocasa servers with ``--sim-python`` (the simulator environment's interpreter),
+loads the policy on ``--device`` as an inference worker, runs ``--episodes`` seeded episodes of ``--task`` and writes
+each trajectory to ``--store``. Prints one JSON line per episode and a summary with success and throughput."""
+
+import argparse
+import asyncio
+import json
+import time
+from pathlib import Path
+
+from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.datasets.splits import read_split
+from halo.robotics.policies.chat_policy import ChatPromptFormat
+from halo.robotics.policies.gem4.robocasa import robocasa_bounds
+from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS, verify_simulator_action_space
+from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
+from halo.robotics.rollouts.policy_loading import (
+    demonstration_arrays,
+    load_chat_policy,
+    load_gem4_policy,
+    read_gem4_bounds,
+    write_gem4_bounds,
+)
+from halo.robotics.schema import EpisodeSpec
+from halo.robotics.simulation.worker_pool import SimulatorLaunch, SimulatorWorkerPool
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--policy", required=True, choices=["chat", "gem4"], help="policy kind")
+    parser.add_argument(
+        "--model", required=True, help="Hub id or checkpoint directory (GEM-4: release dir or checkpoint)"
+    )
+    parser.add_argument("--revision", default=None, help="Hub revision of --model")
+    parser.add_argument(
+        "--action-format",
+        default="action_tokens",
+        choices=["action_tokens", "robot_tools"],
+        help="chat policies: answer format",
+    )
+    parser.add_argument("--gem4-bounds", type=Path, default=None, help="GEM-4: robocasa_bounds.json to normalize with")
+    parser.add_argument("--bounds-store", type=Path, default=None, help="GEM-4: store to compute bounds from")
+    parser.add_argument(
+        "--bounds-manifest", type=Path, default=None, help="GEM-4: split manifest to compute bounds from"
+    )
+    parser.add_argument("--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch")
+    parser.add_argument(
+        "--sim-endpoints", default="", help="comma-separated URLs of running servers, instead of launching"
+    )
+    parser.add_argument("--sim-workers", type=int, default=1, help="simulator servers to launch (default 1)")
+    parser.add_argument("--egl-devices", default="", help="comma-separated GPU ids for MuJoCo's EGL rendering")
+    parser.add_argument("--task", required=True, help="RoboCasa task, e.g. CloseFridge")
+    parser.add_argument("--scene-split", default="target", choices=["pretrain", "target", "all"], help="scene split")
+    parser.add_argument("--episodes", type=int, default=1, help="episodes to run (default 1)")
+    parser.add_argument("--seed", type=int, default=0, help="seed of the first episode; later ones add 1 (default 0)")
+    parser.add_argument("--horizon", type=int, required=True, help="steps before an episode stops")
+    parser.add_argument("--image-size", type=int, default=256, help="square frame size (default 256, the datasets')")
+    parser.add_argument("--executed-steps", type=int, default=None, help="actions run per decision (default: all)")
+    parser.add_argument("--temperature", type=float, default=1.0, help="sampling temperature; 0 decodes the mode")
+    parser.add_argument(
+        "--max-new-tokens",
+        type=int,
+        default=512,
+        help="chat policies: completion budget (8 actions of 12 bins take ~290)",
+    )
+    parser.add_argument("--device", default="cuda", help="device of the policy (default cuda)")
+    parser.add_argument("--store", type=Path, required=True, help="trajectory store to write the rollouts into")
+    return parser.parse_args(argv)
+
+
+def _policy(args: argparse.Namespace, store: TrajectoryStore):
+    if args.policy == "chat":
+        prompt = ChatPromptFormat(args.action_format, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS)
+        return load_chat_policy(args.model, args.revision, prompt, store.images, device=args.device)
+    if args.gem4_bounds is not None:
+        action_bounds, proprio_bounds = read_gem4_bounds(args.gem4_bounds)
+    elif args.bounds_store is not None and args.bounds_manifest is not None:
+        action_bounds, proprio_bounds = robocasa_bounds(
+            *demonstration_arrays(read_split(TrajectoryStore(args.bounds_store), args.bounds_manifest))
+        )
+        write_gem4_bounds(args.store, action_bounds, proprio_bounds)
+    else:
+        raise SystemExit("GEM-4 needs --gem4-bounds, or --bounds-store with --bounds-manifest")
+    return load_gem4_policy(
+        args.model, store.images, action_bounds=action_bounds, proprio_bounds=proprio_bounds, device=args.device
+    )
+
+
+async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, worker) -> tuple[list, float]:
+    endpoints = [url for url in args.sim_endpoints.split(",") if url]
+    if bool(endpoints) == (args.sim_python is not None):
+        raise SystemExit("give --sim-python to launch servers, or --sim-endpoints for running ones")
+    launch = None
+    if args.sim_python is not None:
+        launch = SimulatorLaunch(
+            command=(args.sim_python, "-m", "halo_robocasa.serve"),
+            num_workers=args.sim_workers,
+            egl_devices=tuple(int(d) for d in args.egl_devices.split(",") if d),
+        )
+    specs = [
+        EpisodeSpec(
+            episode_id=f"{args.task}-{args.scene_split}-seed{args.seed + i}",
+            task=args.task,
+            scene_split=args.scene_split,
+            seed=args.seed + i,
+            horizon=args.horizon,
+            cameras=ROBOCASA_CAMERAS,
+            image_height=args.image_size,
+            image_width=args.image_size,
+        )
+        for i in range(args.episodes)
+    ]
+    sampling = {"temperature": args.temperature}
+    if args.policy == "chat":
+        sampling["max_new_tokens"] = args.max_new_tokens
+    settings = RolloutSettings(sampling=sampling, executed_steps=args.executed_steps)
+
+    async def checked(client, session):
+        verify_simulator_action_space(session.action_space)
+
+    async with SimulatorWorkerPool(store.images, endpoints=endpoints, launch=launch) as pool:
+        await pool.run_episode(specs[0], checked)
+        started = time.monotonic()
+        try:
+            return await collect_rollouts(pool, specs, policy, worker, settings), time.monotonic() - started
+        finally:
+            await worker.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    store = TrajectoryStore(args.store)
+    args.store.mkdir(parents=True, exist_ok=True)
+    policy, worker = _policy(args, store)
+    trajectories, elapsed = asyncio.run(_collect(args, store, policy, worker))
+    steps = decisions = invalid = 0
+    for trajectory in trajectories:
+        store.write(trajectory)
+        steps += len(trajectory.transitions)
+        decisions += len(trajectory.decisions)
+        invalid += sum(not d.output.valid for d in trajectory.decisions)
+        print(
+            json.dumps(
+                {
+                    "event": "episode",
+                    "trajectory_id": trajectory.trajectory_id,
+                    "success": trajectory.success,
+                    "termination": trajectory.termination.reason,
+                    "steps": len(trajectory.transitions),
+                    "decisions": len(trajectory.decisions),
+                }
+            ),
+            flush=True,
+        )
+    summary = {
+        "event": "summary",
+        "policy": policy.policy_id,
+        "episodes": len(trajectories),
+        "success_rate": sum(t.success for t in trajectories) / len(trajectories),
+        "steps": steps,
+        "decisions": decisions,
+        "invalid_outputs": invalid,
+        "seconds": round(elapsed, 1),
+        "steps_per_second": round(steps / elapsed, 3),
+        "decisions_per_second": round(decisions / elapsed, 3),
+        "worker_batches": worker.batches_run,
+    }
+    print(json.dumps(summary), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
