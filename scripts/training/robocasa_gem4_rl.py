@@ -40,7 +40,7 @@ from halo.robotics.rl.gem4_update_rows import (
     gem4_update_rows,
     verify_behavior_policy,
 )
-from halo.robotics.rl.recorded_likelihoods import recorded_numerics
+from halo.robotics.rl.recorded_likelihoods import recorded_numerics, sampled_action_std
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rollouts.policy_loading import GEM4_BOUNDS_FILE, read_gem4_bounds
 from halo.runtime.consensus import reject_across_ranks
@@ -76,6 +76,53 @@ def _reject_unhonored_args(args: Gem4RLScriptArguments, config: ContinuousPolicy
         raise ValueError("GEM-4 RL has no evaluation split: score a checkpoint with report_evaluation.py instead")
 
 
+def _hold_sampled_std(model: Gem4Policy, config: ContinuousPolicyConfig, trajectories, *, resumed: bool) -> None:
+    """Give the policy the exploration standard deviation the rollouts were sampled at, the ``action_std`` their
+    sampling settings name (a resumed update's checkpoint holds it already), and hold it there unless
+    ``action_std_trainable``. Raises when ``config.action_std`` names another one, when ``action_std_bounds`` differ
+    from the bounds the policy carries without ``allow_action_std_bounds_change``, and when the bounds would move the
+    standard deviation: the update would score other densities than the worker drew from."""
+    recorded = sampled_action_std(trajectories)
+    if recorded is not None and not resumed:
+        model.set_action_std(recorded)
+    asked = config.action_std
+    if asked is not None and (recorded != asked if recorded is not None else not model.holds_action_std(asked)):
+        sampled_at = recorded if recorded is not None else model.action_distribution.effective_log_std().exp().tolist()
+        raise ValueError(
+            f"the rollouts were sampled at action std {sampled_at}, and action_std asks for {asked}; collect them with "
+            f"collect_rollouts.py --gem4-action-std {asked}, or drop action_std to score at the std they name"
+        )
+    model.action_distribution.log_std.requires_grad_(config.action_std_trainable)
+    if config.action_std_bounds is None:
+        return
+    bounds, carried = tuple(map(float, config.action_std_bounds)), model.config.action_std_bounds
+    if carried is not None and bounds != tuple(carried) and not config.allow_action_std_bounds_change:
+        raise ValueError(
+            f"the policy carries action_std_bounds {list(carried)} and the config asks for {list(bounds)}; keep the "
+            "bounds across rounds, or set allow_action_std_bounds_change: true"
+        )
+    sampled = model.action_distribution.effective_log_std()
+    model.apply_action_std_bounds(bounds)
+    scored = model.action_distribution.effective_log_std()
+    if not torch.equal(sampled, scored):
+        raise ValueError(
+            f"action_std_bounds {list(bounds)} move the standard deviation the rollouts were sampled at from "
+            f"{sampled.exp().tolist()} to {scored.exp().tolist()}, and the update would score other densities than "
+            "the worker drew from; widen the bounds"
+        )
+
+
+def _reward_metrics(trajectories, weights) -> dict[str, float]:
+    """The rollouts' native success rate apart from their mean episode reward, and the mean of what the terms other
+    than ``task_success`` earn (``shaping_reward``)."""
+    shaping = {name: weight for name, weight in weights.items() if name != "task_success"}
+    return {
+        "native_success_rate": sum(t.success for t in trajectories) / len(trajectories),
+        "episode_reward": sum(episode_reward(t, weights) for t in trajectories) / len(trajectories),
+        "shaping_reward": sum(episode_reward(t, shaping) for t in trajectories) / len(trajectories),
+    }
+
+
 def _terminated(trajectory) -> bool:
     """Whether the rollout ended for good: a success terminates an episode, its horizon only cuts it. Raises on any
     other end, which PPO's targets do not read."""
@@ -88,7 +135,7 @@ def _terminated(trajectory) -> bool:
 
 
 def _update_rows(
-    args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, store, policy
+    args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, trajectories, policy
 ) -> tuple[list[dict], list[dict]]:
     """Every sampled decision of the store as a row, and the value-only rows of the rollouts PPO bootstraps. GRPO gives
     each row its rollout's group-relative advantage and, under ``drop_tied_groups``, skips groups whose rewards all
@@ -96,12 +143,18 @@ def _update_rows(
     decision ran; under ``truncation: bootstrap`` a rollout its horizon cut adds the row of the observation it stopped
     on."""
     grouped = config.advantage_estimator == "group"
-    groups = group_rollouts(store) if grouped else [[trajectory] for trajectory in store]
+    groups = group_rollouts(trajectories) if grouped else [[trajectory] for trajectory in trajectories]
     flat = [trajectory for members in groups for trajectory in members]
     rewards = torch.tensor([episode_reward(t, args.reward_weights) for t in flat], dtype=torch.float32)
     kept = torch.ones(len(flat), dtype=torch.bool)
     if grouped:
-        advantages = group_relative_advantages(rewards, len(groups[0]), config.scale_rewards, already_gathered=True)
+        advantages = group_relative_advantages(
+            rewards,
+            len(groups[0]),
+            config.scale_rewards,
+            already_gathered=True,
+            std_floor=config.advantage_std_floor,
+        )
         if config.drop_tied_groups:
             kept = ~degenerate_group_mask(rewards, len(groups[0]))
             if not kept.any():
@@ -142,10 +195,10 @@ def _update_rows(
     return rows, bootstrap_rows
 
 
-def _apply_sampled_decoder_precision(store, model: Gem4Policy) -> None:
+def _apply_sampled_decoder_precision(trajectories, model: Gem4Policy) -> None:
     """Run the action decoders at the precision the rollouts' worker ran them at, which the next round's checkpoint then
     carries. Every launch, a resume's included: a resume may load the base checkpoint's config."""
-    numerics = recorded_numerics(store)
+    numerics = recorded_numerics(trajectories)
     if numerics is not None and numerics["fp32_action_decoder"] and not model.config.fp32_action_decoder:
         model.config.fp32_action_decoder = True
         if is_global_main_process():
@@ -153,15 +206,15 @@ def _apply_sampled_decoder_precision(store, model: Gem4Policy) -> None:
 
 
 def _verify_sampling_policy(
-    config: ContinuousPolicyConfig, store, model: Gem4Policy, tokenizer, bounds, *, resumed: bool
+    config: ContinuousPolicyConfig, trajectories, model: Gem4Policy, tokenizer, bounds, *, resumed: bool
 ) -> None:
-    """COLLECTIVE. Raises on every rank unless the store was sampled at this update's numerics, where the worker's
+    """COLLECTIVE. Raises on every rank unless the rollouts were sampled at this update's numerics, where the worker's
     densities divide the ratio or weigh it, and, unless ``resumed``, by these weights, tokenizer and bounds: a resume
     loads partly trained weights, and its behavior snapshot was taken from the ones that sampled."""
     reason = None
     try:
         verify_behavior_policy(
-            store,
+            trajectories,
             None if resumed else gem4_fingerprints(model, tokenizer, *bounds),
             gem4_numerics(model, batch_size=config.per_device_train_batch_size),
             required=config.old_log_prob_source == "behavior" or config.behavior_correction,
@@ -193,16 +246,9 @@ def main():
     elif config.advantage_estimator == "group" and model.value_head is not None:
         # A PPO round's head has no loss under GRPO; frozen, it carries no gradient a shard group would wait on.
         model.value_head.requires_grad_(False)
-    if config.action_std_bounds is not None:
-        low, high = config.action_std_bounds
-        sampled_std = model.action_distribution.effective_log_std().exp()
-        if not bool(((sampled_std >= low) & (sampled_std <= high)).all()):
-            raise ValueError(
-                f"the rollouts were sampled at action std {sampled_std.tolist()}, outside action_std_bounds "
-                f"{config.action_std_bounds}: bounds that clamp the sampling policy would score other densities"
-            )
-        model.apply_action_std_bounds((low, high))
     store = TrajectoryStore(args.rollout_store)
+    trajectories = list(store)
+    _hold_sampled_std(model, config, trajectories, resumed=context.policy_from_checkpoint)
     sampled_with = read_gem4_bounds(store.root / GEM4_BOUNDS_FILE)
     carried = model.config.robocasa_bounds
     if carried is not None and gem4_bounds_from_blocks(carried) != sampled_with:
@@ -217,11 +263,11 @@ def main():
         proprio_bounds=sampled_with[1],
     )
     tokenizer = load_gem4_tokenizer(context.model_source, revision=revision)
-    _apply_sampled_decoder_precision(store, model)
+    _apply_sampled_decoder_precision(trajectories, model)
     _verify_sampling_policy(
-        config, store, model, tokenizer, sampled_with, resumed=context.resume_checkpoint is not None
+        config, trajectories, model, tokenizer, sampled_with, resumed=context.resume_checkpoint is not None
     )
-    rows, bootstrap_rows = _update_rows(args, config, store, policy)
+    rows, bootstrap_rows = _update_rows(args, config, trajectories, policy)
     callbacks = configure_balancing_and_build_callbacks(args, config, model, context)
     trainer = ContinuousPolicyTrainer(
         model=model,
@@ -238,6 +284,10 @@ def main():
         value_bootstrap_rows=bootstrap_rows,
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )
+    reward_metrics = _reward_metrics(trajectories, args.reward_weights)
+    if is_global_main_process():
+        logger.info("GEM-4 RL: %s", reward_metrics)
+    trainer.store_metrics(reward_metrics, train_eval="train")
     run_trainer(trainer, context, method_name="GEM-4 RL")
 
 

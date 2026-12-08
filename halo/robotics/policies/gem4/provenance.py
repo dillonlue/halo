@@ -58,7 +58,8 @@ def gem4_fingerprints(
 
 def gem4_numerics(model: Gem4Policy, *, batch_size: int) -> dict[str, Any]:
     """How a forward of ``model`` computes a chunk's log-densities: the dtype, each tower's attention kernel, the
-    batch shape and the action decoders' precision. A forward at other numerics rounds the mean another way."""
+    batch shape, the action decoders' precision, and the exploration standard deviation of each action dimension. A
+    forward at other numerics rounds the mean another way, or scores the sample at another spread."""
     config = model.config
     return {
         "dtype": str(model.dtype).removeprefix("torch."),
@@ -68,4 +69,5 @@ def gem4_numerics(model: Gem4Policy, *, batch_size: int) -> dict[str, Any]:
         },
         "batch_size": batch_size,
         "fp32_action_decoder": config.fp32_action_decoder,
+        "action_std": model.action_distribution.effective_log_std().exp().tolist(),
     }

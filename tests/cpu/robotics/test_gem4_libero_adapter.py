@@ -577,7 +577,7 @@ def test_collect_rollouts_records_the_adapter_orientation_and_camera_its_flags_a
     ``embodiment_adapter`` record every rollout's provenance copies, so two runs on different orientations or cameras
     are told apart."""
     args = SCRIPT.parse_args(_gem4_argv(adapter, release_dir, tmp_path, *extra))
-    policy, _ = SCRIPT._policy(args, TrajectoryStore(args.store))
+    policy, _ = SCRIPT._policy(args, TrajectoryStore(args.store), SCRIPT._rollout_settings(args, None).sampling)
     assert type(policy) is SCRIPT._resolve_policy_class(args)
     assert policy.embodiment_adapter == recorded
     if adapter == "libero":

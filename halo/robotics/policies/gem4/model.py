@@ -269,6 +269,20 @@ class Gem4Policy(PreTrainedModel):
         self.config.action_std_bounds = None if bounds is None else (float(bounds[0]), float(bounds[1]))
         self.action_distribution.std_bounds = self.config.action_std_bounds
 
+    @torch.no_grad()
+    def set_action_std(self, std: float) -> None:
+        """Set every action dimension's log standard deviation to ``log(std)``, rounded to its storage dtype: the
+        exploration standard deviation sampling and scoring read from now on, inside any bounds. Run before sharding."""
+        if not std > 0:
+            raise ValueError(f"Gem4Policy.set_action_std takes a standard deviation above 0, got {std}")
+        self.action_distribution.log_std.fill_(math.log(std))
+
+    def holds_action_std(self, std: float) -> bool:
+        """Whether every action dimension's log standard deviation is ``log(std)`` as :meth:`set_action_std` stores
+        it."""
+        log_std = self.action_distribution.log_std
+        return torch.equal(log_std.detach(), torch.full_like(log_std, math.log(std)))
+
     @staticmethod
     def _init_value_head(value_head: nn.Sequential) -> None:
         for layer in value_head:

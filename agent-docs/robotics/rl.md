@@ -22,7 +22,9 @@ continuous policies:
 - `actions_in_bounds`: the share of sampled action elements inside the action space, before the rollout clipped them.
 - `action_smoothness`: minus the mean absolute change between consecutive executed actions.
 
-Feedback is not a term, so an episode earns the same with corrections shown or not.
+Feedback is not a term, so an episode earns the same with corrections shown or not. The update's first logged step
+carries the store's `native_success_rate` apart from its mean `episode_reward` and from `shaping_reward`, what the
+terms other than `task_success` earn, so a run that learned only its shaping term shows as one.
 
 ## Recomputing recorded likelihoods
 
@@ -139,8 +141,8 @@ gate logs the largest gap per element and per ratio unit. Under `behavior`, or w
 - Every sampled output records `PolicyFingerprints` of the weights rounded to bf16, so the dtype they load in stays a
   numerics setting (a value head left out: it samples nothing), of the tokenizer with GEM-4's prompt template and
   frame transform, and of the bounds (`halo/robotics/policies/gem4/provenance.py`). The rollout's provenance records
-  the worker's numerics under `inference`: the dtype, each tower's attention kernel, the batch size and
-  `fp32_action_decoder`.
+  the worker's numerics under `inference`: the dtype, each tower's attention kernel, the batch size,
+  `fp32_action_decoder` and the exploration standard deviation of each action dimension.
 - The script computes both from the policy it loaded and refuses a decision sampled with other weights, tokenizer or
   bounds. Under `behavior` or the correction it also refuses other numerics, and a store that recorded neither, which
   trains under `old_log_prob_source: trainer` only. A resume checks the numerics alone, its weights being partly
@@ -158,7 +160,7 @@ version or another state distribution, and the gate's tolerance bounds the weigh
 The trainer's scores, and under `value` the values, advantages and returns computed from them, are frozen before the
 first step in `behavior_snapshot.json` in `output_dir` (`behavior_snapshot.py`), with a digest of each row and the
 settings that computed them or decided what divides the ratio: `advantage_estimator`, `discount`, `discount_unit`,
-`gae_lambda`, `truncation`, `action_std_bounds`, `old_log_prob_source`, `behavior_correction`, `behavior_gap_tolerance`,
+`gae_lambda`, `truncation`, `action_std`, `action_std_bounds`, `old_log_prob_source`, `behavior_correction`, `behavior_gap_tolerance`,
 `mask_constant_action_dims` and `loss_reduction`. A resume restores the snapshot of its checkpoint's run directory and
 rescores nothing. The weights it loads are partly trained: their scores would fail the parity gate, or under `trainer`
 put the ratio back at 1 and reset the trust region.
@@ -181,8 +183,10 @@ store read through another path still matches. A run resumed into another `outpu
   host recorded, share the pre-settle start digest only. The rollout loop records no `simulator_host`, so a LIBERO group
   is held to the start digest alone.
   Each rollout's `episode_reward` goes through Halo's `group_relative_advantages`, and every decision of the rollout
-  takes its advantage. Under `drop_tied_groups`, groups whose rewards all tie are
-  skipped, as RLinf's `filter_rewards` skips groups that all succeed or all fail; a store whose groups all tie raises.
+  takes its advantage. `advantage_std_floor` sits under the group's standard deviation, so a group of two that a
+  shaping term spreads by 1e-3 gets advantages of 0.005 rather than 0.62. Under `drop_tied_groups`, groups whose
+  rewards all tie are skipped, as RLinf's `filter_rewards` skips groups that all succeed or all fail; a store whose
+  groups all tie raises.
 - `value`, PPO. The script attaches a value head when the checkpoint has none: an MLP (512, 256, 128) over the action
   head's states pooled over the chunk, with its input detached, as RLinf's pi0 critic is. A checkpoint that has one
   keeps it, so the critic carries over from round to round. Before the first step, with the weights the rollouts came
@@ -190,9 +194,24 @@ store read through another path still matches. A run resumed into another `outpu
   ([PPO targets](#ppo-targets)). The advantages are normalized over all rows. The value loss is a clipped Huber loss
   (`value_clip`, `value_huber_delta`) weighted by `value_loss_coef`.
 
-`action_std_bounds` holds the Gaussian's standard deviation inside `[low, high]`. The bounds are saved in the policy's
-config, so the next round samples inside them too. A run whose rollouts were sampled outside the bounds raises,
-because clamped densities would not be the ones the worker recorded.
+### Exploration
+
+The Gaussian baseline learns the mean only, at a configured exploration standard deviation. GEM-4 reads `temperature`
+as a mode: 0 decodes the mean chunk and 1 samples the Gaussian, and the worker, `collect_rollouts.py` and
+`rl_rounds.py` take no other value. `--gem4-action-std` on `collect_rollouts.py` sets every dimension's standard
+deviation before sampling and records it in each decision's sampling settings as `action_std`; without it the
+checkpoint's own is used. The worker refuses settings naming a standard deviation its policy does not hold, and the
+numerics every rollout records carry it.
+
+The update sets the recorded value before it scores, unless it resumes from its own checkpoint, and so do the two
+check scripts. `action_std` in the config must name the same one, else the update raises. The script then freezes the
+log standard deviation, so the checkpoint it saves samples the next round at the same spread; `action_std_trainable`
+trains it with the policy again, clamped and weight-decayed as the other weights are. `rl_rounds.py --action-std`, or
+the recipe's `action_std`, sets round 0's.
+
+`action_std_bounds` clamps the Gaussian's standard deviation into `[low, high]`, saved in the policy's config so the
+next round samples inside them too. The update refuses bounds that would move the standard deviation the rollouts
+were sampled at, and bounds other than the checkpoint carries unless `allow_action_std_bounds_change`.
 
 `examples/rl/robocasa/gem4-grpo.yaml` and `gem4-ppo.yaml` take their shape from RLinf's embodied recipes: a constant
 schedule, weight decay 0.01 and Adam beta2 0.95. GRPO runs 2 epochs with an upper clip of 0.28, and PPO runs 4. Their

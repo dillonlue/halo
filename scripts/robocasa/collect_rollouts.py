@@ -88,6 +88,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="GEM-4: run the action decoders in fp32, which the update then runs too",
     )
+    parser.add_argument(
+        "--gem4-action-std",
+        type=float,
+        default=None,
+        help="GEM-4 at temperature 1: the exploration standard deviation every action dimension samples at, recorded "
+        "with each decision (default: the checkpoint's own)",
+    )
     simulators = parser.add_mutually_exclusive_group(required=True)
     simulators.add_argument(
         "--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch"
@@ -119,7 +126,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--temperature",
         type=float,
         default=None,
-        help="sampling temperature; 0 decodes the mode (default: the cohort's, else RolloutSettings')",
+        help="sampling temperature; 0 decodes the mode, and GEM-4 samples its Gaussian at 1 and takes nothing else "
+        "(default: the cohort's, else RolloutSettings')",
     )
     parser.add_argument(
         "--max-new-tokens",
@@ -182,7 +190,7 @@ def _save_store_bounds(args: argparse.Namespace, policy) -> None:
     write_gem4_bounds(args.store, *bounds)
 
 
-def _load_policy(args: argparse.Namespace, store: TrajectoryStore):
+def _load_policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dict):
     policy_class = _resolve_policy_class(args)
     if policy_class is ChatPolicy:
         prompt = ChatPromptFormat(args.action_format, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS)
@@ -221,14 +229,15 @@ def _load_policy(args: argparse.Namespace, store: TrajectoryStore):
         scene_camera=_resolve_scene_camera(args),
         policy_version=args.policy_version,
         fp32_action_decoder=args.gem4_fp32_action_decoder,
+        action_std=sampling.get("action_std"),
         **({} if args.gem4_batch_size is None else {"max_batch": args.gem4_batch_size}),
     )
 
 
-def _policy(args: argparse.Namespace, store: TrajectoryStore):
-    """The policy and worker the flags name, once the store holds no rollouts of another embodiment adapter; a GEM-4
-    policy's bounds are written into it."""
-    policy, worker = _load_policy(args, store)
+def _policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dict):
+    """The policy and worker the flags name, sampling at the exploration standard deviation ``sampling`` names, once the
+    store holds no rollouts of another embodiment adapter; a GEM-4 policy's bounds are written into it."""
+    policy, worker = _load_policy(args, store, sampling)
     _reject_store_of_another_adapter(store, policy)
     if args.policy == "gem4":
         _save_store_bounds(args, policy)
@@ -238,14 +247,16 @@ def _policy(args: argparse.Namespace, store: TrajectoryStore):
 def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], settings: RolloutSettings) -> None:
     """Raises, before any model loads, for GEM-4 flags this run cannot honour: adapter, camera and sampling-forward
     flags off GEM-4, the orientation flag without the LIBERO adapter, that adapter beside bounds, fp32 action decoders,
-    a checkpoint other than the release, a revision or sampling, and a camera some episode does not render."""
+    a checkpoint other than the release, a revision or sampling, a temperature other than 0 or 1, an exploration std
+    off temperature 1, and a camera some episode does not render."""
     libero = args.policy == "gem4" and args.gem4_adapter == "libero"
     if args.policy != "gem4" and args.gem4_adapter != "robocasa":
         raise SystemExit("--gem4-adapter chooses how a GEM-4 policy reads the robot; give --policy gem4")
-    if (args.policy != "gem4" or libero) and (args.gem4_batch_size is not None or args.gem4_fp32_action_decoder):
+    sampling_flags = args.gem4_batch_size is not None or args.gem4_fp32_action_decoder or args.gem4_action_std
+    if (args.policy != "gem4" or libero) and sampling_flags:
         raise SystemExit(
-            "--gem4-batch-size and --gem4-fp32-action-decoder set how a GEM-4 policy samples on RoboCasa's row; give "
-            "--policy gem4 with --gem4-adapter robocasa"
+            "--gem4-batch-size, --gem4-fp32-action-decoder and --gem4-action-std set how a GEM-4 policy samples on "
+            "RoboCasa's row; give --policy gem4 with --gem4-adapter robocasa"
         )
     if args.policy != "gem4" and args.gem4_scene_camera is not None:
         raise SystemExit("--gem4-scene-camera picks the scene frame a GEM-4 policy reads; give --policy gem4")
@@ -282,6 +293,15 @@ def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], setti
                 f"--gem4-adapter libero decodes the release's mean chunk; this run samples at {settings.sampling}. "
                 "Give --temperature 0, or a cohort frozen at temperature 0."
             )
+    temperature = settings.sampling.get("temperature", 0.0)
+    if temperature not in (0, 1):
+        raise SystemExit(
+            f"GEM-4 decodes its mean chunk at temperature 0 and samples its Gaussian at 1; {temperature} would scale "
+            "neither. Give --temperature 0 or 1, and set the spread with --gem4-action-std."
+        )
+    action_std = settings.sampling.get("action_std")
+    if action_std is not None and (temperature != 1 or not action_std > 0):
+        raise SystemExit(f"--gem4-action-std {action_std} needs --temperature 1 and a standard deviation above 0")
     for camera in (_resolve_scene_camera(args), GEM4_WRIST_CAMERA):
         unseen = [spec.episode_id for spec in specs if camera not in spec.cameras]
         if unseen:
@@ -307,12 +327,15 @@ def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None)
     """The cohort's settings, refusing a flag that asks for others; without a cohort, the flags'."""
     if cohort is None:
         sampling = dict(RolloutSettings().sampling) if args.temperature is None else {"temperature": args.temperature}
+        if args.gem4_action_std is not None:
+            sampling["action_std"] = args.gem4_action_std
         executed_steps = args.executed_steps
     else:
         frozen = cohort.settings
         asked = {
             "--executed-steps": (args.executed_steps, frozen.executed_steps),
             "--temperature": (args.temperature, frozen.sampling.get("temperature")),
+            "--gem4-action-std": (args.gem4_action_std, frozen.sampling.get("action_std")),
         }
         conflicts = [f"{flag} {given}" for flag, (given, kept) in asked.items() if given is not None and given != kept]
         if conflicts:
@@ -403,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
     _reject_feedback_flags(args)
     store = TrajectoryStore(args.store)
     args.store.mkdir(parents=True, exist_ok=True)
-    policy, worker = _policy(args, store)
+    policy, worker = _policy(args, store, settings.sampling)
     trajectories, elapsed = asyncio.run(_collect(args, store, policy, worker, cohort, specs, settings))
     steps = decisions = invalid = 0
     for trajectory in trajectories:

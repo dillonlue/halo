@@ -15,7 +15,7 @@ LossReduction = Literal["decision", "trajectory"]
 DiscountUnit = Literal["primitive_step", "decision"]
 Truncation = Literal["bootstrap", "terminal"]
 
-_GROUP_ONLY = ("scale_rewards", "drop_tied_groups")
+_GROUP_ONLY = ("scale_rewards", "advantage_std_floor", "drop_tied_groups")
 _VALUE_ONLY = (
     "discount",
     "discount_unit",
@@ -112,6 +112,14 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
             "help": "Divisor of the group advantages: the group's std, the whole batch's, or none. 'group' only."
         },
     )
+    advantage_std_floor: float = field(
+        default=0.1,
+        metadata={
+            "help": "Least standard deviation, in reward units, that divides the group advantages under scale_rewards, "
+            "so rewards a shaping term spreads by little stay small advantages; 0 divides by the std alone. 'group' "
+            "only."
+        },
+    )
     drop_tied_groups: bool = field(
         default=True,
         metadata={
@@ -156,11 +164,33 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
             "learning_rate. 'value' only."
         },
     )
+    action_std: float | None = field(
+        default=None,
+        metadata={
+            "help": "The Gaussian's exploration standard deviation, the same on every action dimension: the rollouts "
+            "must have been sampled at it. Unset, the update takes the action_std the rollouts' sampling settings "
+            "name, else the checkpoint's own."
+        },
+    )
+    action_std_trainable: bool = field(
+        default=False,
+        metadata={
+            "help": "Train the Gaussian's log standard deviation with the policy, clamped into action_std_bounds and "
+            "weight-decayed like the other weights; unset holds it at the exploration standard deviation."
+        },
+    )
     action_std_bounds: list[float] | None = field(
         default=None,
         metadata={
-            "help": "[low, high] the Gaussian's standard deviation is held in, saved with the policy so its rollouts "
-            "sample inside them too; unset leaves it free."
+            "help": "[low, high] the Gaussian's standard deviation is clamped into, saved with the policy so its "
+            "rollouts sample inside them too; unset leaves it free."
+        },
+    )
+    allow_action_std_bounds_change: bool = field(
+        default=False,
+        metadata={
+            "help": "Let action_std_bounds differ from the bounds the checkpoint carries; the standard deviation the "
+            "rollouts were sampled at must stay as it was either way."
         },
     )
     remove_unused_columns: bool = field(
@@ -188,6 +218,9 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
             )
         require_finite(owner, gt=0, le=1, discount=self.discount)
         require_finite(owner, ge=0, le=1, gae_lambda=self.gae_lambda)
+        require_finite(owner, ge=0, advantage_std_floor=self.advantage_std_floor)
+        if self.action_std is not None:
+            require_finite(owner, gt=0, action_std=self.action_std)
         require_finite(
             owner,
             gt=0,
@@ -198,6 +231,8 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
         if self.value_learning_rate is not None:
             require_finite(owner, gt=0, value_learning_rate=self.value_learning_rate)
         reject_non_default_args(owner, self, *(_VALUE_ONLY if self.advantage_estimator == "group" else _GROUP_ONLY))
+        if self.scale_rewards == "none":
+            reject_non_default_args(f"{owner} with scale_rewards: none", self, "advantage_std_floor")
         if self.action_std_bounds is not None:
             low, high = self.action_std_bounds if len(self.action_std_bounds) == 2 else (0, -1)
             if not 0 < low <= high:

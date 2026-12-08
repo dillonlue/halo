@@ -24,6 +24,7 @@ from halo.robotics.rl.recorded_likelihoods import (
     gem4_action_logprobs,
     prepare_recorded,
     recorded_numerics,
+    sampled_action_std,
     sampled_decisions,
 )
 from halo.robotics.rl.rollout_groups import group_rollouts
@@ -83,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
             action_bounds=action_bounds,
             proprio_bounds=proprio_bounds,
             device=args.device,
+            action_std=sampled_action_std(store),
             **(
                 {"max_batch": 1}
                 if numerics is None

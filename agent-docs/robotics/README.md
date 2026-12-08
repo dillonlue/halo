@@ -237,8 +237,9 @@ Gaps the adapter leaves open:
 
 ### Stochastic head
 
-`StateIndependentGaussian` holds one learned log standard deviation per action dimension (`action_std_init`, 0.1 in
-normalized units). The forward returns the regressed mean by default. With `sample=True` it also returns a draw,
+`StateIndependentGaussian` holds one log standard deviation per action dimension (`action_std_init`, 0.1 in
+normalized units), which RL holds at a configured exploration standard deviation (`Gem4Policy.set_action_std`,
+[RL → Exploration](rl.md#exploration)). The forward returns the regressed mean by default. With `sample=True` it also returns a draw,
 detached, and its per-element log-densities, whose gradient reaches the mean and the log standard deviation. With `actions`, it returns their log-densities beside the masked L1 loss.
 Densities are computed in fp32 whatever the policy's dtype (`gaussian_log_density`). Every output also carries
 `action_log_std`, the fp32 log standard deviation computed in the forward, so a trainer scores a recorded sample

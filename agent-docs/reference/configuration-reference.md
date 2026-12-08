@@ -479,6 +479,7 @@ The class also overrides four `TrainingArguments` defaults: `learning_rate=1e-6`
 | `clip_epsilon_low` | `float` | `0.2` | The ratio's lower clip, `1 - epsilon`; in `(0, 1)`. |
 | `clip_epsilon_high` | `float` | `0.2` | The ratio's upper clip, `1 + epsilon`; `> 0`. |
 | `scale_rewards` | `"group" \| "batch" \| "none"` | `"group"` | Divisor of the group advantages. Refused off its default under `value`. |
+| `advantage_std_floor` | `float` | `0.1` | Least standard deviation, in reward units, that divides the group advantages, `>= 0`; `0` divides by the standard deviation alone. Refused off its default under `value` or `scale_rewards: none`. |
 | `drop_tied_groups` | `bool` | `True` | Train only on groups whose rewards differ; a run whose groups all tie raises. Refused off its default under `value`. |
 | `discount` | `float` | `0.99` | GAE's gamma, in `(0, 1]`: per executed step under `discount_unit: primitive_step`, so it sets the horizon in steps ([PPO targets](../robotics/rl.md#ppo-targets)). Refused off its default under `group`. |
 | `discount_unit` | `"primitive_step" \| "decision"` | `"primitive_step"` | `primitive_step`: gamma per executed environment step, so a decision of `m` steps discounts its steps' rewards within it and the next decision's value by gamma^m. `decision`: gamma once per decision. Refused off its default under `group`. |
@@ -488,7 +489,10 @@ The class also overrides four `TrainingArguments` defaults: `learning_rate=1e-6`
 | `value_clip` | `float` | `0.2` | How far a value estimate may move from its pre-update value in the loss, `> 0`. Refused off its default under `group`. |
 | `value_huber_delta` | `float` | `10.0` | Huber threshold of the value loss, `> 0`. Refused off its default under `group`. |
 | `value_learning_rate` | `float \| None` | `None` | Learning rate of the value head, in optimizer groups of its own, `> 0`; unset trains it at `learning_rate`. Refused off its default under `group`. |
-| `action_std_bounds` | `list[float] \| None` | `None` | `[low, high]` the Gaussian's standard deviation is held in, saved with the policy; unset leaves it free. |
+| `action_std` | `float \| None` | `None` | The Gaussian's exploration standard deviation on every action dimension, `> 0`, which the rollouts must have been sampled at; unset takes the one their sampling settings name, else the checkpoint's ([Exploration](../robotics/rl.md#exploration)). |
+| `action_std_trainable` | `bool` | `False` | Train the log standard deviation with the policy, clamped into `action_std_bounds` and weight-decayed; unset holds it at the exploration standard deviation. |
+| `action_std_bounds` | `list[float] \| None` | `None` | `[low, high]` the Gaussian's standard deviation is clamped into, saved with the policy; unset leaves it free. Bounds that move the standard deviation the rollouts were sampled at raise. |
+| `allow_action_std_bounds_change` | `bool` | `False` | Let `action_std_bounds` differ from the bounds the checkpoint carries. |
 | `remove_unused_columns` | `bool` | `False` | Must stay False: the collator reads the rows' frame paths and instruction. |
 
 ## EmbeddingConfig

@@ -62,6 +62,20 @@ def recorded_numerics(trajectories: Iterable[RobotTrajectory]) -> dict[str, Any]
     return next(iter(recorded.values()), None)
 
 
+def sampled_action_std(trajectories: Iterable[RobotTrajectory]) -> float | None:
+    """The exploration standard deviation the decisions' sampling settings name (``action_std``), which a GEM-4
+    policy sets before rescoring them, or None when they name none. Raises when they name different ones."""
+    named = {
+        decision.output.sampling.get("action_std") for trajectory in trajectories for decision in trajectory.decisions
+    }
+    if len(named) > 1:
+        raise ValueError(
+            f"the decisions were sampled at different action_std settings {sorted(named, key=str)}; rescore the "
+            "rollouts of each setting apart"
+        )
+    return next(iter(named), None)
+
+
 def sampled_decisions(
     trajectory: RobotTrajectory, tensors: TensorStore | None = None
 ) -> list[tuple[PolicyDecision, torch.Tensor]]:

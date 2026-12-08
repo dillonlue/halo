@@ -11,6 +11,7 @@ import math
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 from torch.distributions import Normal, kl_divergence
@@ -27,8 +28,16 @@ from halo.robotics.policies.gem4.processing import Gem4Rows, build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA
 from halo.robotics.policies.policy_base import DecisionContext
+from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator, verify_behavior_policy
-from halo.robotics.rl.recorded_likelihoods import recorded_numerics
+from halo.robotics.rl.recorded_likelihoods import (
+    gem4_action_logprobs,
+    prepare_recorded,
+    recorded_numerics,
+    sampled_action_std,
+)
+from halo.robotics.rl.rollout_groups import group_rollouts
+from halo.robotics.rollouts.policy_loading import load_gem4_policy
 from halo.robotics.rollouts.policy_workers import Gem4ModelWorker
 from halo.trainers.continuous_policy.behavior_snapshot import (
     SNAPSHOT_FILE,
@@ -44,7 +53,7 @@ from halo.trainers.continuous_policy.trainer import (
     trajectory_unit_weights,
 )
 from halo.trainers.continuous_policy.value_targets import attach_value_targets, generalized_advantages
-from tests.common.gem4_policy import PROMPT_WORDS, robocasa_tiny_gem4_config
+from tests.common.gem4_policy import PROMPT_WORDS, build_tiny_robocasa_gem4, robocasa_tiny_gem4_config
 from tests.common.gem4_rollouts import build_rollout_policy, build_rollout_source, record_gem4_rollouts
 from tests.common.repo import load_script_module
 from tests.common.tiny_models import word_level_tokenizer
@@ -53,6 +62,8 @@ VERSION = 3
 # The worker's sampling batch and the update's per-device batch, which must match.
 BATCH = 4
 SCRIPT = load_script_module("scripts/training/robocasa_gem4_rl.py")
+COLLECT = load_script_module("scripts/robocasa/collect_rollouts.py")
+ROUNDS = load_script_module("scripts/robocasa/rl_rounds.py")
 
 
 @pytest.fixture
@@ -491,7 +502,8 @@ def test_a_checkpoint_swap_and_a_dtype_change_are_refused_before_any_step(record
     bf16 = copy.deepcopy(model).to(torch.bfloat16)
     # The dtype is a numerics setting: the weights rounded to bf16 name one checkpoint whatever they load in.
     assert gem4_fingerprints(bf16, tokenizer, *bounds) == gem4_fingerprints(model, tokenizer, *bounds)
-    with pytest.raises(ValueError, match=r"\['dtype'\] differ"):
+    # bf16 also rounds the log std, so the exploration std the numerics carry differs too.
+    with pytest.raises(ValueError, match=r"\['action_std', 'dtype'\] differ"):
         verify_behavior_policy(
             store, gem4_fingerprints(model, tokenizer, *bounds), gem4_numerics(bf16, batch_size=BATCH), required=True
         )
@@ -598,6 +610,7 @@ def test_a_sampling_worker_forward_holds_max_batch_rows_and_records_its_numerics
         "attn_implementation": {"text": "sdpa", "vision": "sdpa"},
         "batch_size": BATCH,
         "fp32_action_decoder": False,
+        "action_std": pytest.approx([0.1] * 12),
     }
     assert trajectory.provenance["inference"] == worker.numerics
 
@@ -682,9 +695,10 @@ def test_a_snapshot_refuses_rows_or_settings_it_was_not_computed_for(recorded, t
         restore_behavior_snapshot(copy.deepcopy(rows), run_dir, snapshot_settings(config))
 
 
-@pytest.mark.parametrize("changed", [{"truncation": "terminal"}, {"discount_unit": "decision"}])
+@pytest.mark.parametrize("changed", [{"truncation": "terminal"}, {"discount_unit": "decision"}, {"action_std": 0.2}])
 def test_a_snapshot_refuses_a_resume_under_other_ppo_targets(recorded, tmp_path, changed):
-    """The frozen returns and advantages depend on how GAE ends a cut rollout and on what gamma counts."""
+    """The frozen returns and advantages depend on how GAE ends a cut rollout and on what gamma counts, and the
+    frozen densities on the exploration std."""
     store, policy, model, tokenizer = recorded
     model.attach_value_head()
     config = _config(tmp_path, advantage_estimator="value")
@@ -1018,6 +1032,253 @@ def test_the_value_head_and_std_bounds_survive_a_save_and_clamp_sampling(tmp_pat
         model.value_head.state_dict().items(), loaded.value_head.state_dict().values(), strict=True
     ):
         assert torch.equal(saved, restored), name
+
+
+@pytest.mark.parametrize("trainable", [False, True])
+def test_the_update_holds_the_exploration_std_unless_it_is_trainable(recorded, tmp_path, trainable):
+    """The Gaussian baseline learns the mean at a fixed exploration std; action_std_trainable trains the log std with
+    the policy again, as Adam's first step at the learning rate shows."""
+    store, policy, model, tokenizer = recorded
+    config = _config(tmp_path, learning_rate=1e-4, max_grad_norm=0.0, action_std_trainable=trainable)
+    SCRIPT._hold_sampled_std(model, config, list(store), resumed=False)
+    before = model.action_distribution.log_std.detach().clone()
+    _trainer(model, tokenizer, _rows(store, policy, config), config).train()
+    moved = (model.action_distribution.log_std - before).abs()
+    if trainable:
+        torch.testing.assert_close(moved, torch.full_like(moved, 1e-4), rtol=1e-2, atol=0)
+    else:
+        assert not model.action_distribution.log_std.requires_grad and not moved.any()
+
+
+def test_a_std_floor_keeps_shaping_noise_from_becoming_full_size_advantages(recorded, tmp_path):
+    """Groups of two differing only by a small shaping term: z-scoring divides each spread by itself and hands out
+    advantages near 1/sqrt(2), where a floor of 0.1 under the std leaves |r0 - r1| / 2 / 0.1001."""
+    store, policy, _, _ = recorded
+    weights = {"action_smoothness": 1e-2}
+    spreads = [
+        abs(episode_reward(first, weights) - episode_reward(second, weights))
+        for first, second in group_rollouts(store)
+    ]
+    floored = _rows(store, policy, _config(tmp_path), **weights)
+    unfloored = _rows(store, policy, _config(tmp_path, advantage_std_floor=0.0), **weights)
+    # Rows run rollout by rollout, three decisions each, a group's two members in turn.
+    by_member = [[abs(row["advantages"]) for row in rows[::3]] for rows in (floored, unfloored)]
+    expected_floored = [spread / 2 / (0.1 + 1e-4) for spread in spreads for _ in range(2)]
+    expected_unfloored = [spread / 2 / (spread / math.sqrt(2) + 1e-4) for spread in spreads for _ in range(2)]
+    assert by_member[0] == pytest.approx(expected_floored, rel=1e-4)
+    assert max(by_member[0]) < 0.02
+    assert by_member[1] == pytest.approx(expected_unfloored, rel=1e-4)
+
+
+def test_native_success_is_reported_apart_from_the_shaping_reward(recorded):
+    trajectories = list(recorded[0])
+    metrics = SCRIPT._reward_metrics(trajectories, {"task_success": 1.0, "action_smoothness": 2.0})
+    smoothness = [
+        -np.abs(np.diff(np.asarray([t.executed_action for t in trajectory.transitions]), axis=0)).mean()
+        for trajectory in trajectories
+    ]
+    assert metrics["native_success_rate"] == 0.5
+    assert metrics["shaping_reward"] == pytest.approx(2 * np.mean(smoothness))
+    assert metrics["episode_reward"] == pytest.approx(0.5 + 2 * np.mean(smoothness))
+
+
+@pytest.mark.parametrize(
+    ("carried", "sampled_std", "asked", "allow", "refusal"),
+    [
+        (None, 0.1, [0.08, 0.16], False, None),
+        (None, 0.079, [0.08, 0.16], False, "move the standard deviation"),
+        ((0.08, 0.16), 0.1, [0.05, 0.2], False, "allow_action_std_bounds_change"),
+        ((0.08, 0.16), 0.1, [0.05, 0.2], True, None),
+        ((0.08, 0.16), 0.2, [0.08, 0.3], True, "move the standard deviation"),
+    ],
+    ids=["first-bounds", "outside", "changed", "changed-allowed", "changed-moves-std"],
+)
+def test_std_bounds_hold_across_rounds_and_never_move_the_sampled_std(
+    tmp_path, carried, sampled_std, asked, allow, refusal
+):
+    """A raw std of 0.2 under [0.08, 0.16] sampled at 0.16; wider bounds [0.08, 0.3] would score it at 0.2."""
+    model = Gem4Policy(robocasa_tiny_gem4_config())
+    if carried is not None:
+        model.apply_action_std_bounds(carried)
+    model.set_action_std(sampled_std)
+    sampled = model.action_distribution.effective_log_std()
+    config = _config(tmp_path, action_std_bounds=asked, allow_action_std_bounds_change=allow)
+    if refusal is not None:
+        with pytest.raises(ValueError, match=refusal):
+            SCRIPT._hold_sampled_std(model, config, [], resumed=False)
+        return
+    SCRIPT._hold_sampled_std(model, config, [], resumed=False)
+    assert model.config.action_std_bounds == tuple(asked)
+    assert torch.equal(model.action_distribution.effective_log_std(), sampled)
+
+
+def test_rollouts_sampled_at_a_set_std_name_it_and_rescore_at_it(tmp_path):
+    """The worker samples at the std its sampling settings name and refuses one its policy does not hold. The same
+    weights rescore the recorded densities once the update sets that std, which a resumed update leaves to its
+    checkpoint, and an action_std naming another std is refused. The recorded numerics carry the std, so a policy
+    left at another one fails the behavior check."""
+    store, demonstration = build_rollout_source(tmp_path)
+    policy = build_rollout_policy(store, demonstration, "gem4:tiny")
+    tokenizer = word_level_tokenizer(PROMPT_WORDS)
+    torch.manual_seed(0)
+    model = Gem4Policy(robocasa_tiny_gem4_config())
+    fresh = Gem4Policy(robocasa_tiny_gem4_config())
+    fresh.load_state_dict(model.state_dict())
+    model.set_action_std(0.2)
+    worker = Gem4ModelWorker(model, tokenizer, policy_version=VERSION, max_batch=BATCH)
+    record_gem4_rollouts(store, demonstration, policy, worker, groups=1, group_size=2, action_std=0.2)
+    assert sampled_action_std(store) == 0.2
+    assert recorded_numerics(store)["action_std"] == pytest.approx([0.2] * 12)
+    trajectory = next(iter(store))
+    decision = trajectory.decisions[0]
+    recorded_densities = torch.tensor(decision.output.action_log_probs)
+    prepared = prepare_recorded(policy, trajectory, decision)
+    fresh.eval()
+
+    def gap() -> float:
+        with torch.no_grad():
+            scored = gem4_action_logprobs(fresh, tokenizer, prepared, decision.output.policy_actions, BATCH)
+        return float((scored - recorded_densities).abs().max())
+
+    assert gap() > 0.1
+    with pytest.raises(ValueError, match="action_std 0.2"):
+        Gem4ModelWorker(fresh, tokenizer, policy_version=VERSION).act_batch(
+            [prepared.payload], {"temperature": 1.0, "action_std": 0.2}
+        )
+    with pytest.raises(ValueError, match=r"differ"):
+        verify_behavior_policy(store, None, gem4_numerics(fresh, batch_size=BATCH), required=True)
+    SCRIPT._hold_sampled_std(fresh, _config(tmp_path), list(store), resumed=True)
+    assert gap() > 0.1
+    with pytest.raises(ValueError, match="action_std asks for 0.3"):
+        SCRIPT._hold_sampled_std(fresh, _config(tmp_path, action_std=0.3), list(store), resumed=False)
+    SCRIPT._hold_sampled_std(fresh, _config(tmp_path, action_std=0.2), list(store), resumed=False)
+    assert gap() < 1e-4
+    verify_behavior_policy(store, None, gem4_numerics(fresh, batch_size=BATCH), required=True)
+
+
+def test_an_action_std_the_unnamed_rollouts_were_not_sampled_at_is_refused(recorded, tmp_path):
+    """Rollouts that name no std were sampled at the checkpoint's own, which action_std must then name."""
+    store, _, model, _ = recorded
+    with pytest.raises(ValueError, match="action_std asks for 0.2"):
+        SCRIPT._hold_sampled_std(model, _config(tmp_path, action_std=0.2), list(store), resumed=False)
+    model.set_action_std(0.2)
+    SCRIPT._hold_sampled_std(model, _config(tmp_path, action_std=0.2), list(store), resumed=False)
+
+
+def test_the_loader_samples_at_the_std_it_is_given_in_bf16(recorded, tmp_path):
+    store, policy, _, _ = recorded
+    checkpoint = str(build_tiny_robocasa_gem4(tmp_path / "checkpoint"))
+    bounds = {"action_bounds": policy.action_bounds, "proprio_bounds": policy.proprio_bounds}
+    _, worker = load_gem4_policy(checkpoint, store.images, device="cpu", action_std=0.2, **bounds)
+    log_std = worker.model.action_distribution.log_std
+    assert log_std.dtype == torch.bfloat16
+    assert torch.equal(log_std, torch.full_like(log_std, math.log(0.2)))
+    _, kept = load_gem4_policy(checkpoint, store.images, device="cpu", **bounds)
+    assert torch.equal(kept.model.action_distribution.log_std, torch.full_like(log_std, math.log(0.1)))
+
+
+def test_the_gem4_worker_reads_temperature_as_its_mode_alone(recorded):
+    store, policy, model, tokenizer = recorded
+    trajectory = next(iter(store))
+    prepared = prepare_recorded(policy, trajectory, trajectory.decisions[0])
+    worker = Gem4ModelWorker(model, tokenizer, policy_version=VERSION)
+    assert worker.act_batch([prepared.payload], {"temperature": 0.0})[0]["log_probs"] is None
+    assert worker.act_batch([prepared.payload], {"temperature": 1.0, "seed": 1})[0]["log_probs"] is not None
+    with pytest.raises(ValueError, match="scale neither"):
+        worker.act_batch([prepared.payload], {"temperature": 0.5})
+
+
+def _collect_argv(tmp_path, *extra) -> list[str]:
+    return [
+        "--policy",
+        "gem4",
+        "--model",
+        str(tmp_path / "checkpoint"),
+        "--task",
+        "CloseFridge",
+        "--horizon",
+        "10",
+        "--sim-endpoints",
+        "http://127.0.0.1:9",
+        "--store",
+        str(tmp_path / "store"),
+        *extra,
+    ]
+
+
+class _Loaded(Exception):
+    """Raised by a stand-in loader once it has seen what the script asks it for."""
+
+
+@pytest.mark.parametrize(
+    ("extra", "refusal"),
+    [
+        (("--temperature", "0.5"), "scale neither"),
+        (("--temperature", "0", "--gem4-action-std", "0.2"), "needs --temperature 1"),
+        (("--temperature", "1", "--gem4-action-std", "-0.2"), "above 0"),
+        (("--temperature", "1", "--gem4-action-std", "0.2", "--policy", "chat"), "give --policy gem4"),
+        (("--temperature", "1", "--gem4-action-std", "0.2"), None),
+    ],
+    ids=["temperature", "std-off-sampling", "std-negative", "std-on-chat", "std-reaches-the-loader"],
+)
+def test_collect_rollouts_samples_gem4_at_temperature_1_and_the_std_it_is_given(monkeypatch, tmp_path, extra, refusal):
+    asked = {}
+
+    def load(*_args, **kwargs):
+        asked.update(kwargs)
+        raise _Loaded
+
+    monkeypatch.setattr(COLLECT, "load_gem4_policy", load)
+    monkeypatch.setattr(COLLECT, "load_chat_policy", load)
+    if refusal is not None:
+        with pytest.raises(SystemExit, match=refusal):
+            COLLECT.main(_collect_argv(tmp_path, *extra))
+        assert not asked
+        return
+    with pytest.raises(_Loaded):
+        COLLECT.main(_collect_argv(tmp_path, *extra))
+    assert asked["action_std"] == 0.2
+
+
+def _rounds_flags(tmp_path, recipe: str, *extra) -> list[str]:
+    path = tmp_path / "recipe.yaml"
+    path.write_text(recipe)
+    flags = ["--config", str(path), "--model", "m", "--out", str(tmp_path), "--task", "CloseFridge"]
+    return [*flags, "--episodes", "1", "--group-size", "2", "--horizon", "10", *extra]
+
+
+@pytest.mark.parametrize(
+    ("recipe", "flag", "std"),
+    [("advantage_estimator: group\n", "0.2", 0.2), ("action_std: 0.15\n", None, 0.15)],
+    ids=["flag", "recipe"],
+)
+def test_rl_rounds_sample_at_temperature_1_and_round_0_alone_at_its_std(monkeypatch, tmp_path, recipe, flag, std):
+    commands = []
+
+    def run(script, command):
+        commands.append(command)
+        return json.dumps({"event": "summary"})
+
+    monkeypatch.setattr(ROUNDS, "_run", run)
+    monkeypatch.setattr(ROUNDS, "_newest", lambda round_dir: str(round_dir / "policy" / "checkpoint-1"))
+    ROUNDS.main(_rounds_flags(tmp_path, recipe, "--rounds", "2", *(["--action-std", flag] if flag else [])))
+    collects = [command for command in commands if str(ROUNDS.COLLECT) in command]
+    marked = [("--temperature=1" in c, f"--gem4-action-std={std}" in c) for c in collects]
+    assert marked == [(True, True), (True, False)]
+
+
+@pytest.mark.parametrize(
+    ("recipe", "extra"),
+    [
+        ("advantage_estimator: group\n", ("--first-round", "1", "--action-std", "0.2")),
+        ("action_std: 0.15\n", ("--action-std", "0.2")),
+        ("action_std_bounds: [0.08, 0.16]\n", ("--action-std", "0.2")),
+    ],
+    ids=["resumed", "recipe-differs", "clamped"],
+)
+def test_rl_rounds_refuse_a_round_0_std_the_update_would_refuse(tmp_path, recipe, extra):
+    with pytest.raises(SystemExit):
+        ROUNDS.parse_args(_rounds_flags(tmp_path, recipe, "--rounds", "2", *extra))
 
 
 if __name__ == "__main__":

@@ -44,11 +44,13 @@ sampling setting. An episode cancelled while its decision waits drops only its o
   `top_p=1` a sampled step must score as the logits over the temperature, or it raises: a logits processor the
   checkpoint's `generation_config` switches on (`repetition_penalty`, `min_p`, ...) would leave the trainer
   rescoring another distribution.
-- `Gem4ModelWorker` runs GEM-4-VLA's forward over the batch: the mean chunk at temperature 0, else a draw from its
-  Gaussian with per-element log-densities. A sampling forward always holds `max_batch` rows
+- `Gem4ModelWorker` runs GEM-4-VLA's forward over the batch: the mean chunk at temperature 0, a draw from its
+  Gaussian with per-element log-densities at 1, and a refusal at any other temperature
+  ([RL → Exploration](rl.md#exploration)). A sampling forward always holds `max_batch` rows
   (`collect_rollouts.py --gem4-batch-size`, 8 by default), its padding repeating the last decision, because the
   batch shape rounds the bf16 mean and an update rescores each sample at one shape. The worker's `numerics` (dtype,
-  each tower's attention kernel, batch size, `fp32_action_decoder`) go into every rollout's provenance as
+  each tower's attention kernel, batch size, `fp32_action_decoder`, exploration standard deviation) go into every
+  rollout's provenance as
   `inference`, and each sampled output names the policy's `PolicyFingerprints`
   ([RL → The policy update](rl.md#the-policy-update)).
 

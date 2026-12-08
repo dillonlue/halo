@@ -83,16 +83,20 @@ def load_gem4_policy(
     max_batch: int = 8,
     growth_seed: int = 0,
     fp32_action_decoder: bool = False,
+    action_std: float | None = None,
 ) -> tuple[Gem4RobotPolicy, Gem4ModelWorker]:
     """A fine-tuned checkpoint, a Hub one at ``revision``, normalizes with the bounds its config carries; the release
     carries none, so it takes ``action_bounds`` and ``proprio_bounds``. Bounds passed beside carried ones must equal
-    them. ``fp32_action_decoder`` turns the checkpoint's fp32 action decoders on; the policy records the fingerprints
-    of what it loaded on every sampled output."""
+    them. ``fp32_action_decoder`` turns the checkpoint's fp32 action decoders on, and ``action_std`` sets the standard
+    deviation every action dimension samples at, None keeping the checkpoint's; the policy records the fingerprints of
+    what it loaded on every sampled output."""
     if (action_bounds is None) != (proprio_bounds is None):
         raise ValueError("load_gem4_policy takes action_bounds and proprio_bounds together, or neither")
     model = load_robocasa_gem4(
         checkpoint, device=device, dtype=torch.bfloat16, revision=revision, growth_seed=growth_seed
     )
+    if action_std is not None:
+        model.set_action_std(action_std)
     given = None if action_bounds is None else (action_bounds, proprio_bounds)
     carried = model.config.robocasa_bounds
     if carried is not None:

@@ -189,9 +189,11 @@ def gem4_inputs(model, tokenizer, payloads: list[dict[str, Any]]) -> dict[str, t
 
 
 class Gem4ModelWorker(PolicyWorkerBase):
-    """GEM-4-VLA answering a batch of decisions in one forward: the mean chunk at temperature 0, else a sample from
-    its Gaussian with per-element log-densities. A sampling forward always holds ``max_batch`` rows, the shape an
-    update scores the samples at, its padding repeating the last decision."""
+    """GEM-4-VLA answering a batch of decisions in one forward. Temperature is its mode: 0 decodes the mean chunk, 1
+    draws from its Gaussian at the policy's exploration standard deviation, with per-element log-densities. Any other
+    temperature raises, as do sampling settings naming an ``action_std`` the policy does not hold. A sampling forward
+    always holds ``max_batch`` rows, the shape an update scores the samples at, its padding repeating the last
+    decision."""
 
     def __init__(self, model, tokenizer, *, policy_version: int, **batching):
         super().__init__(policy_version=policy_version, **batching)
@@ -206,8 +208,21 @@ class Gem4ModelWorker(PolicyWorkerBase):
     def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
         if len(payloads) > self.max_batch:
             raise ValueError(f"Gem4ModelWorker answers at most max_batch={self.max_batch} decisions per forward")
+        temperature = sampling.get("temperature", 0.0)
+        if temperature not in (0, 1):
+            raise ValueError(
+                f"Gem4ModelWorker decodes the mean at temperature 0 and samples the policy's Gaussian at 1; temperature "
+                f"{temperature} would scale neither. Set the exploration standard deviation with "
+                "load_gem4_policy(action_std=...) instead"
+            )
+        if "action_std" in sampling and not self.model.holds_action_std(sampling["action_std"]):
+            log_std = self.model.action_distribution.log_std.float().tolist()
+            raise ValueError(
+                f"the sampling settings name action_std {sampling['action_std']}, but the policy's log standard "
+                f"deviations are {log_std}: load it with load_gem4_policy(action_std=...)"
+            )
         device = self.model.device
-        sample = sampling.get("temperature", 0.0) > 0
+        sample = temperature == 1
         generator = None
         if sampling.get("seed") is not None:
             generator = torch.Generator(device=device).manual_seed(int(sampling["seed"]))

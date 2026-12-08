@@ -31,6 +31,7 @@ SNAPSHOT_SETTINGS = (
     "discount_unit",
     "gae_lambda",
     "truncation",
+    "action_std",
     "action_std_bounds",
     "old_log_prob_source",
     "behavior_correction",

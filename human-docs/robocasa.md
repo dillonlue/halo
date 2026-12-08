@@ -121,7 +121,7 @@ halo run robocasa/rl-update-check --policy chat --model <checkpoint> --store rol
     --reward valid_outputs=1 --reward task_success=1 --trainable "embed_tokens|lm_head"
 ```
 
-Both read rollouts sampled at a temperature above 0, collected with `--group-size`. The first command reports how
+Both read rollouts sampled at a temperature above 0, exactly 1 for GEM-4, collected with `--group-size`. The first command reports how
 far the trainer's log-likelihoods are from the inference worker's. The second takes one GRPO update and fails unless
 it moves the policy toward its advantages. For GEM-4, train `--trainable "action_distribution|action_decoder"` with
 `--reward action_smoothness=1 --reward task_success=1`.

@@ -57,10 +57,12 @@ def record_gem4_rollouts(
     groups: int,
     group_size: int,
     seed: int = 0,
+    action_std: float | None = None,
 ) -> list[RobotTrajectory]:
     """``groups`` episodes of ``group_size`` rollouts each, written to ``store``. Every member replays the
     demonstration's observations with its own sampled chunks and stops on its last observation; even members succeed
-    and odd ones run out the horizon, so every group's rewards differ."""
+    and odd ones run out the horizon, so every group's rewards differ. ``action_std`` names the exploration standard
+    deviation the worker's policy samples at in every decision's sampling settings."""
     chunk = worker.model.config.action_chunk_len
     steps = len(demonstration.transitions)
     spec = demonstration.action_spec
@@ -82,6 +84,8 @@ def record_gem4_rollouts(
                 )
                 prepared = policy.prepare(context)
                 sampling = {"temperature": 1.0, "seed": seed + 1000 * group + 100 * member + index}
+                if action_std is not None:
+                    sampling["action_std"] = action_std
                 raw = worker.act_batch([prepared.payload], sampling)[0]
                 output = policy.interpret(prepared, raw, policy_version=worker.policy_version, sampling=sampling)
                 executed = min(chunk, steps - start)
