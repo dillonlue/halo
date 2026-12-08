@@ -179,8 +179,8 @@ def _write_episode_cohort(data_dir: Path, _model: str) -> None:
 
 
 def _behavior_snapshot_checks(output_dir: Path, resumed_stdout: str) -> dict[str, bool]:
-    """Whether the resume restored the behavior snapshot: rescoring the rows with the checkpoint's weights would log
-    the resumed step's ratio at 1 and its approx KL at 0."""
+    """Whether the resume restored the behavior snapshot. Rescoring the rows with the checkpoint's weights would fail
+    the parity gate under the worker's denominator, and under the trainer's log the resumed step's approx KL at 0."""
     resumed_step = logged_steps(checkpoint_dir(output_dir, RESUMED_STEPS))[-1]
     return {
         "resume_restores_the_behavior_snapshot": RESTORED_LOG in resumed_stdout,
@@ -250,7 +250,11 @@ CASES: dict[str, EntryScriptCase] = {
         None,
         export=Gem4Policy,
         data_fields=_rollout_fields,
-        write_data=write_recorded_rollouts,
+        write_data=lambda data_dir, model: write_recorded_rollouts(
+            data_dir,
+            model,
+            batch_size=yaml.safe_load(recipe_path("robocasa-gem4-rl").read_text())["per_device_train_batch_size"],
+        ),
         build_model=build_tiny_robocasa_gem4,
         base=Gem4Policy,
         resume_checks=_behavior_snapshot_checks,

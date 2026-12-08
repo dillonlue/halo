@@ -125,9 +125,10 @@ async def run_policy_episode(
     feedback_hook: FeedbackHook | None = None,
 ) -> RobotTrajectory:
     """One episode on ``session``; the trajectory's provenance records ``simulator_identity``, the identity of the
-    simulator the session runs on. Each decision's context holds, and its ``feedback_indices`` list, the corrections
-    the policy's class shows (:meth:`RobotPolicyBase.resolve_shown_feedback`). Raises before the hook's first call for
-    a ``feedback_hook`` the policy does not read."""
+    simulator the session runs on, and the worker's ``numerics`` as ``inference`` where it declares them. Each
+    decision's context holds, and its ``feedback_indices`` list, the corrections the policy's class shows
+    (:meth:`RobotPolicyBase.resolve_shown_feedback`). Raises before the hook's first call for a ``feedback_hook`` the
+    policy does not read."""
     if feedback_hook is not None:
         reject_unread_feedback(type(policy))
     spec = policy.action_spec
@@ -212,6 +213,7 @@ async def run_policy_episode(
             "settings": _settings_record(settings),
             "simulator": simulator_identity,
             "embodiment_adapter": policy.embodiment_adapter,
+            **({} if worker.numerics is None else {"inference": worker.numerics}),
         },
     )
 

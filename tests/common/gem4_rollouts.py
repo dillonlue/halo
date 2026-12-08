@@ -6,17 +6,16 @@ import hashlib
 from pathlib import Path
 
 import numpy as np
+import torch
 
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.robocasa_demonstrations import build_demonstration
-from halo.robotics.policies.gem4.checkpoints import load_gem4_tokenizer
-from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.policies.policy_base import DecisionContext
-from halo.robotics.rollouts.policy_loading import demonstration_arrays, write_gem4_bounds
+from halo.robotics.rollouts.policy_loading import demonstration_arrays, load_gem4_policy, write_gem4_bounds
 from halo.robotics.rollouts.policy_workers import Gem4ModelWorker
-from halo.robotics.schema import PolicyDecision, RobotTrajectory, RobotTransition, Termination
+from halo.robotics.schema import PolicyDecision, PolicyFingerprints, RobotTrajectory, RobotTransition, Termination
 from tests.common.robocasa_exports import build_export, write_export
 
 # A simulator identity as the rollout loop records it from the server an episode ran on.
@@ -33,9 +32,20 @@ def build_rollout_source(root: Path, *, length: int = 10) -> tuple[TrajectorySto
     return store, demonstration
 
 
-def build_rollout_policy(store: TrajectoryStore, demonstration: RobotTrajectory, policy_id: str) -> Gem4RobotPolicy:
+def build_rollout_policy(
+    store: TrajectoryStore,
+    demonstration: RobotTrajectory,
+    policy_id: str,
+    fingerprints: PolicyFingerprints | None = None,
+) -> Gem4RobotPolicy:
     action_bounds, proprio_bounds = robocasa_bounds(*demonstration_arrays([demonstration]))
-    return Gem4RobotPolicy(policy_id, store.images, action_bounds=action_bounds, proprio_bounds=proprio_bounds)
+    return Gem4RobotPolicy(
+        policy_id,
+        store.images,
+        action_bounds=action_bounds,
+        proprio_bounds=proprio_bounds,
+        fingerprints=fingerprints,
+    )
 
 
 def record_gem4_rollouts(
@@ -110,19 +120,32 @@ def record_gem4_rollouts(
                 decisions=tuple(decisions),
                 feedback=(),
                 initial_state_digest=start_digest,
-                provenance={"settings": {"history": 0}, "simulator": SIMULATOR_IDENTITY, "scene": episode.scene},
+                provenance={
+                    "settings": {"history": 0},
+                    "simulator": SIMULATOR_IDENTITY,
+                    "scene": episode.scene,
+                    "inference": worker.numerics,
+                },
             )
             store.write(rollout)
             rollouts.append(rollout)
     return rollouts
 
 
-def write_recorded_rollouts(root: Path, model: str) -> Path:
-    """A store at ``root/store`` of grouped rollouts the checkpoint at ``model`` recorded under that path, with the
-    bounds it sampled with: what a GEM-4 RL run from ``model`` reads."""
+def write_recorded_rollouts(root: Path, model: str, *, batch_size: int) -> Path:
+    """A store at ``root/store`` of grouped rollouts the checkpoint at ``model`` recorded under that path, through the
+    collection's own loader on the first GPU there is, sampling ``batch_size`` rows at a time, with the bounds it
+    sampled with: what a GEM-4 RL run from ``model`` at that batch size reads."""
     store, demonstration = build_rollout_source(root)
-    policy = build_rollout_policy(store, demonstration, f"gem4:{model}")
-    worker = Gem4ModelWorker(Gem4Policy.from_pretrained(model), load_gem4_tokenizer(model), policy_version=0)
+    action_bounds, proprio_bounds = robocasa_bounds(*demonstration_arrays([demonstration]))
+    policy, worker = load_gem4_policy(
+        model,
+        store.images,
+        device="cuda" if torch.cuda.is_available() else "cpu",
+        action_bounds=action_bounds,
+        proprio_bounds=proprio_bounds,
+        max_batch=batch_size,
+    )
     record_gem4_rollouts(store, demonstration, policy, worker, groups=2, group_size=2)
     write_gem4_bounds(store.root, policy.action_bounds, policy.proprio_bounds)
     return store.root

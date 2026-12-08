@@ -3,8 +3,9 @@
 
 For every sampled decision of the rollouts in ``--store``, a completion that decoded into no action included, rebuilds
 the decision's input from the trajectory (it must hash to the recorded digest and render the recorded prompt ids),
-recomputes the log-likelihood of the recorded output through the policy's training forward, and compares it with the
-log-likelihood the worker recorded. Fails when the largest gap exceeds ``--tolerance``."""
+recomputes the log-likelihood of the recorded output through the policy's training forward (a GEM-4 chunk at the
+worker's batch size), and compares it with the log-likelihood the worker recorded. Fails when the largest gap exceeds
+``--tolerance``."""
 
 import argparse
 import json
@@ -19,6 +20,7 @@ from halo.robotics.rl.recorded_likelihoods import (
     chat_token_logprobs,
     gem4_action_logprobs,
     prepare_recorded,
+    recorded_numerics,
     sampled_decisions,
 )
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
@@ -60,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         action_bounds, proprio_bounds = read_gem4_bounds(args.store / GEM4_BOUNDS_FILE)
+        # Scored at the batch size and decoder precision the worker sampled with; a store that recorded none, at one
+        # decision a forward, as its worker most often ran.
+        numerics = recorded_numerics(store)
         policy, worker = load_gem4_policy(
             args.model,
             store.images,
@@ -67,6 +72,11 @@ def main(argv: list[str] | None = None) -> int:
             action_bounds=action_bounds,
             proprio_bounds=proprio_bounds,
             device=args.device,
+            **(
+                {"max_batch": 1}
+                if numerics is None
+                else {"max_batch": numerics["batch_size"], "fp32_action_decoder": numerics["fp32_action_decoder"]}
+            ),
         )
     model = worker.model.eval()
     gaps = []
@@ -78,7 +88,9 @@ def main(argv: list[str] | None = None) -> int:
                 if args.policy == "chat":
                     scored = chat_token_logprobs(model, worker.processor, prepared, output.token_ids, output.sampling)
                 else:
-                    scored = gem4_action_logprobs(model, worker.tokenizer, prepared, output.policy_actions)
+                    scored = gem4_action_logprobs(
+                        model, worker.tokenizer, prepared, output.policy_actions, worker.max_batch
+                    )
                 gaps.append((scored.float().cpu().flatten() - recorded).abs())
     if not gaps:
         raise SystemExit(f"{args.store} holds no sampled decision with recorded log-likelihoods")

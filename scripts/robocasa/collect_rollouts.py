@@ -77,6 +77,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help=f"LIBERO adapter: how the scene frame is turned (default {LIBERO_FRAME_ORIENTATION}, upstream's)",
     )
     parser.add_argument("--gem4-scene-camera", default=None, help=f"GEM-4: scene camera (default {GEM4_SCENE_CAMERA})")
+    parser.add_argument(
+        "--gem4-batch-size",
+        type=int,
+        default=None,
+        help="GEM-4: rows of every sampling forward, the update's per_device_train_batch_size (default 8)",
+    )
+    parser.add_argument(
+        "--gem4-fp32-action-decoder",
+        action="store_true",
+        help="GEM-4: run the action decoders in fp32, which the update then runs too",
+    )
     simulators = parser.add_mutually_exclusive_group(required=True)
     simulators.add_argument(
         "--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch"
@@ -209,6 +220,8 @@ def _load_policy(args: argparse.Namespace, store: TrajectoryStore):
         device=args.device,
         scene_camera=_resolve_scene_camera(args),
         policy_version=args.policy_version,
+        fp32_action_decoder=args.gem4_fp32_action_decoder,
+        **({} if args.gem4_batch_size is None else {"max_batch": args.gem4_batch_size}),
     )
 
 
@@ -223,12 +236,17 @@ def _policy(args: argparse.Namespace, store: TrajectoryStore):
 
 
 def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], settings: RolloutSettings) -> None:
-    """Raises, before any model loads, for GEM-4 flags this run cannot honour: adapter and camera flags off GEM-4, the
-    orientation flag without the LIBERO adapter, that adapter beside bounds, a checkpoint other than the release, a
-    revision or sampling, and a camera some episode does not render."""
+    """Raises, before any model loads, for GEM-4 flags this run cannot honour: adapter, camera and sampling-forward
+    flags off GEM-4, the orientation flag without the LIBERO adapter, that adapter beside bounds, fp32 action decoders,
+    a checkpoint other than the release, a revision or sampling, and a camera some episode does not render."""
     libero = args.policy == "gem4" and args.gem4_adapter == "libero"
     if args.policy != "gem4" and args.gem4_adapter != "robocasa":
         raise SystemExit("--gem4-adapter chooses how a GEM-4 policy reads the robot; give --policy gem4")
+    if (args.policy != "gem4" or libero) and (args.gem4_batch_size is not None or args.gem4_fp32_action_decoder):
+        raise SystemExit(
+            "--gem4-batch-size and --gem4-fp32-action-decoder set how a GEM-4 policy samples on RoboCasa's row; give "
+            "--policy gem4 with --gem4-adapter robocasa"
+        )
     if args.policy != "gem4" and args.gem4_scene_camera is not None:
         raise SystemExit("--gem4-scene-camera picks the scene frame a GEM-4 policy reads; give --policy gem4")
     if args.gem4_scene_orientation is not None and not libero:

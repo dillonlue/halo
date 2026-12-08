@@ -45,7 +45,12 @@ sampling setting. An episode cancelled while its decision waits drops only its o
   checkpoint's `generation_config` switches on (`repetition_penalty`, `min_p`, ...) would leave the trainer
   rescoring another distribution.
 - `Gem4ModelWorker` runs GEM-4-VLA's forward over the batch: the mean chunk at temperature 0, else a draw from its
-  Gaussian with per-element log-densities.
+  Gaussian with per-element log-densities. A sampling forward always holds `max_batch` rows
+  (`collect_rollouts.py --gem4-batch-size`, 8 by default), its padding repeating the last decision, because the
+  batch shape rounds the bf16 mean and an update rescores each sample at one shape. The worker's `numerics` (dtype,
+  each tower's attention kernel, batch size, `fp32_action_decoder`) go into every rollout's provenance as
+  `inference`, and each sampled output names the policy's `PolicyFingerprints`
+  ([RL → The policy update](rl.md#the-policy-update)).
 
 `halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id at `--revision`
 or a checkpoint. GEM-4's release is grown by RoboCasa's domain row on load and takes its q01/q99 bounds from a split

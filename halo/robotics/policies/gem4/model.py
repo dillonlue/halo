@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 from transformers import PreTrainedModel
 from transformers import initialization as init
@@ -29,14 +30,23 @@ VALUE_HEAD_WIDTHS = (512, 256, 128)
 class Gem4PolicyOutput(ModelOutput):
     """``mean_actions`` is the regressed chunk ``[B, T, total_action_dim]`` in normalized units. ``loss`` is the
     masked L1 against ``actions`` when given; ``log_probs`` are per-element log-densities of ``actions``, or of
-    ``sampled_actions`` when the forward sampled. ``state_values`` is the value head's fp32 ``[B]`` estimate when the
-    policy has one."""
+    ``sampled_actions`` when the forward sampled. ``action_log_std`` is the Gaussian's fp32 ``[total_action_dim]`` log
+    standard deviation, computed in the forward, so a caller scores a sample against ``mean_actions`` outside a
+    sharded model. ``state_values`` is the value head's fp32 ``[B]`` estimate when the policy has one."""
 
     loss: torch.Tensor | None = None
     mean_actions: torch.Tensor | None = None
     sampled_actions: torch.Tensor | None = None
     log_probs: torch.Tensor | None = None
+    action_log_std: torch.Tensor | None = None
     state_values: torch.Tensor | None = None
+
+
+def _linears_at_input_dtype(module: nn.Sequential, x: torch.Tensor) -> torch.Tensor:
+    """``module`` over ``x``, each linear's weights cast to ``x``'s dtype."""
+    for layer in module:
+        x = F.linear(x, layer.weight.to(x.dtype), layer.bias.to(x.dtype)) if isinstance(layer, nn.Linear) else layer(x)
+    return x
 
 
 def _build_value_head(hidden: int) -> nn.Sequential:
@@ -195,9 +205,17 @@ class Gem4Policy(PreTrainedModel):
             soft_prompt_states=[h[:, layout.soft_prompt] for h in layers],
             task_mask=task_mask,
         )
-        mean = self.action_decoder(head_out, domain_id)
-        if self.extra_action_decoder is not None:
-            mean = torch.cat([mean, self.extra_action_decoder(head_out)], dim=-1)
+        if config.fp32_action_decoder:
+            # fp32 inputs and fp32 copies of the weights: the mean carries no bf16 rounding into the Gaussian's
+            # density, whose standard deviation of 0.1 resolves one bf16 step of a mean near 1.
+            decoder_in = head_out.float()
+            mean = self.action_decoder(decoder_in, domain_id)
+            if self.extra_action_decoder is not None:
+                mean = torch.cat([mean, _linears_at_input_dtype(self.extra_action_decoder, decoder_in)], dim=-1)
+        else:
+            mean = self.action_decoder(head_out, domain_id)
+            if self.extra_action_decoder is not None:
+                mean = torch.cat([mean, self.extra_action_decoder(head_out)], dim=-1)
 
         # Built once every field is known: ModelOutput maps only the fields set at construction.
         loss = sampled = log_probs = state_values = None
@@ -214,7 +232,12 @@ class Gem4Policy(PreTrainedModel):
         elif sample:
             sampled, log_probs = self.action_distribution.sample(mean, generator)
         return Gem4PolicyOutput(
-            loss=loss, mean_actions=mean, sampled_actions=sampled, log_probs=log_probs, state_values=state_values
+            loss=loss,
+            mean_actions=mean,
+            sampled_actions=sampled,
+            log_probs=log_probs,
+            action_log_std=self.action_distribution.effective_log_std(),
+            state_values=state_values,
         )
 
     @torch.no_grad()

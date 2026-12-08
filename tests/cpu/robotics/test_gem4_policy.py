@@ -11,7 +11,7 @@ from torch.distributions import Normal
 
 from halo.model_loading.finalization import finalize_loaded_model
 from halo.robotics.artifacts import ImageStore
-from halo.robotics.policies.gem4.action_distribution import StateIndependentGaussian
+from halo.robotics.policies.gem4.action_distribution import StateIndependentGaussian, gaussian_log_density
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.projectors import DomainAwareLinear
@@ -193,9 +193,9 @@ def test_outputs_read_as_a_mapping_and_a_tuple(policy):
     with torch.no_grad():
         scored = policy(**inputs, actions=tiny_gem4_actions(policy.config, batch=2))
         sampled = policy(**inputs, sample=True, generator=torch.Generator().manual_seed(3))
-    assert list(scored.keys()) == ["loss", "mean_actions", "log_probs"]
+    assert list(scored.keys()) == ["loss", "mean_actions", "log_probs", "action_log_std"]
     assert torch.equal(scored["loss"], scored.loss) and torch.equal(scored.to_tuple()[2], scored.log_probs)
-    assert list(sampled.keys()) == ["mean_actions", "sampled_actions", "log_probs"]
+    assert list(sampled.keys()) == ["mean_actions", "sampled_actions", "log_probs", "action_log_std"]
     assert torch.equal(sampled["sampled_actions"], sampled.sampled_actions)
 
 
@@ -232,6 +232,34 @@ def test_a_draw_s_log_density_carries_a_gradient_to_the_mean():
     log_probs.sum().backward()
     torch.testing.assert_close(mean.grad, (actions - mean.detach()) / torch.exp(torch.tensor(-1.0)) ** 2)
     assert mean.grad.abs().min() > 0
+
+
+def test_the_forward_returns_a_log_std_that_scores_samples_as_the_gaussian_does(policy):
+    """``action_log_std`` is a tensor of its own, not the parameter, so a sharded forward can return it."""
+    inputs = tiny_gem4_inputs(policy.config)
+    sampled = policy(**inputs, sample=True, generator=torch.Generator().manual_seed(1))
+    assert sampled.action_log_std.data_ptr() != policy.action_distribution.log_std.data_ptr()
+    rescored = gaussian_log_density(sampled.sampled_actions, sampled.mean_actions, sampled.action_log_std)
+    assert torch.equal(rescored, sampled.log_probs)
+    rescored.sum().backward()
+    assert policy.action_distribution.log_std.grad.abs().sum() > 0
+
+
+def test_fp32_action_decoders_return_an_fp32_mean_from_a_bf16_policy_and_train_their_weights():
+    torch.manual_seed(0)
+    model = Gem4Policy(tiny_gem4_config(extra_action_dim=2)).to(torch.bfloat16).eval()
+    inputs = {
+        k: v.to(torch.bfloat16) if v.is_floating_point() else v for k, v in tiny_gem4_inputs(model.config).items()
+    }
+    rounded = model(**inputs).mean_actions
+    model.config.fp32_action_decoder = True
+    exact = model(**inputs).mean_actions
+    assert (rounded.dtype, exact.dtype) == (torch.bfloat16, torch.float32)
+    assert not torch.equal(exact, exact.to(torch.bfloat16).float())
+    assert torch.allclose(exact, rounded.float(), rtol=0.05, atol=0.05)
+    exact.float().sum().backward()
+    assert model.action_decoder.fc2.fc.weight.grad.abs().sum() > 0
+    assert model.extra_action_decoder[-1].weight.grad.abs().sum() > 0
 
 
 def test_training_mode_perturbs_the_head_input_and_eval_does_not(policy):

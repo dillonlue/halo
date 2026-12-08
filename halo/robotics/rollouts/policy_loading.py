@@ -24,6 +24,7 @@ from halo.robotics.policies.gem4.checkpoints import (
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy, LiberoRelease
 from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.processing import FrameOrientation
+from halo.robotics.policies.gem4.provenance import gem4_fingerprints
 from halo.robotics.policies.gem4.release import load_release, read_release_meta
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
@@ -81,10 +82,12 @@ def load_gem4_policy(
     policy_version: int = 0,
     max_batch: int = 8,
     growth_seed: int = 0,
+    fp32_action_decoder: bool = False,
 ) -> tuple[Gem4RobotPolicy, Gem4ModelWorker]:
     """A fine-tuned checkpoint, a Hub one at ``revision``, normalizes with the bounds its config carries; the release
     carries none, so it takes ``action_bounds`` and ``proprio_bounds``. Bounds passed beside carried ones must equal
-    them."""
+    them. ``fp32_action_decoder`` turns the checkpoint's fp32 action decoders on; the policy records the fingerprints
+    of what it loaded on every sampled output."""
     if (action_bounds is None) != (proprio_bounds is None):
         raise ValueError("load_gem4_policy takes action_bounds and proprio_bounds together, or neither")
     model = load_robocasa_gem4(
@@ -102,9 +105,16 @@ def load_gem4_policy(
     bounds = carried or given
     if bounds is None:
         raise ValueError(f"{checkpoint} carries no RoboCasa bounds; pass action_bounds and proprio_bounds")
+    if fp32_action_decoder:
+        model.config.fp32_action_decoder = True
     tokenizer = load_gem4_tokenizer(checkpoint, revision=revision)
     policy = Gem4RobotPolicy(
-        f"gem4:{checkpoint}", images, action_bounds=bounds[0], proprio_bounds=bounds[1], scene_camera=scene_camera
+        f"gem4:{checkpoint}",
+        images,
+        action_bounds=bounds[0],
+        proprio_bounds=bounds[1],
+        scene_camera=scene_camera,
+        fingerprints=gem4_fingerprints(model, tokenizer, *bounds),
     )
     return policy, Gem4ModelWorker(model, tokenizer, policy_version=policy_version, max_batch=max_batch)
 

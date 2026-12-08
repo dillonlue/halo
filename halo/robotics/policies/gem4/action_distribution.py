@@ -9,6 +9,14 @@ from torch import nn
 _HALF_LOG_TWO_PI = 0.5 * math.log(2 * math.pi)
 
 
+def gaussian_log_density(actions: torch.Tensor, mean: torch.Tensor, log_std: torch.Tensor) -> torch.Tensor:
+    """Per-element log-densities of ``actions`` under ``N(mean, exp(log_std)^2)``, in fp32 whatever the inputs'
+    dtypes; ``log_std`` broadcasts against ``mean``."""
+    log_std = log_std.float()
+    z = (actions.float() - mean.float()) * torch.exp(-log_std)
+    return -0.5 * z.square() - log_std - _HALF_LOG_TWO_PI
+
+
 class StateIndependentGaussian(nn.Module):
     """``N(mean, std^2)`` per element, ``std = exp(log_std)`` clamped into ``std_bounds`` when set, which sampling and
     scoring both read. Densities are computed in fp32 whatever the mean's dtype, so a bf16 policy's log-probabilities
@@ -20,8 +28,9 @@ class StateIndependentGaussian(nn.Module):
         self.std_bounds = std_bounds
 
     def effective_log_std(self) -> torch.Tensor:
-        """The fp32 log standard deviation sampling and scoring use."""
-        log_std = self.log_std.float()
+        """The fp32 log standard deviation sampling and scoring use, a computed tensor even where the parameter is
+        fp32: a sharded model's forward may return it, and the parameter's own storage is freed after the forward."""
+        log_std = self.log_std.to(torch.float32, copy=True)
         if self.std_bounds is None:
             return log_std
         return log_std.clamp(math.log(self.std_bounds[0]), math.log(self.std_bounds[1]))
@@ -39,6 +48,4 @@ class StateIndependentGaussian(nn.Module):
 
     def log_prob(self, mean: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
         """Per-element log-densities of ``actions`` under the Gaussian around ``mean``, shaped like ``actions``."""
-        log_std = self.effective_log_std()
-        z = (actions.float() - mean.float()) * torch.exp(-log_std)
-        return -0.5 * z.square() - log_std - _HALF_LOG_TWO_PI
+        return gaussian_log_density(actions, mean, self.effective_log_std())

@@ -1,6 +1,7 @@
 """A GEM-4-VLA policy update on recorded RoboCasa rollouts through Halo's continuous-policy trainer: each sampled decision
-rebuilt from the store and checked against what the worker saw, scored against its recorded log-densities, with
-group-relative advantages or discounted returns for a value baseline."""
+rebuilt from the store and checked against what the worker saw, from the policy and at the numerics it was sampled
+with, scored against its recorded log-densities, with group-relative advantages or discounted returns for a value
+baseline."""
 
 import logging
 
@@ -29,12 +30,16 @@ from halo.robotics.policies.gem4.checkpoints import (
     load_robocasa_gem4,
     resolve_gem4_revision,
 )
+from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.processing import Gem4Rows
+from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.rl.episode_rewards import episode_reward
-from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator, gem4_update_rows
+from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator, gem4_update_rows, verify_behavior_policy
+from halo.robotics.rl.recorded_likelihoods import recorded_numerics
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rollouts.policy_loading import GEM4_BOUNDS_FILE, read_gem4_bounds
+from halo.runtime.consensus import reject_across_ranks
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.continuous_policy.trainer import ContinuousPolicyTrainer
 from halo.trainers.grpo.objective.advantages import degenerate_group_mask, group_relative_advantages
@@ -105,6 +110,35 @@ def _update_rows(args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, st
     return rows
 
 
+def _apply_sampled_decoder_precision(store, model: Gem4Policy) -> None:
+    """Run the action decoders at the precision the rollouts' worker ran them at, which the next round's checkpoint then
+    carries. Every launch, a resume's included: a resume may load the base checkpoint's config."""
+    numerics = recorded_numerics(store)
+    if numerics is not None and numerics["fp32_action_decoder"] and not model.config.fp32_action_decoder:
+        model.config.fp32_action_decoder = True
+        if is_global_main_process():
+            logger.info("GEM-4 RL: the rollouts ran the action decoders in fp32, and so does this update")
+
+
+def _verify_sampling_policy(
+    config: ContinuousPolicyConfig, store, model: Gem4Policy, tokenizer, bounds, *, resumed: bool
+) -> None:
+    """COLLECTIVE. Raises on every rank unless the store was sampled at this update's numerics, where the worker's
+    densities divide the ratio or weigh it, and, unless ``resumed``, by these weights, tokenizer and bounds: a resume
+    loads partly trained weights, and its behavior snapshot was taken from the ones that sampled."""
+    reason = None
+    try:
+        verify_behavior_policy(
+            store,
+            None if resumed else gem4_fingerprints(model, tokenizer, *bounds),
+            gem4_numerics(model, batch_size=config.per_device_train_batch_size),
+            required=config.old_log_prob_source == "behavior" or config.behavior_correction,
+        )
+    except ValueError as error:
+        reason = str(error)
+    reject_across_ranks(reason, "Verifying the policy the rollouts were sampled with", ValueError)
+
+
 def main():
     args, config, model_config, dist_args = parse_script_args(
         Gem4RLScriptArguments, ContinuousPolicyConfig, ModelArguments, ParallelismArguments
@@ -150,15 +184,21 @@ def main():
         action_bounds=sampled_with[0],
         proprio_bounds=sampled_with[1],
     )
-    train_dataset = Gem4Rows(_update_rows(args, config, store, policy))
     tokenizer = load_gem4_tokenizer(context.model_source, revision=revision)
+    _apply_sampled_decoder_precision(store, model)
+    _verify_sampling_policy(
+        config, store, model, tokenizer, sampled_with, resumed=context.resume_checkpoint is not None
+    )
+    train_dataset = Gem4Rows(_update_rows(args, config, store, policy))
     callbacks = configure_balancing_and_build_callbacks(args, config, model, context)
     trainer = ContinuousPolicyTrainer(
         model=model,
         args=config,
         train_dataset=train_dataset,
         processing_class=tokenizer,
-        data_collator=Gem4UpdateCollator(tokenizer, model.config.prompt_max_len),
+        data_collator=Gem4UpdateCollator(
+            tokenizer, model.config.prompt_max_len, batch_size=config.per_device_train_batch_size
+        ),
         callbacks=callbacks,
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )

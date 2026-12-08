@@ -13,6 +13,7 @@ import torch
 from PIL import Image
 
 from halo.robotics.policies.gem4.processing import build_gem4_batch
+from halo.robotics.policies.gem4.provenance import gem4_numerics
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,12 @@ class PolicyWorkerBase(ABC):
     @abstractmethod
     def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
         """One forward over ``payloads`` with one sampling setting; a raw result per payload, in order."""
+
+    @property
+    def numerics(self) -> dict[str, Any] | None:
+        """How the worker's forward computes the likelihoods it records, which an update scoring them must match;
+        None where the worker declares none."""
+        return None
 
     async def act(self, payload: dict[str, Any], sampling: dict[str, Any]) -> tuple[dict[str, Any], int]:
         """The raw result for one decision and the policy version that produced it."""
@@ -183,24 +190,30 @@ def gem4_inputs(model, tokenizer, payloads: list[dict[str, Any]]) -> dict[str, t
 
 class Gem4ModelWorker(PolicyWorkerBase):
     """GEM-4-VLA answering a batch of decisions in one forward: the mean chunk at temperature 0, else a sample from
-    its Gaussian with per-element log-densities."""
+    its Gaussian with per-element log-densities. A sampling forward always holds ``max_batch`` rows, the shape an
+    update scores the samples at, its padding repeating the last decision."""
 
     def __init__(self, model, tokenizer, *, policy_version: int, **batching):
         super().__init__(policy_version=policy_version, **batching)
         self.model = model.eval()
         self.tokenizer = tokenizer
 
+    @property
+    def numerics(self) -> dict[str, Any]:
+        return gem4_numerics(self.model, batch_size=self.max_batch)
+
     @torch.no_grad()
     def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
+        if len(payloads) > self.max_batch:
+            raise ValueError(f"Gem4ModelWorker answers at most max_batch={self.max_batch} decisions per forward")
         device = self.model.device
+        sample = sampling.get("temperature", 0.0) > 0
         generator = None
         if sampling.get("seed") is not None:
             generator = torch.Generator(device=device).manual_seed(int(sampling["seed"]))
-        output = self.model(
-            **gem4_inputs(self.model, self.tokenizer, payloads),
-            sample=sampling.get("temperature", 0.0) > 0,
-            generator=generator,
-        )
+        # The batch shape rounds the bf16 mean, so a recorded density holds only at the shape it was computed at.
+        rows = payloads + [payloads[-1]] * (self.max_batch - len(payloads)) if sample else payloads
+        output = self.model(**gem4_inputs(self.model, self.tokenizer, rows), sample=sample, generator=generator)
         actions = output.sampled_actions if output.sampled_actions is not None else output.mean_actions
         log_probs = output.log_probs
         return [

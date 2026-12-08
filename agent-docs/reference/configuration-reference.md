@@ -468,6 +468,9 @@ The class also overrides four `TrainingArguments` defaults: `learning_rate=1e-6`
 |-----------|------|---------|-------------|
 | `advantage_estimator` | `"group" \| "value"` | `"group"` | `group`: GRPO, each rollout's reward normalized within its group of rollouts from one start state. `value`: PPO, GAE over the rollout's decisions with a value head the value loss trains. |
 | `logprob_level` | `"chunk" \| "action" \| "element"` | `"chunk"` | What one ratio covers: a decision's executed steps and action dimensions summed, one step's dimensions, or each element. |
+| `old_log_prob_source` | `"behavior" \| "trainer"` | `"behavior"` | The ratio's denominator: the log-densities the inference worker recorded, or the trainer's own from before the first step. A store recorded without policy fingerprints and inference numerics trains only under `trainer`. |
+| `behavior_gap_tolerance` | `float` | `1e-3` | Largest gap in nats, per executed element and per ratio unit, between the trainer's pre-update log-densities and the worker's; a larger one raises before the first step under `behavior` or `behavior_correction`. `>= 0`. |
+| `behavior_correction` | `bool` | `False` | Under `trainer`, weigh each unit's clipped surrogate by `exp(trainer - behavior)` of its pre-update log-densities, a constant. Refused under `behavior`. |
 | `clip_epsilon_low` | `float` | `0.2` | The ratio's lower clip, `1 - epsilon`; in `(0, 1)`. |
 | `clip_epsilon_high` | `float` | `0.2` | The ratio's upper clip, `1 + epsilon`; `> 0`. |
 | `scale_rewards` | `"group" \| "batch" \| "none"` | `"group"` | Divisor of the group advantages. Refused off its default under `value`. |

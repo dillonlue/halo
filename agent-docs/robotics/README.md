@@ -240,4 +240,8 @@ Gaps the adapter leaves open:
 `StateIndependentGaussian` holds one learned log standard deviation per action dimension (`action_std_init`, 0.1 in
 normalized units). The forward returns the regressed mean by default. With `sample=True` it also returns a draw,
 detached, and its per-element log-densities, whose gradient reaches the mean and the log standard deviation. With `actions`, it returns their log-densities beside the masked L1 loss.
-Densities are computed in fp32 whatever the policy's dtype.
+Densities are computed in fp32 whatever the policy's dtype (`gaussian_log_density`). Every output also carries
+`action_log_std`, the fp32 log standard deviation computed in the forward, so a trainer scores a recorded sample
+against `mean_actions` outside a sharded forward. `Gem4Config.fp32_action_decoder` runs the action decoders on fp32
+inputs and fp32 copies of their weights, which leaves the mean without bf16 rounding; it is off by default, as the
+release ran.

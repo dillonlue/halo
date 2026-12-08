@@ -13,8 +13,9 @@ class Gem4Config(PreTrainedConfig):
     block reads, by hidden-state index (0 is the embedding output). Placeholder ids are Gemma-4 ``<unused>`` tokens:
     the per-layer embeddings read them even where a projected embedding replaces the token. ``robocasa_bounds`` holds
     the ``action`` and ``proprio`` q01/q99 blocks a RoboCasa fine-tune normalized with, so its checkpoints carry them.
-    ``value_head`` adds the state-value head a value-baseline policy update trains beside the policy, and
-    ``action_std_bounds`` holds the Gaussian's standard deviation inside ``[low, high]``."""
+    ``value_head`` adds the state-value head a value-baseline policy update trains beside the policy,
+    ``action_std_bounds`` holds the Gaussian's standard deviation inside ``[low, high]``, and ``fp32_action_decoder``
+    runs the action decoders in fp32 on fp32 copies of their weights."""
 
     model_type = "gem4_vla"
     sub_configs_defaults = {"text_config": Gemma4TextConfig, "vision_config": SiglipVisionConfig}
@@ -44,6 +45,7 @@ class Gem4Config(PreTrainedConfig):
     robocasa_bounds: dict | None = None
     value_head: bool = False
     action_std_bounds: tuple[float, float] | list[float] | None = None
+    fp32_action_decoder: bool = False
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)

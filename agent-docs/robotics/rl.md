@@ -47,9 +47,10 @@ ended its episode as `invalid_action`, and the `valid_outputs` penalty has to re
   constant (q01 = q99, as PandaOmron's torso is in CloseFridge) maps every sample to one value. Scoring the
   denormalized chunk put the gap at up to 84 nats.
 
-`scripts/robocasa/check_likelihood_parity.py` reports the gap between the worker's and the trainer's
-log-likelihoods over a store's sampled decisions. Both check scripts take the `--action-format` a chat store was
-collected with, since the format sets the system prompt and tools the digest covers.
+`scripts/robocasa/check_likelihood_parity.py` reports the gap between the worker's and the trainer's log-likelihoods
+over a store's sampled decisions, a GEM-4 chunk scored in eval mode at the batch size the store recorded, or one
+decision a forward where it recorded none. Both check scripts take the `--action-format` a chat store was collected
+with, since the format sets the system prompt and tools the digest covers.
 
 ## The policy update
 
@@ -75,23 +76,54 @@ The loss is PPO's clipped surrogate, `max(-A r, -A clip(r, 1 - clip_epsilon_low,
 over the batch's ratios. The training forward passes `perturb_head_input=False`: in training mode GEM-4 adds noise to
 its action head's input, and on the tiny policy that put recorded samples up to 69,691 nats off.
 
-The ratio's old log-densities are the trainer's own, as verl and molt take theirs. Before the first step every rank
-runs every row through the wrapped policy at training's batch size and in training mode. No autocast runs on either
-side: the worker and the trainer compute in the dtype the policy loaded in. The first step's ratio is then 1, whatever
-the inference worker computed. The worker's log-densities stay on each row as
-`rollout_log_probs`, and `rollout_gap` logs how far they sit from the trainer's. They are a poor stand-in for the old
-policy. From the SFT checkpoint on one A100, the worker scored one decision at a time and the trainer eight. A chunk
-sums 96 log-densities at a standard deviation of 0.1, so bf16 rounding of the mean adds up. With the worker's
-numbers as the old policy, a quarter of the chunks were clipped before any update.
+The ratio's denominator is `old_log_prob_source`. Under `behavior`, the default, it is the log-density the inference
+worker recorded for the sample. Under `trainer`, it is the trainer's own score from before the first step, as verl and
+molt take theirs.
 
-These scores, and under `value` the values, advantages and returns computed from them, are frozen before the first
-step in `behavior_snapshot.json` in `output_dir` (`behavior_snapshot.py`), with a digest of each row and the settings
-that computed them: `advantage_estimator`, `discount`, `gae_lambda` and `action_std_bounds`. A resume restores the
-snapshot of its checkpoint's run directory and rescores nothing. The weights it loads are partly trained, so their
-scores would put the ratio back at 1 and reset the trust region. A resume raises when that directory holds no
-snapshot, or one computed for other rows or settings; the round's update then reruns from the checkpoint its
-rollouts came from. A frame file counts by its name, its content digest, so a store read through another path still
-matches. A run resumed into another `output_dir` writes the snapshot there too.
+Before the first step every rank runs every row through the wrapped policy at training's batch size and in training
+mode. No autocast runs on either side: the worker and the trainer compute in the dtype the policy loaded in. The
+forward returns the Gaussian's mean and log standard deviation, and the trainer scores the recorded fp32 sample
+against them outside the forward. Inside it, FSDP2's cast of every floating input would round the sample to bf16
+first, about 0.1 nats per chunk at the SFT checkpoint's means.
+
+The parity gate then compares these scores with the worker's over every executed element. A chunk sums 96
+log-densities at a standard deviation of 0.1, so one bf16 step of a mean near 1 moves it by about 0.2 nats. On one
+A100 the worker scored one decision at a time and the trainer eight, and their chunks sat 0.15 to 0.24 nats apart. The
+gate logs the largest gap per element and per ratio unit. Under `behavior`, or with `behavior_correction`, a gap above
+`behavior_gap_tolerance` raises on every rank before any step. Three things make both sides compute alike:
+
+- The worker pads every sampling forward to `max_batch` rows by repeating its last decision ([Inference
+  workers](rollouts.md#inference-workers)). The update pads every micro-batch to `per_device_train_batch_size` with
+  copies of its last row that execute no step. At one batch shape a row's result does not depend on the others.
+- Every sampled output records `PolicyFingerprints` of the weights rounded to bf16, so the dtype they load in stays a
+  numerics setting (a value head left out: it samples nothing), of the tokenizer with GEM-4's prompt template and
+  frame transform, and of the bounds (`halo/robotics/policies/gem4/provenance.py`). The rollout's provenance records
+  the worker's numerics under `inference`: the dtype, each tower's attention kernel, the batch size and
+  `fp32_action_decoder`.
+- The script computes both from the policy it loaded and refuses a decision sampled with other weights, tokenizer or
+  bounds. Under `behavior` or the correction it also refuses other numerics, and a store that recorded neither, which
+  trains under `old_log_prob_source: trainer` only. A resume checks the numerics alone, its weights being partly
+  trained. A rollout run with fp32 action decoders turns them on for every launch of the update, a resume's included,
+  and its checkpoint carries them into the next round.
+
+The update scores every sample in training mode, so a dropout above 0 anywhere in the policy raises when the trainer
+is built.
+
+`behavior_correction` keeps the trainer's denominator and multiplies each unit's clipped surrogate by
+`exp(trainer - behavior)` of its pre-update log-densities, a constant per unit. It corrects a small numeric difference
+between two implementations of one policy on the states the rollouts visited. It does not correct for another policy
+version or another state distribution, and the gate's tolerance bounds the weight's log.
+
+The trainer's scores, and under `value` the values, advantages and returns computed from them, are frozen before the
+first step in `behavior_snapshot.json` in `output_dir` (`behavior_snapshot.py`), with a digest of each row and the
+settings that computed them or decided what divides the ratio: `advantage_estimator`, `discount`, `gae_lambda`,
+`action_std_bounds`, `old_log_prob_source`, `behavior_correction` and `behavior_gap_tolerance`. A resume restores the
+snapshot of its checkpoint's run directory and rescores nothing. The weights it loads are partly trained: their scores
+would fail the parity gate, or under `trainer` put the ratio back at 1 and reset the trust region.
+
+A resume raises when that directory holds no snapshot, or one computed for other rows or settings; the round's update
+then reruns from the checkpoint its rollouts came from. A frame file counts by its name, its content digest, so a
+store read through another path still matches. A run resumed into another `output_dir` writes the snapshot there too.
 
 `advantage_estimator` picks the advantage:
 
@@ -137,8 +169,7 @@ steps on one round of CloseFridge rollouts from the SFT checkpoint (one A100, ba
 | 1e-6 | 0.10 to 0.69 | 0.69 to 1 |
 | 2e-7 | 0.013 to 0.069 | 0.19 to 0.63 |
 
-Every run's first step had a ratio of exactly 1, and the worker's chunk log-densities sat 0.15 to 0.24 nats from the
-trainer's.
+These runs took the trainer's scores as the denominator, so every first step had a ratio of exactly 1.
 
 ## Flow-SDE decisions
 

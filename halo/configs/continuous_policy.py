@@ -10,6 +10,7 @@ from halo.config_validation import ValidatedConfig, reject_non_default_args, req
 
 AdvantageEstimator = Literal["group", "value"]
 LogprobLevel = Literal["chunk", "action", "element"]
+OldLogProbSource = Literal["behavior", "trainer"]
 
 _GROUP_ONLY = ("scale_rewards", "drop_tied_groups")
 _VALUE_ONLY = ("discount", "gae_lambda", "value_loss_coef", "value_clip", "value_huber_delta")
@@ -32,6 +33,27 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
         metadata={
             "help": "What one ratio covers: 'chunk' sums the log-densities over a decision's executed steps and action "
             "dimensions, 'action' over one step's dimensions, 'element' keeps each element (RLinf's logprob_type)."
+        },
+    )
+    old_log_prob_source: OldLogProbSource = field(
+        default="behavior",
+        metadata={
+            "help": "The ratio's denominator: 'behavior', the log-densities the inference worker recorded; 'trainer', "
+            "the trainer's own before the first step, which a store collected without fingerprints and numerics needs."
+        },
+    )
+    behavior_gap_tolerance: float = field(
+        default=1e-3,
+        metadata={
+            "help": "Largest gap, in nats, allowed between the trainer's pre-update log-densities and the worker's, per "
+            "element and per ratio unit, before the first step under 'behavior' or behavior_correction; more raises."
+        },
+    )
+    behavior_correction: bool = field(
+        default=False,
+        metadata={
+            "help": "Under old_log_prob_source 'trainer', weigh each unit's clipped surrogate by the detached "
+            "exp(trainer - behavior) of its pre-update log-densities."
         },
     )
     clip_epsilon_low: float = field(default=0.2, metadata={"help": "The ratio's lower clip: 1 - epsilon."})
@@ -77,6 +99,12 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
         owner = type(self).__name__
         require_finite(owner, gt=0, lt=1, clip_epsilon_low=self.clip_epsilon_low)
         require_finite(owner, gt=0, clip_epsilon_high=self.clip_epsilon_high)
+        require_finite(owner, ge=0, behavior_gap_tolerance=self.behavior_gap_tolerance)
+        if self.behavior_correction and self.old_log_prob_source != "trainer":
+            raise ValueError(
+                f"{owner}.behavior_correction weighs the trainer's pre-update densities against the worker's; under "
+                "old_log_prob_source 'behavior' the worker's are the denominator already, so set it to 'trainer'"
+            )
         require_finite(owner, gt=0, le=1, discount=self.discount)
         require_finite(owner, ge=0, le=1, gae_lambda=self.gae_lambda)
         require_finite(

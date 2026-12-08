@@ -18,8 +18,9 @@ def append_embedding_rows(embedding: nn.Embedding, count: int) -> torch.Tensor:
 
 
 class DomainAwareLinear(nn.Module):
-    """``y = x @ W[domain] + b[domain]``, with ``W`` held as ``[in_features, out_features]`` per row. A fresh row
-    starts as upstream starts one: ``W`` normal with std ``in_features ** -0.5``, ``b`` zero."""
+    """``y = x @ W[domain] + b[domain]``, with ``W`` held as ``[in_features, out_features]`` per row and computed in
+    ``x``'s dtype. A fresh row starts as upstream starts one: ``W`` normal with std ``in_features ** -0.5``, ``b``
+    zero."""
 
     def __init__(self, in_features: int, out_features: int, num_domains: int):
         super().__init__()
@@ -33,8 +34,8 @@ class DomainAwareLinear(nn.Module):
         if squeeze:
             x = x.unsqueeze(1)
         batch = domain_id.shape[0]
-        weight = self.fc(domain_id).view(batch, self.in_features, self.out_features)
-        bias = self.bias(domain_id).view(batch, 1, self.out_features)
+        weight = self.fc(domain_id).view(batch, self.in_features, self.out_features).to(x.dtype)
+        bias = self.bias(domain_id).view(batch, 1, self.out_features).to(x.dtype)
         y = torch.matmul(x, weight) + bias
         return y.squeeze(1) if squeeze else y
 

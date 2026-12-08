@@ -13,7 +13,7 @@ from halo.robotics.policies.gem4.normalization import BoundsQ99, denormalize, no
 from halo.robotics.policies.gem4.robocasa import ROBOCASA_DOMAIN_ID, panda_omron_proprio
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_STATE_KEYS
-from halo.robotics.schema import PolicyOutput
+from halo.robotics.schema import PolicyFingerprints, PolicyOutput
 
 GEM4_SCENE_CAMERA = "robot0_agentview_left"
 GEM4_WRIST_CAMERA = "robot0_eye_in_hand"
@@ -22,9 +22,10 @@ _FRAME_KEYS = ("scene_image", "wrist_image")
 
 
 class Gem4RobotPolicy(RobotPolicyBase):
-    """``action_bounds`` and ``proprio_bounds`` are the q01/q99 statistics the policy was trained with. A subclass
-    reads PandaOmron another way by overriding the proprio, the instruction, the frame conversion, the action mapping
-    and what an output keeps of its sample; ``embodiment_adapter`` names the way and the cameras."""
+    """``action_bounds`` and ``proprio_bounds`` are the q01/q99 statistics the policy was trained with, and
+    ``fingerprints``, recorded on every sampled output, name the weights, processor and statistics it samples with. A
+    subclass reads PandaOmron another way by overriding the proprio, the instruction, the frame conversion, the action
+    mapping and what an output keeps of its sample; ``embodiment_adapter`` names the way and the cameras."""
 
     def __init__(
         self,
@@ -36,8 +37,10 @@ class Gem4RobotPolicy(RobotPolicyBase):
         scene_camera: str = GEM4_SCENE_CAMERA,
         wrist_camera: str = GEM4_WRIST_CAMERA,
         domain_id: int = ROBOCASA_DOMAIN_ID,
+        fingerprints: PolicyFingerprints | None = None,
     ):
         self.policy_id = policy_id
+        self.fingerprints = fingerprints
         self.images = images
         self.action_spec = PANDA_OMRON_ACTION_SPEC
         self.action_bounds = action_bounds
@@ -106,12 +109,13 @@ class Gem4RobotPolicy(RobotPolicyBase):
 
     def _sample_record(self, raw: dict[str, Any], sampling: dict[str, Any]) -> dict[str, Any]:
         """The normalized chunk as ``policy_actions``, and ``raw["log_probs"]``, its per-element log-densities when
-        sampled, as ``action_log_probs``: what an update rescores."""
+        sampled, as ``action_log_probs`` beside the policy's ``fingerprints``: what an update rescores."""
+        if raw.get("log_probs") is None:
+            return {"policy_actions": tuple(tuple(float(v) for v in row) for row in raw["actions"])}
         return {
             "policy_actions": tuple(tuple(float(v) for v in row) for row in raw["actions"]),
-            "action_log_probs": None
-            if raw.get("log_probs") is None
-            else tuple(tuple(float(v) for v in row) for row in raw["log_probs"]),
+            "action_log_probs": tuple(tuple(float(v) for v in row) for row in raw["log_probs"]),
+            "fingerprints": self.fingerprints,
         }
 
     def _robot_actions(self, actions: torch.Tensor) -> torch.Tensor:

@@ -22,8 +22,17 @@ SNAPSHOT_FORMAT = 1
 # The row fields a snapshot holds: what the trainer attaches before its first step, and the advantages a script
 # attaches before it. A row's digest covers every other field.
 FROZEN_FIELDS = ("old_log_probs", "old_values", "advantages", "returns")
-# The ContinuousPolicyConfig fields the frozen values depend on; a resume under other values raises.
-SNAPSHOT_SETTINGS = ("advantage_estimator", "discount", "gae_lambda", "action_std_bounds")
+# The ContinuousPolicyConfig fields the frozen values depend on, or that decided how they were checked and what divides
+# the ratio; a resume under other values raises.
+SNAPSHOT_SETTINGS = (
+    "advantage_estimator",
+    "discount",
+    "gae_lambda",
+    "action_std_bounds",
+    "old_log_prob_source",
+    "behavior_correction",
+    "behavior_gap_tolerance",
+)
 # Logged on global rank 0 when a resume restores a snapshot.
 RESTORED_LOG = "Restored the behavior snapshot"
 

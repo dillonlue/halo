@@ -3,9 +3,13 @@ policy's training forward: the sampled tokens of a chat decision under teacher f
 its Gaussian. The decision's context is rebuilt from the trajectory and must hash to the digest and render the prompt
 ids the rollout recorded, so the trainer scores exactly the input the policy acted on."""
 
+from collections.abc import Iterable
+from typing import Any
+
 import torch
 
-from halo.robotics.artifacts import TensorStore
+from halo.robotics.artifacts import TensorStore, canonical_json
+from halo.robotics.policies.gem4.action_distribution import gaussian_log_density
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.rollouts.policy_workers import gem4_inputs, render_chat_inputs
 from halo.robotics.schema import PolicyDecision, RobotTrajectory
@@ -36,6 +40,22 @@ def decision_context(
         feedback=corrections,
         previous_action=previous_action,
     )
+
+
+def recorded_numerics(trajectories: Iterable[RobotTrajectory]) -> dict[str, Any] | None:
+    """The inference numerics the rollouts' worker recorded (``provenance["inference"]``), or None where none recorded
+    any. Raises on rollouts recorded at different numerics, which no one forward reproduces."""
+    recorded = {
+        canonical_json(numerics): numerics
+        for trajectory in trajectories
+        if (numerics := (trajectory.provenance or {}).get("inference")) is not None
+    }
+    if len(recorded) > 1:
+        raise ValueError(
+            f"the rollouts record {len(recorded)} different inference numerics {list(recorded.values())}; collect one "
+            "store per worker setting"
+        )
+    return next(iter(recorded.values()), None)
 
 
 def sampled_decisions(
@@ -120,9 +140,12 @@ def chat_token_logprobs(
     return scored.gather(-1, completion[0].unsqueeze(-1)).squeeze(-1)
 
 
-def gem4_action_logprobs(model, tokenizer, prepared: PreparedDecision, policy_actions) -> torch.Tensor:
-    """Per-element log-densities of a recorded GEM-4 chunk, as sampled in the policy's normalized action space
-    (``PolicyOutput.policy_actions``), under the policy's Gaussian."""
-    actions = torch.tensor(policy_actions, dtype=torch.float32).unsqueeze(0)
-    output = model(**gem4_inputs(model, tokenizer, [prepared.payload]), actions=actions.to(model.device))
-    return output.log_probs[0]
+def gem4_action_logprobs(
+    model, tokenizer, prepared: PreparedDecision, policy_actions, batch_size: int
+) -> torch.Tensor:
+    """Per-element fp32 log-densities of a recorded GEM-4 chunk, as sampled in the policy's normalized action space
+    (``PolicyOutput.policy_actions``), under the policy's Gaussian, in a forward of ``batch_size`` rows: the shape the
+    worker sampled at, its padding repeating the decision."""
+    actions = torch.tensor(policy_actions, dtype=torch.float32, device=model.device)
+    output = model(**gem4_inputs(model, tokenizer, [prepared.payload] * batch_size))
+    return gaussian_log_density(actions, output.mean_actions[0], output.action_log_std)

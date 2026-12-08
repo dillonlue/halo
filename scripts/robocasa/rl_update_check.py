@@ -23,6 +23,7 @@ from halo.robotics.rl.recorded_likelihoods import (
     chat_token_logprobs,
     gem4_action_logprobs,
     prepare_recorded,
+    recorded_numerics,
     sampled_decisions,
 )
 from halo.robotics.rl.rollout_groups import group_rollouts
@@ -72,6 +73,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         action_bounds, proprio_bounds = read_gem4_bounds(args.store / GEM4_BOUNDS_FILE)
+        # Scored at the batch size and decoder precision the worker sampled with; a store that recorded none, at one
+        # decision a forward, as its worker most often ran.
+        numerics = recorded_numerics(store)
         policy, worker = load_gem4_policy(
             args.model,
             store.images,
@@ -79,6 +83,11 @@ def main(argv: list[str] | None = None) -> int:
             action_bounds=action_bounds,
             proprio_bounds=proprio_bounds,
             device=args.device,
+            **(
+                {"max_batch": 1}
+                if numerics is None
+                else {"max_batch": numerics["batch_size"], "fp32_action_decoder": numerics["fp32_action_decoder"]}
+            ),
         )
     model = worker.model.eval()
     pattern = re.compile(args.trainable)
@@ -107,7 +116,9 @@ def main(argv: list[str] | None = None) -> int:
         output = decision.output
         if args.policy == "chat":
             return chat_token_logprobs(model, worker.processor, prepared, output.token_ids, output.sampling).flatten()
-        return gem4_action_logprobs(model, worker.tokenizer, prepared, output.policy_actions).float().flatten()
+        return gem4_action_logprobs(
+            model, worker.tokenizer, prepared, output.policy_actions, worker.max_batch
+        ).flatten()
 
     optimizer = torch.optim.AdamW(trainable, lr=args.lr, weight_decay=0.0)
     elements = sum(old.numel() for *_, old in samples)
