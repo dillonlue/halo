@@ -1,6 +1,6 @@
 # PPO on GEM-4-VLA's RoboCasa rollouts: GAE over each rollout's decisions with a value head the run attaches and trains
-# (a clipped Huber loss), one clipped ratio per sampled action chunk. One synchronous round: collect rollouts from
-# model_name_or_path at --policy-version N, then
+# (a clipped Huber loss) at its own learning rate, one clipped ratio per sampled action chunk. One synchronous round:
+# collect rollouts from model_name_or_path at --policy-version N, then
 #   halo launch robocasa-gem4-rl <this config> --model_name_or_path=<checkpoint> --rollout_store=<store> --policy_version=N
 # scripts/robocasa/rl_rounds.py runs the rounds. Values follow RLinf's embodied PPO; agent page:
 # agent-docs/robotics/rl.md
@@ -13,16 +13,22 @@ rollout_store: /path/to/robocasa/rollouts/round-0
 reward_weights:
   task_success: 1.0
 
-# --- Objective: gamma 0.99, lambda 0.95 and the value loss's clip and Huber threshold are the defaults ---
+# --- Objective: lambda 0.95, a horizon-cut rollout continued from its last value, and the value loss's clip and Huber
+# threshold are the defaults ---
 advantage_estimator: value
 logprob_level: chunk
 action_std_bounds: [0.08, 0.16]
+# Per executed step: 0.99^(1/8), so an 8-step decision (collect with --executed-steps 8) discounts by 0.99, the gamma
+# RLinf's RoboCasa PPO applies once per chunk.
+discount: 0.998744
 
 # --- Training ---
 per_device_train_batch_size: 8
 gradient_accumulation_steps: 2
 num_train_epochs: 4
 learning_rate: 2.0e-07
+# RLinf's critic runs at 20 times its actor's rate.
+value_learning_rate: 4.0e-06
 lr_scheduler_type: constant
 weight_decay: 0.01
 adam_beta2: 0.95

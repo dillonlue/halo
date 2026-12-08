@@ -16,27 +16,31 @@ from halo.robotics.schema import PolicyDecision, RobotTrajectory
 
 
 def decision_context(
-    trajectory: RobotTrajectory, decision: PolicyDecision, history: int, *, policy_class: type[RobotPolicyBase]
+    trajectory: RobotTrajectory, decision: PolicyDecision | None, history: int, *, policy_class: type[RobotPolicyBase]
 ) -> DecisionContext:
     """The context the policy saw at ``decision``: the observations up to its step (``history`` earlier ones), the
     outputs of the decisions before it, of the corrections it listed those ``policy_class`` shows, and the action
     executed just before its step. A decision that lists every correction issued so far thus rebuilds the input its
-    policy was shown."""
-    observations = [t.observation for t in trajectory.transitions[: decision.step_index]]
+    policy was shown. ``decision=None`` is the context a next decision would have seen after the rollout's last step:
+    its final observation, every output and every correction issued."""
+    step = len(trajectory.transitions) if decision is None else decision.step_index
+    index = len(trajectory.decisions) if decision is None else decision.decision_index
+    issued = (
+        trajectory.feedback if decision is None else tuple(trajectory.feedback[i] for i in decision.feedback_indices)
+    )
+    observations = [t.observation for t in trajectory.transitions[:step]]
     current = (
-        trajectory.transitions[decision.step_index].observation
-        if decision.step_index < len(trajectory.transitions)
+        trajectory.transitions[step].observation
+        if step < len(trajectory.transitions)
         else trajectory.final_observation
     )
     observations.append(current)
-    previous_action = trajectory.transitions[decision.step_index - 1].executed_action if decision.step_index else None
-    _, corrections = policy_class.resolve_shown_feedback(
-        tuple(trajectory.feedback[i] for i in decision.feedback_indices)
-    )
+    previous_action = trajectory.transitions[step - 1].executed_action if step else None
+    _, corrections = policy_class.resolve_shown_feedback(issued)
     return DecisionContext(
         instruction=current.instruction,
         observations=tuple(observations[-(history + 1) :]),
-        previous_outputs=tuple(d.output for d in trajectory.decisions[: decision.decision_index]),
+        previous_outputs=tuple(d.output for d in trajectory.decisions[:index]),
         feedback=corrections,
         previous_action=previous_action,
     )
@@ -84,13 +88,19 @@ def sampled_decisions(
     return sampled
 
 
+def _shown_history(trajectory: RobotTrajectory) -> int:
+    """How many earlier observations the rollout showed its policy with each one."""
+    return (trajectory.provenance or {}).get("settings", {}).get("history", 0)
+
+
 def prepare_recorded(
     policy: RobotPolicyBase, trajectory: RobotTrajectory, decision: PolicyDecision
 ) -> PreparedDecision:
     """The decision's input rebuilt from the trajectory; raises when it no longer hashes to what the rollout saw, or
     when the policy renders it to other prompt ids than the rollout recorded."""
-    history = (trajectory.provenance or {}).get("settings", {}).get("history", 0)
-    prepared = policy.prepare(decision_context(trajectory, decision, history, policy_class=type(policy)))
+    prepared = policy.prepare(
+        decision_context(trajectory, decision, _shown_history(trajectory), policy_class=type(policy))
+    )
     where = f"{trajectory.trajectory_id} decision {decision.decision_index}"
     if prepared.digest != decision.conditioning_digest:
         raise ValueError(
@@ -105,6 +115,14 @@ def prepare_recorded(
             "processor and chat template the rollout was collected with"
         )
     return prepared
+
+
+def prepare_after_last_step(policy: RobotPolicyBase, trajectory: RobotTrajectory) -> PreparedDecision:
+    """The input a next decision would have been shown at the observation the rollout stopped on; raises when the
+    rollout recorded no final observation. No digest checks it: no decision was made there."""
+    if trajectory.final_observation is None:
+        raise ValueError(f"{trajectory.trajectory_id} recorded no final observation to rebuild an input at")
+    return policy.prepare(decision_context(trajectory, None, _shown_history(trajectory), policy_class=type(policy)))
 
 
 def chat_token_logprobs(

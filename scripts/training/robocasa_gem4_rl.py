@@ -1,7 +1,6 @@
 """A GEM-4-VLA policy update on recorded RoboCasa rollouts through Halo's continuous-policy trainer: each sampled decision
 rebuilt from the store and checked against what the worker saw, from the policy and at the numerics it was sampled
-with, scored against its recorded log-densities, with group-relative advantages or discounted returns for a value
-baseline."""
+with, scored against its recorded log-densities, with group-relative advantages or GAE over a value head."""
 
 import logging
 
@@ -35,7 +34,12 @@ from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.rl.episode_rewards import episode_reward
-from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator, gem4_update_rows, verify_behavior_policy
+from halo.robotics.rl.gem4_update_rows import (
+    Gem4UpdateCollator,
+    gem4_bootstrap_row,
+    gem4_update_rows,
+    verify_behavior_policy,
+)
 from halo.robotics.rl.recorded_likelihoods import recorded_numerics
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rollouts.policy_loading import GEM4_BOUNDS_FILE, read_gem4_bounds
@@ -72,9 +76,25 @@ def _reject_unhonored_args(args: Gem4RLScriptArguments, config: ContinuousPolicy
         raise ValueError("GEM-4 RL has no evaluation split: score a checkpoint with report_evaluation.py instead")
 
 
-def _update_rows(args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, store, policy) -> list[dict]:
-    """Every sampled decision of the store as a row. GRPO gives each its rollout's group-relative advantage and, under
-    ``drop_tied_groups``, skips groups whose rewards all tie; PPO gives the last decision the rollout's reward."""
+def _terminated(trajectory) -> bool:
+    """Whether the rollout ended for good: a success terminates an episode, its horizon only cuts it. Raises on any
+    other end, which PPO's targets do not read."""
+    if trajectory.termination.reason not in ("success", "horizon"):
+        raise ValueError(
+            f"{trajectory.trajectory_id} ended on {trajectory.termination.reason!r}; PPO's targets read a rollout "
+            "that succeeded or ran out its horizon"
+        )
+    return trajectory.termination.reason == "success"
+
+
+def _update_rows(
+    args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, store, policy
+) -> tuple[list[dict], list[dict]]:
+    """Every sampled decision of the store as a row, and the value-only rows of the rollouts PPO bootstraps. GRPO gives
+    each row its rollout's group-relative advantage and, under ``drop_tied_groups``, skips groups whose rewards all
+    tie. PPO places the rollout's reward on its last executed step and gives each row the rewards of the steps its
+    decision ran; under ``truncation: bootstrap`` a rollout its horizon cut adds the row of the observation it stopped
+    on."""
     grouped = config.advantage_estimator == "group"
     groups = group_rollouts(store) if grouped else [[trajectory] for trajectory in store]
     flat = [trajectory for members in groups for trajectory in members]
@@ -89,17 +109,28 @@ def _update_rows(args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, st
                     f"every group of {args.rollout_store} tied on its rewards {rewards.tolist()}: no advantage to "
                     "learn from; set drop_tied_groups: false to train on them anyway, or add a shaping reward term"
                 )
-    rows = []
+    rows, bootstrap_rows = [], []
     for index, trajectory in enumerate(flat):
         if not kept[index]:
             continue
-        for row in gem4_update_rows(trajectory, policy, policy_version=args.policy_version):
+        decision_rows = gem4_update_rows(trajectory, policy, policy_version=args.policy_version)
+        rows += decision_rows
+        for row in decision_rows:
             row["trajectory_index"] = index
-            if grouped:
+        if grouped:
+            for row in decision_rows:
                 row["advantages"] = float(advantages[index])
-            else:
-                row["rewards"] = float(rewards[index]) * (row["decisions_to_end"] == 0)
-            rows.append(row)
+            continue
+        if not trajectory.transitions:
+            raise ValueError(f"{trajectory.trajectory_id} executed no step for PPO to place its reward on")
+        step_rewards = [0.0] * len(trajectory.transitions)
+        step_rewards[-1] = float(rewards[index])
+        terminated = _terminated(trajectory)
+        for decision, row in zip(trajectory.decisions, decision_rows, strict=True):
+            ran = step_rewards[decision.step_index : decision.step_index + decision.executed_steps]
+            row |= {"step_rewards": ran, "terminated": terminated}
+        if not terminated and config.truncation == "bootstrap":
+            bootstrap_rows.append({**gem4_bootstrap_row(trajectory, policy), "trajectory_index": index})
     if is_global_main_process():
         logger.info(
             "GEM-4 RL: %d rollouts (%d trained on), %d decisions, mean reward %.4f",
@@ -108,7 +139,7 @@ def _update_rows(args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, st
             len(rows),
             float(rewards.mean()),
         )
-    return rows
+    return rows, bootstrap_rows
 
 
 def _apply_sampled_decoder_precision(store, model: Gem4Policy) -> None:
@@ -190,12 +221,12 @@ def main():
     _verify_sampling_policy(
         config, store, model, tokenizer, sampled_with, resumed=context.resume_checkpoint is not None
     )
-    train_dataset = Gem4Rows(_update_rows(args, config, store, policy))
+    rows, bootstrap_rows = _update_rows(args, config, store, policy)
     callbacks = configure_balancing_and_build_callbacks(args, config, model, context)
     trainer = ContinuousPolicyTrainer(
         model=model,
         args=config,
-        train_dataset=train_dataset,
+        train_dataset=Gem4Rows(rows),
         processing_class=tokenizer,
         data_collator=Gem4UpdateCollator(
             tokenizer,
@@ -204,6 +235,7 @@ def main():
             scored_dims=sampled_with[0].varying_dims if config.mask_constant_action_dims else None,
         ),
         callbacks=callbacks,
+        value_bootstrap_rows=bootstrap_rows,
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )
     run_trainer(trainer, context, method_name="GEM-4 RL")

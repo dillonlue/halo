@@ -1,5 +1,5 @@
-"""Parameter grouping: the weight-decay split every toolkit optimizer builds from, and the tensor-type
-split a stock optimizer needs under FSDP2 + EP."""
+"""Parameter grouping: the weight-decay split every toolkit optimizer builds from, the tensor-type split a stock
+optimizer needs under FSDP2 + EP, and the split that gives some parameters settings of their own."""
 
 from __future__ import annotations
 
@@ -87,3 +87,32 @@ def build_tensor_type_grouped_optimizer(
                 f"{'fused' if fused else 'single-tensor'}"
             )
     return optimizer
+
+
+def split_param_groups(optimizer: torch.optim.Optimizer, params: Iterable[Parameter], **settings: Any) -> set[int]:
+    """Move ``params`` out of each group of a freshly built ``optimizer`` into a sibling group that keeps that group's
+    settings but ``settings`` (a learning rate of their own, say), names included under ``param_names``, and return
+    the ids of the parameters moved. A group left empty stays, as the group count defines the index space of a saved
+    optimizer state. Raises on an optimizer whose ``param_groups`` is a property over optimizers of its own (Muon's
+    scalar AdamW), where an added group would step under neither."""
+    if isinstance(getattr(type(optimizer), "param_groups", None), property):
+        raise ValueError(
+            f"{type(optimizer).__name__} exposes param_groups as a view over optimizers of its own, so a group split "
+            "off it would never step; give these parameters their settings under an optimizer that owns its groups, "
+            "such as AdamW"
+        )
+    moved = {id(param) for param in params}
+    taken_ids: set[int] = set()
+    for group in list(optimizer.param_groups):
+        taken = {index for index, param in enumerate(group["params"]) if id(param) in moved}
+        if not taken:
+            continue
+        taken_ids |= {id(group["params"][index]) for index in taken}
+        sibling = {key: value for key, value in group.items() if key not in ("params", "param_names")} | settings
+        for key in ("params", "param_names"):
+            if key in group:
+                entries = group[key]
+                sibling[key] = [entry for index, entry in enumerate(entries) if index in taken]
+                group[key] = [entry for index, entry in enumerate(entries) if index not in taken]
+        optimizer.add_param_group(sibling)
+    return taken_ids

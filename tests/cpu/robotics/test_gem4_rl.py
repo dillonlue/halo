@@ -1,7 +1,8 @@
 """The GEM-4 policy update on recorded rollouts: the first step scores every sample at ratio 1 and moves the policy toward
-its advantages, PPO's targets come from the value head before the update, a resume trains against the snapshot the
-update started from, the worker's densities divide the ratio once a parity gate and the recorded fingerprints and
-numerics admit them, and the configuration refuses what an estimator does not read."""
+its advantages, PPO's targets come from the value head before the update, discounted per executed step and continued
+from a value where the horizon cut a rollout, the value head learns at its own rate, a resume trains against the
+snapshot the update started from, the worker's densities divide the ratio once a parity gate and the recorded
+fingerprints and numerics admit them, and the configuration refuses what an estimator does not read."""
 
 import copy
 import dataclasses
@@ -17,11 +18,14 @@ from torch.distributions import Normal, kl_divergence
 from halo.configs.continuous_policy import ContinuousPolicyConfig
 from halo.configs.robotics import Gem4RLScriptArguments
 from halo.distributed.parallelism_config import ParallelismConfig
+from halo.optimizers.muon import build_muon_optimizer
+from halo.optimizers.param_groups import split_param_groups
 from halo.robotics.policies.gem4.action_distribution import gaussian_kl, gaussian_log_density
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import BoundsQ99
-from halo.robotics.policies.gem4.processing import Gem4Rows
+from halo.robotics.policies.gem4.processing import Gem4Rows, build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
+from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator, verify_behavior_policy
 from halo.robotics.rl.recorded_likelihoods import recorded_numerics
@@ -39,7 +43,7 @@ from halo.trainers.continuous_policy.trainer import (
     policy_forward_inputs,
     trajectory_unit_weights,
 )
-from halo.trainers.continuous_policy.value_targets import generalized_advantages
+from halo.trainers.continuous_policy.value_targets import attach_value_targets, generalized_advantages
 from tests.common.gem4_policy import PROMPT_WORDS, robocasa_tiny_gem4_config
 from tests.common.gem4_rollouts import build_rollout_policy, build_rollout_source, record_gem4_rollouts
 from tests.common.repo import load_script_module
@@ -84,14 +88,19 @@ def _config(tmp_path, **overrides) -> ContinuousPolicyConfig:
     return ContinuousPolicyConfig(**(settings | overrides))
 
 
-def _rows(store, policy, config, **reward_weights) -> list[dict]:
+def _update(store, policy, config, **reward_weights) -> tuple[list[dict], list[dict]]:
+    """The update rows and the value-only rows of the rollouts PPO continues."""
     args = Gem4RLScriptArguments(
         rollout_store=str(store.root), policy_version=VERSION, reward_weights=reward_weights or {"task_success": 1.0}
     )
     return SCRIPT._update_rows(args, config, store, policy)
 
 
-def _trainer(model, tokenizer, rows, config) -> ContinuousPolicyTrainer:
+def _rows(store, policy, config, **reward_weights) -> list[dict]:
+    return _update(store, policy, config, **reward_weights)[0]
+
+
+def _trainer(model, tokenizer, rows, config, bootstrap_rows=()) -> ContinuousPolicyTrainer:
     return ContinuousPolicyTrainer(
         model=model,
         args=config,
@@ -99,6 +108,7 @@ def _trainer(model, tokenizer, rows, config) -> ContinuousPolicyTrainer:
         processing_class=tokenizer,
         data_collator=Gem4UpdateCollator(tokenizer, model.config.prompt_max_len),
         parallelism_config=ParallelismConfig(),
+        value_bootstrap_rows=bootstrap_rows,
     )
 
 
@@ -144,22 +154,249 @@ def test_the_first_step_scores_every_sample_as_drawn_and_moves_toward_the_advant
     assert float((advantages * (after - before)).sum()) > 0
 
 
-def test_the_value_estimator_runs_gae_on_the_value_head_before_the_update_and_trains_it(recorded, tmp_path):
+def _steps_left(rows: list[dict], row: dict) -> int:
+    """The primitive steps the row's rollout executed from its decision's first step on."""
+    rollout = [other for other in rows if other["trajectory_index"] == row["trajectory_index"]]
+    return sum(len(other["step_rewards"]) for other in rollout if other["decisions_to_end"] <= row["decisions_to_end"])
+
+
+def test_ppo_discounts_each_executed_step_and_continues_a_cut_rollout_from_its_last_value(recorded, tmp_path):
+    """At lambda 1 a return is what follows the decision discounted by the primitive steps to it: the reward on a
+    successful rollout's last step, or on a rollout the horizon cut, the value of the observation it stopped on. A
+    value head whose output is a constant makes every value that constant, which explains none of the returns."""
     store, policy, model, tokenizer = recorded
     model.attach_value_head()
-    config = _config(tmp_path, advantage_estimator="value", discount=0.9, gae_lambda=0.5)
-    rows = _rows(store, policy, config)
+    constant = 0.3
+    with torch.no_grad():
+        model.value_head[-1].bias.fill_(constant)
+    config = _config(tmp_path, advantage_estimator="value", discount=0.9, gae_lambda=1.0)
+    rows, bootstrap_rows = _update(store, policy, config)
     head = {name: parameter.detach().clone() for name, parameter in model.value_head.named_parameters()}
-    trainer = _trainer(model, tokenizer, rows, config)
+    trainer = _trainer(model, tokenizer, rows, config, bootstrap_rows)
     trainer.train()
-    assert {row["old_values"] for row in rows} == {0.0}
+    succeeded = {row["trajectory_index"] for row in rows if row["terminated"]}
+    assert succeeded == {0, 2}
+    assert {row["trajectory_index"] for row in bootstrap_rows} == {1, 3}
+    assert {len(row["step_rewards"]) for row in rows} == {4, 2}
     for row in rows:
-        reward = 1.0 if row["trajectory_index"] % 2 == 0 else 0.0
-        assert row["returns"] == pytest.approx(reward * (0.9 * 0.5) ** row["decisions_to_end"])
-    advantages = torch.tensor([row["advantages"] for row in rows])
-    assert float(advantages.mean()) == pytest.approx(0.0, abs=1e-6)
-    assert math.isfinite(trainer.state.log_history[0]["value_loss"])
+        assert row["old_values"] == pytest.approx(constant)
+        left = _steps_left(rows, row)
+        expected = 0.9 ** (left - 1) if row["trajectory_index"] in succeeded else constant * 0.9**left
+        assert row["returns"] == pytest.approx(expected, rel=1e-5)
+    logged = trainer.state.log_history[0]
+    assert logged["explained_variance"] == pytest.approx(0.0, abs=1e-5)
+    assert logged["bootstrapped_rollouts"] == 0.5
+    assert math.isfinite(logged["value_loss"])
     assert any(not torch.equal(parameter, head[name]) for name, parameter in model.value_head.named_parameters())
+    # The rollouts stop on an observation no decision read.
+    stopped_on = next(iter(store)).final_observation.image(GEM4_SCENE_CAMERA)
+    assert bootstrap_rows[0]["scene_image"] == str(store.images.path(stopped_on))
+    assert bootstrap_rows[0]["scene_image"] not in {row["scene_image"] for row in rows}
+
+
+def test_a_cut_rollout_continues_from_the_value_a_plain_forward_gives_where_it_stopped(recorded, tmp_path):
+    """A value head that reads its input: at lambda 1 a cut rollout's returns are gamma^(steps left) times the value
+    the pre-update policy, without its head's input noise, gives the input a next decision would have been shown at
+    the observation the rollout stopped on, a value that differs from its last decision's."""
+    store, policy, model, tokenizer = recorded
+    model.attach_value_head()
+    torch.manual_seed(1)
+    with torch.no_grad():
+        model.value_head[-1].weight.normal_(std=10.0)
+    reference = copy.deepcopy(model).eval()
+    stopped = {}
+    for index, trajectory in enumerate(store):
+        if trajectory.termination.reason == "horizon":
+            final = trajectory.final_observation
+            context = DecisionContext(
+                instruction=final.instruction,
+                observations=(final,),
+                previous_outputs=tuple(decision.output for decision in trajectory.decisions),
+                previous_action=trajectory.transitions[-1].executed_action,
+            )
+            batch = build_gem4_batch(tokenizer, [policy.prepare(context).payload], model.config.prompt_max_len)
+            with torch.no_grad():
+                stopped[index] = float(reference(**batch, perturb_head_input=False).state_values[0])
+    config = _config(tmp_path, advantage_estimator="value", discount=0.9, gae_lambda=1.0)
+    rows, bootstrap_rows = _update(store, policy, config)
+    _trainer(model, tokenizer, rows, config, bootstrap_rows).train()
+    assert set(stopped) == {1, 3}
+    for row in rows:
+        if row["trajectory_index"] in stopped:
+            expected = stopped[row["trajectory_index"]] * 0.9 ** _steps_left(rows, row)
+            assert row["returns"] == pytest.approx(expected, rel=1e-4)
+            if row["decisions_to_end"] == 0:
+                assert abs(row["old_values"] - stopped[row["trajectory_index"]]) > 1e-3
+
+
+def test_value_learning_rate_refuses_an_optimizer_that_steps_groups_it_does_not_own(recorded, tmp_path):
+    """Muon's param_groups is a view over its matrix groups and a nested AdamW's, so a group split off it would never
+    step: the split refuses it, and so does a PPO run under optim muon with a value_learning_rate."""
+    store, policy, model, tokenizer = recorded
+    model.attach_value_head()
+    model.to(torch.bfloat16)
+    muon = build_muon_optimizer(model, lr=1e-3, weight_decay=0.0)
+    with pytest.raises(ValueError, match="never step"):
+        split_param_groups(muon, model.value_head.parameters(), lr=3e-3)
+    config = _config(tmp_path, advantage_estimator="value", value_learning_rate=3e-3, optim="muon")
+    rows, bootstrap_rows = _update(store, policy, config)
+    with pytest.raises(ValueError, match="never step"):
+        _trainer(model, tokenizer, rows, config, bootstrap_rows).create_optimizer()
+
+
+@pytest.mark.parametrize("save_only_model", [False, True], ids=["with-optimizer", "model-only"])
+def test_resuming_a_checkpoint_saved_before_the_value_head_split_raises(recorded, tmp_path, save_only_model):
+    """A checkpoint saved with the value head in the policy's groups holds fewer param groups than a run with
+    value_learning_rate builds: torch refuses its optimizer state, and the trainer its LR schedule, which would
+    otherwise be restored over two groups with a warning and step the other two off it."""
+    store, policy, model, tokenizer = recorded
+    model.attach_value_head()
+    saved = {"save_strategy": "steps", "save_steps": 1, "save_only_model": save_only_model}
+    config = _config(tmp_path, advantage_estimator="value", **saved)
+    rows, bootstrap_rows = _update(store, policy, config)
+    _trainer(model, tokenizer, rows, config, bootstrap_rows).train()
+    split = _config(tmp_path, advantage_estimator="value", value_learning_rate=3e-3, max_steps=2)
+    rows, bootstrap_rows = _update(store, policy, split)
+    with pytest.raises(
+        ValueError, match="number of parameter groups" if not save_only_model else "LR schedule over 2"
+    ):
+        _trainer(model, tokenizer, rows, split, bootstrap_rows).train(
+            resume_from_checkpoint=str(tmp_path / "run" / "checkpoint-1")
+        )
+
+
+def test_the_trainer_refuses_a_value_head_the_split_did_not_wholly_reach(recorded, tmp_path, monkeypatch):
+    store, policy, model, tokenizer = recorded
+    model.attach_value_head()
+    trainer_module = SCRIPT.ContinuousPolicyTrainer.__module__
+    monkeypatch.setattr(f"{trainer_module}.split_param_groups", lambda optimizer, params, **_: {id(params[0])})
+    config = _config(tmp_path, advantage_estimator="value", value_learning_rate=3e-3)
+    rows, bootstrap_rows = _update(store, policy, config)
+    with pytest.raises(ValueError, match="reached 1 of the value head's 8"):
+        _trainer(model, tokenizer, rows, config, bootstrap_rows).create_optimizer()
+
+
+def test_ppo_rows_carry_the_reward_on_the_last_executed_step_and_how_each_rollout_ended(recorded, tmp_path):
+    store, policy, _, _ = recorded
+    rows, bootstrap_rows = _update(store, policy, _config(tmp_path, advantage_estimator="value"))
+    for row in rows:
+        assert len(row["step_rewards"]) == sum(row["action_mask"])
+        reward = 1.0 if row["terminated"] and row["decisions_to_end"] == 0 else 0.0
+        assert row["step_rewards"] == [0.0] * (len(row["step_rewards"]) - 1) + [reward]
+    assert [row["trajectory_index"] for row in bootstrap_rows] == [1, 3]
+    assert {tuple(map(tuple, row["policy_actions"])) for row in bootstrap_rows} == {((0.0,) * 12,) * 4}
+    assert not any(any(row["action_mask"]) for row in bootstrap_rows)
+    _, none = _update(store, policy, _config(tmp_path, advantage_estimator="value", truncation="terminal"))
+    assert none == []
+
+
+def test_the_value_head_learns_at_its_own_rate(recorded, tmp_path):
+    """Adam's first step moves each parameter by about its group's learning rate, whatever its gradient's size."""
+    store, policy, model, tokenizer = recorded
+    model.attach_value_head()
+    config = _config(tmp_path, advantage_estimator="value", learning_rate=1e-4, value_learning_rate=3e-3)
+    rows, bootstrap_rows = _update(store, policy, config)
+    value_bias = model.value_head[-1].bias.detach().clone()
+    log_std = model.action_distribution.log_std.detach().clone()
+    trainer = _trainer(model, tokenizer, rows, config, bootstrap_rows)
+    trainer.train()
+    rates = {group["lr"] for group in trainer.optimizer.param_groups if group["params"]}
+    assert rates == {1e-4, 3e-3}
+    assert float((model.value_head[-1].bias - value_bias).abs().max()) == pytest.approx(3e-3, rel=1e-2)
+    assert float((model.action_distribution.log_std - log_std).abs().max()) == pytest.approx(1e-4, rel=1e-2)
+
+
+def _rollout(index: int, executed: list[list[float]], *, terminated: bool) -> list[dict]:
+    """Rows of one rollout whose decisions earned ``executed``, one list of step rewards per decision."""
+    return [
+        {
+            "trajectory_index": index,
+            "decisions_to_end": len(executed) - 1 - position,
+            "step_rewards": rewards,
+            "terminated": terminated,
+        }
+        for position, rewards in enumerate(executed)
+    ]
+
+
+# Decisions of 3, 1 and 2 primitive steps: a reward of 0.5 on the second step and 1.0 on the sixth, the last.
+_STEP_REWARDS = [[0.0, 0.5, 0.0], [0.0], [0.0, 1.0]]
+_VALUES = [0.2, 0.4, 0.1]
+
+
+def _returns(rows: list[dict], values: list[float], bootstrap: dict[int, float], **settings) -> list[float]:
+    attach_value_targets(rows, values, bootstrap, **({"discount": 0.9, "gae_lambda": 0.5} | settings))
+    return [row["returns"] for row in rows]
+
+
+def test_primitive_step_gae_discounts_a_macro_action_by_gamma_to_its_length():
+    """Hand GAE at gamma 0.9 and lambda 0.5 on decisions of 3, 1 and 2 steps, cut by the horizon at a value of 0.5:
+    each decision's reward is its steps' rewards discounted within it, and the value after it is discounted by
+    gamma to its length. At lambda 1 the first return is the discounted sum over all six steps."""
+    rows = _rollout(0, _STEP_REWARDS, terminated=False)
+    settings = {"discount_unit": "primitive_step", "truncation": "bootstrap"}
+    deltas = [0.9 * 0.5 + 0.9**3 * 0.4 - 0.2, 0.0 + 0.9 * 0.1 - 0.4, 0.9 * 1.0 + 0.9**2 * 0.5 - 0.1]
+    advantages = [
+        deltas[0] + 0.9**3 * 0.5 * deltas[1] + 0.9**3 * 0.5 * 0.9 * 0.5 * deltas[2],
+        deltas[1] + 0.9 * 0.5 * deltas[2],
+        deltas[2],
+    ]
+    expected = [advantage + value for advantage, value in zip(advantages, _VALUES, strict=True)]
+    assert _returns(rows, _VALUES, {0: 0.5}, **settings) == pytest.approx(expected, rel=1e-6)
+    first = _returns(rows, _VALUES, {0: 0.5}, gae_lambda=1.0, **settings)[0]
+    assert first == pytest.approx(0.5 * 0.9 + 1.0 * 0.9**5 + 0.5 * 0.9**6, rel=1e-6)
+
+
+def test_a_horizon_cut_continues_from_its_value_and_a_termination_from_zero():
+    """The same rewards cut by the horizon and ended by a success differ by the bootstrap value carried back: gamma^2
+    times it at the last decision, which ran two steps, times gamma * lambda once more per decision before it."""
+    settings = {"discount_unit": "primitive_step", "truncation": "bootstrap"}
+    cut = _returns(_rollout(0, _STEP_REWARDS, terminated=False), _VALUES, {0: 0.5}, **settings)
+    ended = _returns(_rollout(0, _STEP_REWARDS, terminated=True), _VALUES, {}, **settings)
+    carried = 0.9**2 * 0.5
+    assert [a - b for a, b in zip(cut, ended, strict=True)] == pytest.approx(
+        [0.9**3 * 0.5 * 0.9 * 0.5 * carried, 0.9 * 0.5 * carried, carried], rel=1e-5
+    )
+    as_terminal = _returns(
+        _rollout(0, _STEP_REWARDS, terminated=False),
+        _VALUES,
+        {},
+        discount_unit="primitive_step",
+        truncation="terminal",
+    )
+    assert as_terminal == pytest.approx(ended)
+    with pytest.raises(ValueError, match="no bootstrap value"):
+        _returns(_rollout(0, _STEP_REWARDS, terminated=False), _VALUES, {}, **settings)
+
+
+def test_the_decision_unit_discounts_each_decision_once_whatever_its_length():
+    rows = _rollout(0, _STEP_REWARDS, terminated=True)
+    deltas = [0.5 + 0.9 * 0.4 - 0.2, 0.0 + 0.9 * 0.1 - 0.4, 1.0 - 0.1]
+    advantages = [deltas[0] + 0.45 * deltas[1] + 0.45**2 * deltas[2], deltas[1] + 0.45 * deltas[2], deltas[2]]
+    expected = [advantage + value for advantage, value in zip(advantages, _VALUES, strict=True)]
+    returns = _returns(rows, _VALUES, {}, discount_unit="decision", truncation="bootstrap")
+    assert returns == pytest.approx(expected, rel=1e-6)
+
+
+def test_the_targets_report_how_much_of_the_returns_the_values_explain():
+    """One-decision rollouts that terminate return their reward: returns (1, 0) against values (0.6, 0.2) leave
+    residuals (0.4, -0.2), whose variance 0.09 is 0.36 of the returns' 0.25."""
+    rows = _rollout(0, [[1.0]], terminated=True) + _rollout(1, [[0.0]], terminated=True)
+    targets = attach_value_targets(
+        rows, [0.6, 0.2], {}, discount=0.9, gae_lambda=0.5, discount_unit="primitive_step", truncation="bootstrap"
+    )
+    assert targets["explained_variance"] == pytest.approx(0.64, rel=1e-5)
+    assert targets["value_target_mean"] == pytest.approx(0.5)
+    assert targets["bootstrapped_rollouts"] == 0.0
+
+
+def test_value_only_rows_are_refused_where_nothing_reads_them(recorded, tmp_path):
+    store, policy, model, tokenizer = recorded
+    config = _config(tmp_path, advantage_estimator="value", truncation="terminal")
+    rows = _rows(store, policy, config)
+    _, bootstrap_rows = _update(store, policy, _config(tmp_path, advantage_estimator="value"))
+    with pytest.raises(ValueError, match="value_bootstrap_rows"):
+        _trainer(model, tokenizer, rows, config, bootstrap_rows)
 
 
 def test_the_behavior_denominator_holds_the_worker_s_densities_and_the_gate_refuses_a_gap(recorded, tmp_path):
@@ -384,7 +621,7 @@ def test_a_resumed_update_trains_against_the_old_policy_the_update_started_from(
     model.attach_value_head()
     base = {name: tensor.clone() for name, tensor in model.state_dict().items()}
     settings = {"old_log_prob_source": "trainer", "advantage_estimator": "value"}
-    rows = _rows(store, policy, _config(tmp_path, **settings))
+    rows, bootstrap_rows = _update(store, policy, _config(tmp_path, **settings))
 
     def run(name: str, max_steps: int, resume: bool = False):
         policy_model = Gem4Policy(robocasa_tiny_gem4_config())
@@ -393,7 +630,7 @@ def test_a_resumed_update_trains_against_the_old_policy_the_update_started_from(
         run_rows = copy.deepcopy(rows)
         saves = {"save_strategy": "steps", "save_steps": 1} if name == "resumed" else {}
         config = _config(tmp_path, output_dir=str(tmp_path / name), max_steps=max_steps, **settings, **saves)
-        trainer = _trainer(policy_model, tokenizer, run_rows, config)
+        trainer = _trainer(policy_model, tokenizer, run_rows, config, bootstrap_rows)
         trainer.train(resume_from_checkpoint=resume or None)
         return {entry["step"]: entry for entry in trainer.state.log_history if "loss" in entry}, run_rows
 
@@ -443,6 +680,20 @@ def test_a_snapshot_refuses_rows_or_settings_it_was_not_computed_for(recorded, t
     path.write_text(json.dumps(older))
     with pytest.raises(ValueError, match="it has format 1, and this trainer reads only format 2"):
         restore_behavior_snapshot(copy.deepcopy(rows), run_dir, snapshot_settings(config))
+
+
+@pytest.mark.parametrize("changed", [{"truncation": "terminal"}, {"discount_unit": "decision"}])
+def test_a_snapshot_refuses_a_resume_under_other_ppo_targets(recorded, tmp_path, changed):
+    """The frozen returns and advantages depend on how GAE ends a cut rollout and on what gamma counts."""
+    store, policy, model, tokenizer = recorded
+    model.attach_value_head()
+    config = _config(tmp_path, advantage_estimator="value")
+    rows, bootstrap_rows = _update(store, policy, config)
+    _trainer(model, tokenizer, rows, config, bootstrap_rows).train()
+    restore_behavior_snapshot(copy.deepcopy(rows), config.output_dir, snapshot_settings(config))
+    other = _config(tmp_path, advantage_estimator="value", **changed)
+    with pytest.raises(ValueError, match="computed under"):
+        restore_behavior_snapshot(copy.deepcopy(rows), config.output_dir, snapshot_settings(other))
 
 
 def test_units_sum_only_the_scored_elements_and_never_read_a_masked_nan():
@@ -720,8 +971,9 @@ def test_gae_matches_the_recursion_by_hand():
         deltas[1] + gamma * lam * deltas[2],
         deltas[2],
     ]
+    discounts = torch.full((3,), gamma)
     assert torch.allclose(
-        generalized_advantages(rewards, values, discount=gamma, gae_lambda=lam), torch.tensor(expected)
+        generalized_advantages(rewards, values, discounts, gae_lambda=lam, bootstrap_value=0.0), torch.tensor(expected)
     )
 
 
@@ -737,6 +989,10 @@ def test_groups_whose_rewards_all_tie_are_refused_or_kept_with_no_advantage(reco
     ("overrides", "message"),
     [
         ({"gae_lambda": 0.9}, "gae_lambda"),
+        ({"truncation": "terminal"}, "truncation"),
+        ({"discount_unit": "decision"}, "discount_unit"),
+        ({"value_learning_rate": 1e-5}, "value_learning_rate"),
+        ({"advantage_estimator": "value", "value_learning_rate": 0.0}, "value_learning_rate"),
         ({"advantage_estimator": "value", "scale_rewards": "batch"}, "scale_rewards"),
         ({"action_std_bounds": [0.2, 0.1]}, "action_std_bounds"),
         ({"clip_epsilon_low": 1.0}, "clip_epsilon_low"),

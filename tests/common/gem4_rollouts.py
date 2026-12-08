@@ -59,8 +59,8 @@ def record_gem4_rollouts(
     seed: int = 0,
 ) -> list[RobotTrajectory]:
     """``groups`` episodes of ``group_size`` rollouts each, written to ``store``. Every member replays the
-    demonstration's observations with its own sampled chunks; even members succeed and odd ones run out the horizon, so
-    every group's rewards differ."""
+    demonstration's observations with its own sampled chunks and stops on its last observation; even members succeed
+    and odd ones run out the horizon, so every group's rewards differ."""
     chunk = worker.model.config.action_chunk_len
     steps = len(demonstration.transitions)
     spec = demonstration.action_spec
@@ -114,7 +114,7 @@ def record_gem4_rollouts(
                 episode=episode,
                 action_spec=spec,
                 transitions=tuple(transitions),
-                final_observation=demonstration.final_observation,
+                final_observation=dataclasses.replace(demonstration.transitions[-1].observation, step_index=steps),
                 termination=Termination(reason="success" if success else "horizon", step_index=steps - 1),
                 success=success,
                 decisions=tuple(decisions),

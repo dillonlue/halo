@@ -1,7 +1,7 @@
 """Recorded GEM-4 decisions as policy-update rows: the input the worker acted on, rebuilt and checked against its
 recorded digest, the chunk as sampled in the policy's normalized space with its recorded log-densities, and which of
-its steps the environment executed. The policy and numerics the worker sampled with are checked against the
-update's."""
+its steps the environment executed, and the value-only row of the observation a rollout stopped on. The policy and
+numerics the worker sampled with are checked against the update's."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass, fields
@@ -12,7 +12,7 @@ from transformers import PreTrainedTokenizerBase
 
 from halo.robotics.policies.gem4.processing import build_gem4_batch
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
-from halo.robotics.rl.recorded_likelihoods import prepare_recorded
+from halo.robotics.rl.recorded_likelihoods import prepare_after_last_step, prepare_recorded
 from halo.robotics.schema import PolicyFingerprints, RobotTrajectory
 
 # What the trainer and the advantage estimator attach to a row before training; the collator stacks what rows carry.
@@ -97,6 +97,19 @@ def verify_behavior_policy(
                     f"{differing} than this update loaded: it would rescore another policy than the one that "
                     "sampled. Update the checkpoint the rollouts came from, with its tokenizer and the store's bounds"
                 )
+
+
+def gem4_bootstrap_row(trajectory: RobotTrajectory, policy: Gem4RobotPolicy) -> dict:
+    """The policy's input at the observation the rollout stopped on, after its last executed step, beside a chunk of
+    zeros none of whose steps ran: a row the policy's value is read from and no ratio is taken over."""
+    chunk = trajectory.decisions[-1].output.policy_actions
+    unsampled = [[0.0] * len(chunk[0]) for _ in chunk]
+    return {
+        **prepare_after_last_step(policy, trajectory).payload,
+        "policy_actions": unsampled,
+        "rollout_log_probs": unsampled,
+        "action_mask": [False] * len(chunk),
+    }
 
 
 @dataclass(frozen=True)

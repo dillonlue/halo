@@ -157,8 +157,8 @@ version or another state distribution, and the gate's tolerance bounds the weigh
 
 The trainer's scores, and under `value` the values, advantages and returns computed from them, are frozen before the
 first step in `behavior_snapshot.json` in `output_dir` (`behavior_snapshot.py`), with a digest of each row and the
-settings that computed them or decided what divides the ratio: `advantage_estimator`, `discount`, `gae_lambda`,
-`action_std_bounds`, `old_log_prob_source`, `behavior_correction`, `behavior_gap_tolerance`,
+settings that computed them or decided what divides the ratio: `advantage_estimator`, `discount`, `discount_unit`,
+`gae_lambda`, `truncation`, `action_std_bounds`, `old_log_prob_source`, `behavior_correction`, `behavior_gap_tolerance`,
 `mask_constant_action_dims` and `loss_reduction`. A resume restores the snapshot of its checkpoint's run directory and
 rescores nothing. The weights it loads are partly trained: their scores would fail the parity gate, or under `trainer`
 put the ratio back at 1 and reset the trust region.
@@ -184,14 +184,11 @@ store read through another path still matches. A run resumed into another `outpu
   takes its advantage. Under `drop_tied_groups`, groups whose rewards all tie are
   skipped, as RLinf's `filter_rewards` skips groups that all succeed or all fail; a store whose groups all tie raises.
 - `value`, PPO. The script attaches a value head when the checkpoint has none: an MLP (512, 256, 128) over the action
-  head's states pooled over the chunk, with its input detached, as RLinf's pi0 critic is. The last decision of a
-  rollout earns its reward. Before the first step, with the weights the rollouts came from, the trainer runs every
-  row through the policy for its value and computes GAE over each rollout's decisions (`discount`, `gae_lambda`). A
-  rollout ends terminal, and the advantages are normalized over all rows. The value loss is a clipped Huber loss
+  head's states pooled over the chunk, with its input detached, as RLinf's pi0 critic is. A checkpoint that has one
+  keeps it, so the critic carries over from round to round. Before the first step, with the weights the rollouts came
+  from, the trainer runs every row through the policy for its value and computes GAE over each rollout's decisions
+  ([PPO targets](#ppo-targets)). The advantages are normalized over all rows. The value loss is a clipped Huber loss
   (`value_clip`, `value_huber_delta`) weighted by `value_loss_coef`.
-
-The value head trains at the policy's learning rate. RLinf gives it its own, 20 times higher; Halo's optimizer builds
-no per-group learning rate.
 
 `action_std_bounds` holds the Gaussian's standard deviation inside `[low, high]`. The bounds are saved in the policy's
 config, so the next round samples inside them too. A run whose rollouts were sampled outside the bounds raises,
@@ -218,6 +215,38 @@ to 2.9 and step 3 up to 7.4, with log-ratios down to -38. AdamWBF16's stochastic
 moves a bf16 weight by a whole ulp with a probability near the step over the ulp, a change no gradient chose, which
 the chunk density magnifies. `fp32_action_decoder` leaves it where it is. FP32 master weights (`fp32_non_ep_params`,
 measured under FSDP2 at 2 ranks) bring step 2 to 0.3 to 0.6 and keep the log-ratios above -2.4.
+
+### PPO targets
+
+A rollout's reward lands on its last executed step. A decision that ran `m` primitive steps is one macro-action: the
+chunk's executed prefix, shorter on the last decision or under `--executed-steps`. Under `discount_unit:
+primitive_step` it earns its steps' rewards discounted within it, `R_t = sum_k gamma^k r_k`, and discounts the next
+decision's value by `gamma^m`, the semi-Markov convention:
+
+```text
+delta_t = R_t + gamma^(m_t) V(o_(t+1)) - V(o_t)
+A_t     = delta_t + gamma^(m_t) lambda A_(t+1)
+```
+
+`gamma` counts environment steps and `lambda` weighs decisions, so `discount` sets the horizon in steps: 0.99 per
+step halves a reward 69 steps out, and a success at step 900 of an episode reaches its first decision at 1.2e-4.
+`gem4-ppo.yaml` takes 0.99^(1/8) per step, 0.99 per 8-step decision, the gamma RLinf's RoboCasa PPO applies once per
+chunk of 5 actions. `discount_unit: decision` discounts by `gamma` once per decision, whatever its length.
+
+A rollout that succeeded terminates, and the value after its last decision is 0. One its horizon cut continues:
+under `truncation: bootstrap` the script builds a value-only row from the trajectory's final observation, and the
+trainer reads its value before the update with the others. `truncation: terminal` ends a cut rollout at 0, which fits
+a policy that sees the time it has left; GEM-4 does not. A rollout that ended any other way raises.
+
+`value_learning_rate` puts the value head into optimizer groups of its own at that rate; unset, it trains at
+`learning_rate`. `gem4-ppo.yaml` runs it at 20 times the policy's rate, as RLinf runs its critic. A checkpoint saved
+without it does not resume with it, and `optim: muon` refuses it: Muon steps its 1-D parameters in a nested AdamW whose
+groups a split cannot reach.
+
+The first logged step carries the targets' diagnostics: `explained_variance` of the returns by the values from before
+the update, the returns' mean, spread and range (`value_target_*`), the old values' mean and spread, the spread of the
+advantages before normalization (`advantage_std_raw`) and the share of rollouts continued from a value
+(`bootstrapped_rollouts`).
 
 ## Flow-SDE decisions
 

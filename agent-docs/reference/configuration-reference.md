@@ -480,11 +480,14 @@ The class also overrides four `TrainingArguments` defaults: `learning_rate=1e-6`
 | `clip_epsilon_high` | `float` | `0.2` | The ratio's upper clip, `1 + epsilon`; `> 0`. |
 | `scale_rewards` | `"group" \| "batch" \| "none"` | `"group"` | Divisor of the group advantages. Refused off its default under `value`. |
 | `drop_tied_groups` | `bool` | `True` | Train only on groups whose rewards differ; a run whose groups all tie raises. Refused off its default under `value`. |
-| `discount` | `float` | `0.99` | GAE's per-decision gamma, in `(0, 1]`. Refused off its default under `group`. |
-| `gae_lambda` | `float` | `0.95` | GAE's lambda, in `[0, 1]`. Refused off its default under `group`. |
+| `discount` | `float` | `0.99` | GAE's gamma, in `(0, 1]`: per executed step under `discount_unit: primitive_step`, so it sets the horizon in steps ([PPO targets](../robotics/rl.md#ppo-targets)). Refused off its default under `group`. |
+| `discount_unit` | `"primitive_step" \| "decision"` | `"primitive_step"` | `primitive_step`: gamma per executed environment step, so a decision of `m` steps discounts its steps' rewards within it and the next decision's value by gamma^m. `decision`: gamma once per decision. Refused off its default under `group`. |
+| `gae_lambda` | `float` | `0.95` | GAE's lambda, per decision, in `[0, 1]`. Refused off its default under `group`. |
+| `truncation` | `"bootstrap" \| "terminal"` | `"bootstrap"` | A rollout its horizon cut: `bootstrap` continues from the value of the observation it stopped on, `terminal` ends it at 0. Refused off its default under `group`. |
 | `value_loss_coef` | `float` | `1.0` | Weight of the value loss, `> 0`. Refused off its default under `group`. |
 | `value_clip` | `float` | `0.2` | How far a value estimate may move from its pre-update value in the loss, `> 0`. Refused off its default under `group`. |
 | `value_huber_delta` | `float` | `10.0` | Huber threshold of the value loss, `> 0`. Refused off its default under `group`. |
+| `value_learning_rate` | `float \| None` | `None` | Learning rate of the value head, in optimizer groups of its own, `> 0`; unset trains it at `learning_rate`. Refused off its default under `group`. |
 | `action_std_bounds` | `list[float] \| None` | `None` | `[low, high]` the Gaussian's standard deviation is held in, saved with the policy; unset leaves it free. |
 | `remove_unused_columns` | `bool` | `False` | Must stay False: the collator reads the rows' frame paths and instruction. |
 

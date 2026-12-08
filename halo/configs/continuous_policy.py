@@ -12,9 +12,20 @@ AdvantageEstimator = Literal["group", "value"]
 LogprobLevel = Literal["chunk", "action", "element"]
 OldLogProbSource = Literal["behavior", "trainer"]
 LossReduction = Literal["decision", "trajectory"]
+DiscountUnit = Literal["primitive_step", "decision"]
+Truncation = Literal["bootstrap", "terminal"]
 
 _GROUP_ONLY = ("scale_rewards", "drop_tied_groups")
-_VALUE_ONLY = ("discount", "gae_lambda", "value_loss_coef", "value_clip", "value_huber_delta")
+_VALUE_ONLY = (
+    "discount",
+    "discount_unit",
+    "gae_lambda",
+    "truncation",
+    "value_loss_coef",
+    "value_clip",
+    "value_huber_delta",
+    "value_learning_rate",
+)
 
 
 @dataclass
@@ -107,8 +118,29 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
             "help": "Train only on groups whose rewards differ; a tied group carries no advantage. 'group' only."
         },
     )
-    discount: float = field(default=0.99, metadata={"help": "GAE's per-decision discount gamma. 'value' only."})
-    gae_lambda: float = field(default=0.95, metadata={"help": "GAE's lambda. 'value' only."})
+    discount: float = field(
+        default=0.99,
+        metadata={
+            "help": "GAE's discount gamma: per executed step under discount_unit primitive_step, so it sets the "
+            "horizon in steps. 'value' only."
+        },
+    )
+    discount_unit: DiscountUnit = field(
+        default="primitive_step",
+        metadata={
+            "help": "What gamma discounts. 'primitive_step': each executed environment step, so a decision that ran m "
+            "steps earns its steps' rewards discounted within it and discounts the next decision's value by gamma^m "
+            "(the semi-Markov convention). 'decision': each decision, whatever its length. 'value' only."
+        },
+    )
+    gae_lambda: float = field(default=0.95, metadata={"help": "GAE's lambda, per decision. 'value' only."})
+    truncation: Truncation = field(
+        default="bootstrap",
+        metadata={
+            "help": "How GAE ends a rollout its horizon cut: 'bootstrap' continues it from the value of the observation "
+            "it stopped on; 'terminal' ends it at 0, as a rollout that succeeded ends. 'value' only."
+        },
+    )
     value_loss_coef: float = field(default=1.0, metadata={"help": "Weight of the value loss. 'value' only."})
     value_clip: float = field(
         default=0.2,
@@ -116,6 +148,13 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
     )
     value_huber_delta: float = field(
         default=10.0, metadata={"help": "Huber threshold of the value loss. 'value' only."}
+    )
+    value_learning_rate: float | None = field(
+        default=None,
+        metadata={
+            "help": "Learning rate of the value head, in optimizer groups of its own; unset trains it at "
+            "learning_rate. 'value' only."
+        },
     )
     action_std_bounds: list[float] | None = field(
         default=None,
@@ -156,6 +195,8 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
             value_clip=self.value_clip,
             value_huber_delta=self.value_huber_delta,
         )
+        if self.value_learning_rate is not None:
+            require_finite(owner, gt=0, value_learning_rate=self.value_learning_rate)
         reject_non_default_args(owner, self, *(_VALUE_ONLY if self.advantage_estimator == "group" else _GROUP_ONLY))
         if self.action_std_bounds is not None:
             low, high = self.action_std_bounds if len(self.action_std_bounds) == 2 else (0, -1)

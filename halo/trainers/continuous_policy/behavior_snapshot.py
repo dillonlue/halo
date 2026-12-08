@@ -28,7 +28,9 @@ FROZEN_FIELDS = ("old_log_probs", "old_means", "old_log_std", "old_values", "adv
 SNAPSHOT_SETTINGS = (
     "advantage_estimator",
     "discount",
+    "discount_unit",
     "gae_lambda",
+    "truncation",
     "action_std_bounds",
     "old_log_prob_source",
     "behavior_correction",

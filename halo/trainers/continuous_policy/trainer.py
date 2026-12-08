@@ -8,6 +8,7 @@ import os
 import types
 import weakref
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any
 
 import torch
@@ -21,6 +22,7 @@ from transformers.trainer_utils import SaveStrategy
 
 from halo.configs.continuous_policy import ContinuousPolicyConfig, LogprobLevel
 from halo.distributed.parallelism_config import ParallelismConfig
+from halo.optimizers.param_groups import split_param_groups
 from halo.robotics.policies.gem4.action_distribution import gaussian_kl, gaussian_log_density
 from halo.runtime.collectives import collective_device
 from halo.runtime.consensus import reject_across_ranks
@@ -153,11 +155,13 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
     """Over rows of recorded decisions: the policy's forward inputs, the sample as drawn (``policy_actions``
     ``[T, D]``), the inference worker's per-element log-densities of it (``rollout_log_probs``) and the executed steps
     (``action_mask``). Under ``advantage_estimator: group`` a row carries its ``advantages``; under ``value`` it names
-    its rollout (``trajectory_index``), its place from the end (``decisions_to_end``) and its reward (``rewards``).
-    ``loss_reduction: trajectory`` reads ``trajectory_index`` too. A batch's ``element_mask`` ``[B, T, D]`` marks the
-    elements every log-density covers and ``row_mask`` the rows that are not padding. The policy's forward takes
-    ``perturb_head_input`` and returns ``mean_actions`` and the Gaussian's ``action_log_std``, and ``state_values``
-    under the value estimator."""
+    its rollout (``trajectory_index``), its place from the end (``decisions_to_end``), what each primitive step it
+    executed earned (``step_rewards``) and whether its rollout terminated (``terminated``), and each rollout its horizon
+    cut has a value-only row in ``value_bootstrap_rows``: the inputs of the observation it stopped on, under its
+    ``trajectory_index``. ``loss_reduction: trajectory`` reads ``trajectory_index`` too. A batch's ``element_mask``
+    ``[B, T, D]`` marks the elements every log-density covers and ``row_mask`` the rows that are not padding. The
+    policy's forward takes ``perturb_head_input`` and returns ``mean_actions`` and the Gaussian's ``action_log_std``,
+    and under the value estimator ``state_values`` from its ``value_head``."""
 
     POLICY_GRADIENT_LOSS = True
     LOSS_IS_OWN_MEAN = True
@@ -175,6 +179,7 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         processing_class: PreTrainedTokenizerBase | None = None,
         callbacks: list[TrainerCallback] | None = None,
         parallelism_config: ParallelismConfig = None,
+        value_bootstrap_rows: Sequence[dict[str, Any]] = (),
         **kwargs,
     ):
         dist_kwargs = self._init_distributed_config(
@@ -182,7 +187,8 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         )
         model = dist_kwargs.pop("model")
         _reject_train_mode_noise(model)
-        needed = ("advantages",) if args.advantage_estimator == "group" else ("trajectory_index", "rewards")
+        grouped = args.advantage_estimator == "group"
+        needed = ("advantages",) if grouped else ("trajectory_index", "step_rewards", "terminated")
         if args.loss_reduction == "trajectory":
             needed = tuple(dict.fromkeys((*needed, "trajectory_index")))
         missing = [name for name in needed if any(name not in train_dataset[i] for i in range(len(train_dataset)))]
@@ -191,6 +197,12 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
                 f"advantage_estimator={args.advantage_estimator!r} with loss_reduction={args.loss_reduction!r} reads "
                 f"{list(needed)} on every row; missing {missing}"
             )
+        if value_bootstrap_rows and (grouped or args.truncation == "terminal"):
+            raise ValueError(
+                "value_bootstrap_rows continue a rollout its horizon cut, which only advantage_estimator: value with "
+                "truncation: bootstrap reads"
+            )
+        self.value_bootstrap_rows = list(value_bootstrap_rows)
         super().__init__(
             model=model,
             args=args,
@@ -337,13 +349,22 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         return batch_samples, torch.tensor(_sum_across_ranks(counts), dtype=torch.float64)
 
     def create_optimizer(self, model=None):
-        """Also gate the optimizer's step on the verdict :meth:`_get_grad_norm` takes. A skipped step never reaches
-        the optimizer, so no weight, no Adam moment and no AdamWBF16 step count moves, and its gradients are
-        dropped."""
+        """The toolkit's optimizer, the value head moved into groups of its own at ``value_learning_rate`` when that
+        is set, and its step gated on the verdict :meth:`_get_grad_norm` takes. A skipped step never reaches the
+        optimizer, so no weight, no Adam moment and no AdamWBF16 step count moves, and its gradients are dropped.
+        Raises when a trainable value-head parameter sits in no group the split reaches."""
         optimizer = super().create_optimizer(model)
         stepped = getattr(optimizer, "optimizer", optimizer)
         if getattr(stepped, "_step_verdict_installed", False):
             return optimizer
+        if self.args.value_learning_rate is not None:
+            critic = [parameter for parameter in self.model.value_head.parameters() if parameter.requires_grad]
+            moved = split_param_groups(stepped, critic, lr=self.args.value_learning_rate)
+            if len(moved) != len(critic):
+                raise ValueError(
+                    f"value_learning_rate reached {len(moved)} of the value head's {len(critic)} trainable "
+                    f"parameters; {type(stepped).__name__} holds the rest outside its param groups"
+                )
         if not isinstance(stepped.step, types.MethodType):
             raise TypeError(
                 f"ContinuousPolicyTrainer gates {type(stepped).__name__}.step as a bound method, which the learning "
@@ -364,6 +385,18 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         stepped.step = types.MethodType(step, stepped)
         stepped._step_verdict_installed = True
         return optimizer
+
+    def _load_optimizer_and_scheduler(self, checkpoint: str | None) -> None:
+        """Restore ``checkpoint``'s optimizer and LR schedule; raises when the schedule tracks other param groups than
+        this run built, as one saved before ``value_learning_rate`` gave the value head groups of its own does."""
+        super()._load_optimizer_and_scheduler(checkpoint)
+        tracked = getattr(self.lr_scheduler, "base_lrs", None)
+        if checkpoint is not None and tracked is not None and len(tracked) != len(self.optimizer.param_groups):
+            raise ValueError(
+                f"{checkpoint} holds an LR schedule over {len(tracked)} param groups and this run built "
+                f"{len(self.optimizer.param_groups)}; resume with the value_learning_rate the checkpoint was saved "
+                "under"
+            )
 
     def _get_grad_norm(self, model, grad_norm=None):
         """COLLECTIVE. Agree the finished step's verdict across ranks before the optimizer runs. A step with a unit
@@ -450,8 +483,31 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
             if args.advantage_estimator == "value":
                 values.extend(outputs.state_values[: len(chunk)].float().cpu().tolist())
         if args.advantage_estimator == "value":
-            attach_value_targets(rows, values, discount=args.discount, gae_lambda=args.gae_lambda)
+            targets = attach_value_targets(
+                rows,
+                values,
+                self._bootstrap_values(),
+                discount=args.discount,
+                gae_lambda=args.gae_lambda,
+                discount_unit=args.discount_unit,
+                truncation=args.truncation,
+            )
+            self.store_metrics(targets, train_eval="train")
         return element_gap, unit_gap
+
+    @torch.no_grad()
+    def _bootstrap_values(self) -> dict[int, float]:
+        """COLLECTIVE. Every rank runs every value-only row through the wrapped model as :meth:`_score_before_update`
+        runs the rows: the value of the observation each cut rollout stopped on, by ``trajectory_index``."""
+        size, values = self.args.per_device_train_batch_size, {}
+        for start in range(0, len(self.value_bootstrap_rows), size):
+            chunk = self.value_bootstrap_rows[start : start + size]
+            batch = self._prepare_inputs(self.data_collator(chunk))
+            with self.compute_loss_context_manager():
+                outputs = self.model(**policy_forward_inputs(batch), perturb_head_input=False)
+            for row, value in zip(chunk, outputs.state_values[: len(chunk)].float().cpu().tolist(), strict=True):
+                values[row["trajectory_index"]] = value
+        return values
 
     def _verify_behavior_parity(self, decisions: int, element_gap: float, unit_gap: float) -> None:
         """COLLECTIVE. Log the largest gap between the trainer's pre-update log-densities and the worker's, per scored
