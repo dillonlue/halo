@@ -5,7 +5,7 @@ sampler is deterministic and has no likelihood to train on. Flow-SDE adds Gaussi
 along a reverse-time SDE that keeps the flow's marginals, so each step becomes a Gaussian transition with a density.
 `halo/robotics/policies/distributions/` holds that math as pure torch functions: `flow_sde_schedule.py` owns the
 time grid and noise scale, and `flow_sde.py` owns the transition, its densities, and sampling and rescoring a trace.
-No trainer or policy calls them yet.
+[SmolVLA](smolvla.md) is the first policy whose velocity they sample; no trainer calls them yet.
 
 The math follows Flow-GRPO (arXiv 2505.05470), πRL and its RLinf code (arXiv 2510.25889) and FlowVLA-RL.
 

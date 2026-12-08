@@ -661,6 +661,9 @@ MANIFEST: dict[str, TestSpec] = {
     # Skips without HALO_TEST_GEM4_REFERENCE (an .npz from gem4_upstream_reference.py, run in upstream's environment)
     # or the release in the local Hub cache; loads the 5.85B-parameter release once.
     "models/test_gem4_upstream_parity.py": TestSpec(nproc=1, markers=("gpu", "full", "1gpu"), timeout=1200),
+    # Skips without HALO_TEST_SMOLVLA_REFERENCE (a directory smolvla_upstream_reference.py completes in lerobot v0.6.0's
+    # environment) or the release in the local Hub cache; loads the 0.6B-parameter release in bf16 and in fp32.
+    "models/test_smolvla_upstream_parity.py": TestSpec(nproc=1, markers=("gpu", "full", "1gpu"), timeout=1200),
     "kernels/test_weight_sync_param_buffer_cuda.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
     "kernels/test_weight_sync_stage_once.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
     "kernels/test_weight_sync_stream_safety.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
