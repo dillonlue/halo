@@ -21,6 +21,7 @@ from halo.robotics.artifacts import (
     pixel_digest,
     read_manifest,
     tensor_digest,
+    trajectory_identity,
     verify_manifest,
     write_manifest,
 )
@@ -109,7 +110,9 @@ def test_a_writer_that_loses_a_race_for_a_new_id_keeps_the_winner(tmp_path, monk
     )
 
     def stage_after_the_winner_publishes(directory, filename):
-        destination.write_bytes(winner)
+        # The winner publishes the trajectory file once this writer has claimed the rollout's identity.
+        if filename == destination.name:
+            destination.write_bytes(winner)
         return create_staged_file(directory, filename)
 
     monkeypatch.setattr(artifacts, "create_staged_file", stage_after_the_winner_publishes)
@@ -120,6 +123,8 @@ def test_a_writer_that_loses_a_race_for_a_new_id_keeps_the_winner(tmp_path, monk
             store.write(rollout)
     assert destination.read_bytes() == winner
     assert [p.name for p in destination.parent.iterdir()] == [destination.name]
+    claims = [path for path in (tmp_path / "identities").rglob("*") if path.is_file()]
+    assert len(claims) == same_content, "a write refused as immutable keeps no identity claim"
 
 
 def test_a_frame_another_writer_stored_first_is_kept_whatever_its_png_bytes(tmp_path, monkeypatch):
@@ -248,6 +253,45 @@ def test_a_trajectory_names_only_stored_tensors(tmp_path):
     for ref in store.read(rollout.trajectory_id).tensor_refs():
         assert store.tensors.path(ref).is_relative_to(tmp_path / "store" / "tensors")
         store.tensors.get(ref)
+
+
+def test_a_rollout_the_store_holds_under_another_id_is_refused(tmp_path):
+    store = TrajectoryStore(tmp_path)
+    first = build_flow_rollout(store.images, store.tensors)
+    path = store.write(first)
+    assert store.write(store.read(first.trajectory_id)) == path
+    copy = dataclasses.replace(first, trajectory_id="rollout-flow-copy")
+    assert trajectory_identity(copy) == trajectory_identity(first)
+    with pytest.raises(FileExistsError, match="'rollout-flow-copy' records the same rollout as 'rollout-flow'"):
+        store.write(copy)
+    assert store.trajectory_ids() == ["rollout-flow"]
+
+
+def test_two_draws_from_one_start_are_two_rollouts(tmp_path):
+    """Two flow draws differ in their noise, and two token draws that match token for token are still two draws."""
+    store = TrajectoryStore(tmp_path)
+    draws = [
+        dataclasses.replace(build_flow_rollout(store.images, store.tensors, draw=draw), trajectory_id=f"flow-{draw}")
+        for draw in (0, 1)
+    ]
+    tokens = build_policy_rollout(store.images)
+    matching = [tokens, dataclasses.replace(tokens, trajectory_id="rollout-1")]
+    assert draws[0].episode == draws[1].episode and draws[0].initial_state_digest == draws[1].initial_state_digest
+    assert len({trajectory_identity(t) for t in draws + matching}) == 4
+    for trajectory in draws + matching:
+        store.write(trajectory)
+    assert store.trajectory_ids() == ["flow-0", "flow-1", "rollout-0", "rollout-1"]
+
+
+def test_a_failed_write_releases_the_identity_it_claimed(tmp_path):
+    """Content refused under an id already holding other content stays writable under a fresh id."""
+    store = TrajectoryStore(tmp_path)
+    store.write(build_flow_rollout(store.images, store.tensors))
+    second = build_flow_rollout(store.images, store.tensors, draw=1)
+    with pytest.raises(FileExistsError, match="immutable"):
+        store.write(second)
+    store.write(dataclasses.replace(second, trajectory_id="rollout-flow-1"))
+    assert store.trajectory_ids() == ["rollout-flow", "rollout-flow-1"]
 
 
 def test_trajectory_ids_must_be_plain_file_names(tmp_path):

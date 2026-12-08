@@ -1,18 +1,20 @@
-"""Rollouts group by episode into equal groups whose members started alike: a group whose members recorded no start
-digest or simulator identity, different digests, or another episode spec, instruction, action spec, simulator, realized
-scene or reward terms is refused."""
+"""Rollouts group by episode into equal groups of distinct members that started alike: a group holding one rollout
+twice, or whose members recorded no start digest or simulator identity, different digests, another episode spec,
+instruction, action spec, simulator, realized scene or reward terms, or settled differently on one host, is
+refused."""
 
 import dataclasses
 
 import pytest
 
-from halo.robotics.artifacts import ImageStore
+from halo.robotics.artifacts import ImageStore, TensorStore
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.schema import PolicyDecision, RobotTrajectory, Termination
-from tests.common.robot_episodes import TEST_ACTION_SPEC, build_policy_rollout, digest_of
+from tests.common.robot_episodes import TEST_ACTION_SPEC, build_flow_rollout, build_policy_rollout, digest_of
 
 SIMULATOR = {"robocasa": {"version": "1.0.1", "commit": "8" * 40}}
 SCENE = {"layout_id": 12, "style_id": 30, "lang": "close the fridge"}
+LIBERO_SIMULATOR = {"libero": {"version": "0.1.0", "commit": "c" * 40}, "robosuite": {"version": "1.4.1"}}
 
 
 @pytest.fixture
@@ -20,8 +22,17 @@ def store(tmp_path):
     return ImageStore(tmp_path / "images")
 
 
-def _member(store: ImageStore, episode: str, index: int, **changes) -> RobotTrajectory:
-    rollout = build_policy_rollout(store, success=index % 2 == 0)
+@pytest.fixture
+def tensors(tmp_path):
+    return TensorStore(tmp_path / "tensors")
+
+
+def _member(
+    store: ImageStore, episode: str, index: int, rollout: RobotTrajectory | None = None, **changes
+) -> RobotTrajectory:
+    """Member ``index`` of ``episode``: ``rollout`` (a token rollout, succeeding on even indices, when None) under
+    the member's id, spec and provenance, with ``changes`` applied."""
+    rollout = rollout or build_policy_rollout(store, success=index % 2 == 0)
     recorded = {
         "trajectory_id": f"{episode}-m{index}",
         "episode": dataclasses.replace(rollout.episode, episode_id=episode),
@@ -123,6 +134,75 @@ def test_a_group_with_no_simulator_identity_at_all_is_refused(store):
     members = [_member(store, "ep-a", index, provenance={"scene": SCENE}) for index in (0, 1)]
     with pytest.raises(ValueError, match="\\['ep-a-m0', 'ep-a-m1'\\] of ep-a recorded no simulator identity"):
         group_rollouts(members)
+
+
+def test_a_group_holding_one_rollout_twice_is_refused(store, tensors):
+    first = _member(store, "ep-a", 0, build_flow_rollout(store, tensors))
+    other = [_member(store, "ep-b", index, build_flow_rollout(store, tensors, draw=index)) for index in (0, 1)]
+    copy = dataclasses.replace(first, trajectory_id="ep-a-copy")
+    with pytest.raises(ValueError, match="'?ep-a-copy'? and '?ep-a-m0'? of ep-a record the same rollout"):
+        group_rollouts([first, copy, *other])
+    with pytest.raises(ValueError, match="ep-a-m0 and ep-a-m0 of ep-a record the same rollout"):
+        group_rollouts([first, first, *other])
+
+
+def test_two_draws_from_one_start_are_kept(store, tensors):
+    """Two flow draws differ in their noise; two token draws can match token for token and are still two draws."""
+    flows = [_member(store, "ep-a", index, build_flow_rollout(store, tensors, draw=index)) for index in (0, 1)]
+    tokens = [_member(store, "ep-b", index) for index in (0, 2)]
+    assert tokens[0] == dataclasses.replace(tokens[1], trajectory_id=tokens[0].trajectory_id)
+    assert [[t.trajectory_id for t in group] for group in group_rollouts(flows + tokens)] == [
+        ["ep-a-m0", "ep-a-m1"],
+        ["ep-b-m0", "ep-b-m2"],
+    ]
+
+
+def _libero_member(store: ImageStore, index: int, *, settled: str, host=None, **changes) -> RobotTrajectory:
+    """A LIBERO-shaped member: a seeded start pinned before its settle steps, its scene naming the settled state."""
+    scene = {"suite": "libero_object", "task_id": 3, "init_state_id": 7, "settle_steps": 10}
+    provenance = {"simulator": LIBERO_SIMULATOR, "scene": {**scene, "settled_state_digest": digest_of(settled)}}
+    if host is not None:
+        provenance["simulator_host"] = {"hostname": host, "cpu": f"{host} cpu"}
+    return _member(store, "libero-object-3-init7", index, provenance=provenance, **changes)
+
+
+@pytest.mark.parametrize(
+    ("hosts", "settled", "error"),
+    [
+        (("node-a", "node-a"), ("s", "s"), None),
+        (("node-a", "node-a"), ("s", "t"), "ran on the simulator host .* settled into different states"),
+        (("node-a", "node-b"), ("s", "t"), None),
+        ((None, None), ("s", "t"), None),
+        (("node-a", None), ("s", "t"), None),
+    ],
+    ids=["one-host-alike", "one-host-apart", "two-hosts", "no-host", "one-host-unknown"],
+)
+def test_members_on_one_host_settle_alike_and_others_share_the_pin(store, hosts, settled, error):
+    """Settle physics can differ in its last bits between CPU types, so only members that record one host are held to
+    one settled digest; every member is held to the pre-settle start digest."""
+    members = [
+        _libero_member(store, index, settled=draw, host=host)
+        for index, (host, draw) in enumerate(zip(hosts, settled, strict=True))
+    ]
+    if error is None:
+        assert len(group_rollouts(members)) == 1
+    else:
+        with pytest.raises(ValueError, match=error):
+            group_rollouts(members)
+
+
+def test_libero_members_of_two_hosts_still_share_their_pin_and_init_state(store):
+    first = _libero_member(store, 0, settled="s", host="node-a")
+    elsewhere = _libero_member(store, 1, settled="t", host="node-b", initial_state_digest=digest_of("other start"))
+    with pytest.raises(ValueError, match="started from different states"):
+        group_rollouts([first, elsewhere])
+    other_init = dataclasses.replace(
+        elsewhere,
+        initial_state_digest=first.initial_state_digest,
+        provenance={**elsewhere.provenance, "scene": {**elsewhere.provenance["scene"], "init_state_id": 8}},
+    )
+    with pytest.raises(ValueError, match="differ in \\['scene'\\]"):
+        group_rollouts([first, other_init])
 
 
 def test_groups_of_unequal_size_or_one_member_are_refused(store):

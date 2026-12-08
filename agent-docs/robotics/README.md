@@ -109,6 +109,14 @@ record holding a field or record type newer than its envelope's version, which n
   refuses a trajectory whose frames or tensors are not stored, and rewriting an id with different content raises.
   A record is published with a hard link, which never replaces a file, so of two writers racing on a new id the second
   compares against the first.
+- A trajectory's `trajectory_identity` (`artifacts.py`) is the sha256 of its canonical record without its id: the
+  episode spec and start digest, each decision's input digest, policy version, fingerprints, sampling settings and
+  sample (a flow decision's initial noise among it), and every step. A copy under another id shares it, while two
+  draws from one start differ in their samples. Two token draws can match token for token, and the record keeps no
+  noise that tells them apart, so a trajectory holding a `categorical` decision keeps its id in its identity. Each
+  write claims the identity under `identities/` (a file naming the trajectory id), and writing a rollout the store
+  already holds under another id raises. A write that fails releases its claim. A trajectory written before the
+  claims existed is not compared.
 - `ArtifactManifest` lists files by path, size and sha256; its `digest` names the whole list. `verify_manifest`
   raises when a listed file is missing or changed, so a split manifest recorded in a config pins every byte the
   run reads. An entry keeps the path it was given, so a symbolic link is pinned by the bytes it names, and a path

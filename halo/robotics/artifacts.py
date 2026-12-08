@@ -27,6 +27,7 @@ from halo.robotics.schema import (
 # Bumped only when the bytes a digest covers change; each is part of every digest of its kind.
 _PIXEL_DIGEST_TAG = b"halo-robotics-pixels-v1"
 _TENSOR_DIGEST_TAG = b"halo-robotics-tensor-v1"
+_TRAJECTORY_IDENTITY_TAG = b"halo-robotics-trajectory-identity-v1"
 # The one tensor a stored safetensors file holds.
 _TENSOR_KEY = "tensor"
 
@@ -80,6 +81,23 @@ def tensor_digest(array: np.ndarray) -> str:
     tensor = _validate_tensor(array)
     header = b"%s:%s:%s:" % (_TENSOR_DIGEST_TAG, tensor.dtype.name.encode(), ",".join(map(str, tensor.shape)).encode())
     return sha256_hex(header + tensor.tobytes())
+
+
+def _identity_of(trajectory: RobotTrajectory, data: dict[str, Any]) -> str:
+    """:func:`trajectory_identity` of ``trajectory`` from ``data``, its encoded record."""
+    if not any(decision.output.trace_kind == "categorical" for decision in trajectory.decisions):
+        data = {key: value for key, value in data.items() if key != "trajectory_id"}
+    return sha256_hex(_TRAJECTORY_IDENTITY_TAG + canonical_json(data))
+
+
+def trajectory_identity(trajectory: RobotTrajectory) -> str:
+    """sha256 naming what ``trajectory`` recorded, whatever id it was written under: its canonical record without the
+    id, so a copy under another id shares it. That covers the episode spec and start digest, each decision's input
+    digest, policy version, fingerprints, sampling settings and sample (a flow decision's initial noise among it), and
+    every step. Two independent token draws can match token for token, and the record keeps no noise that tells them
+    apart, so a trajectory holding a ``categorical`` decision keeps its id in the identity: only a copy under the same
+    id shares it."""
+    return _identity_of(trajectory, to_json_dict(trajectory)["data"])
 
 
 def _publish_once(path: Path, data: bytes) -> bool:
@@ -183,7 +201,9 @@ class TensorStore:
 class TrajectoryStore:
     """One versioned JSON file per trajectory under ``root/trajectories/``, beside the :class:`ImageStore` its frames
     live in (``root/images/``) and the :class:`TensorStore` its sampling traces live in (``root/tensors/``). Writing
-    checks that every frame and tensor is stored; rewriting an id with other content raises."""
+    checks that every frame and tensor is stored; rewriting an id with other content raises, and so does writing a
+    rollout the store already holds under another id. Each write claims its :func:`trajectory_identity` under
+    ``root/identities/``, so a trajectory written before claims existed is not compared."""
 
     def __init__(self, root: str | Path):
         self.root = Path(root)
@@ -208,7 +228,22 @@ class TrajectoryStore:
                     f"{missing[0]}; put every one through {type(store).__name__}.put before writing the trajectory"
                 )
         destination = self.path(trajectory.trajectory_id)
-        _write_bytes_once(destination, canonical_json(to_json_dict(trajectory)))
+        payload = to_json_dict(trajectory)
+        identity = _identity_of(trajectory, payload["data"])
+        claim = self.root / "identities" / identity[:2] / identity
+        claimed = _publish_once(claim, trajectory.trajectory_id.encode())
+        if not claimed and (holder := claim.read_text()) != trajectory.trajectory_id:
+            raise FileExistsError(
+                f"trajectory {trajectory.trajectory_id!r} records the same rollout as {holder!r}, which {self.root} "
+                f"already holds (identity {identity}); a store holds each rollout once"
+            )
+        try:
+            _write_bytes_once(destination, canonical_json(payload))
+        except BaseException:
+            # The claim names this id, whose file now holds other content or none.
+            if claimed:
+                claim.unlink(missing_ok=True)
+            raise
         return destination
 
     def read(self, trajectory_id: str) -> RobotTrajectory:

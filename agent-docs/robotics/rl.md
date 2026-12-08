@@ -99,7 +99,13 @@ matches. A run resumed into another `output_dir` writes the snapshot there too.
   size, a member that recorded no start digest or simulator identity, and members that differ in start digest,
   episode spec (task and horizon included), first instruction, action spec, simulator identity, realized scene or
   the reward terms their steps record. The start digest hashes the physical state alone, so a scene that renders
-  another style is caught by the scene comparison.
+  another style is caught by the scene comparison. A group that holds one rollout twice, by its
+  [identity](README.md#stores-and-manifests), is refused, since the copy would count twice.
+  A LIBERO start runs settle steps after the state its digest pins, and its scene's `settled_state_digest` names the
+  state they reached. Settle physics can differ in its last bits between CPU types, so the scene is compared without
+  it. Members whose provenance records one `simulator_host` must agree on it. Members of different hosts, or with no
+  host recorded, share the pre-settle start digest only. The rollout loop records no `simulator_host`, so a LIBERO group
+  is held to the start digest alone.
   Each rollout's `episode_reward` goes through Halo's `group_relative_advantages`, and every decision of the rollout
   takes its advantage. Under `drop_tied_groups`, groups whose rewards all tie are
   skipped, as RLinf's `filter_rewards` skips groups that all succeed or all fail; a store whose groups all tie raises.

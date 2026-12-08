@@ -197,14 +197,15 @@ def build_flow_output(
     )
 
 
-def build_flow_rollout(images: ImageStore, tensors: TensorStore, **flow_kwargs) -> RobotTrajectory:
-    """:func:`build_policy_rollout` with each decision sampled by a flow-matching policy instead of a token policy."""
+def build_flow_rollout(images: ImageStore, tensors: TensorStore, *, draw: int = 0, **flow_kwargs) -> RobotTrajectory:
+    """:func:`build_policy_rollout` with each decision sampled by a flow-matching policy instead of a token policy,
+    its denoising paths drawn from noise seeded by ``draw``: two draws from one start differ in every path."""
     rollout = build_policy_rollout(images)
     decisions = tuple(
         dataclasses.replace(
             decision,
             output=build_flow_output(
-                tensors, decision.output.action_chunk, seed=decision.decision_index, **flow_kwargs
+                tensors, decision.output.action_chunk, seed=100 * draw + decision.decision_index, **flow_kwargs
             ),
             prompt_token_ids=None,
         )
