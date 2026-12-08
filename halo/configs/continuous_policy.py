@@ -6,11 +6,12 @@ from typing import Literal
 
 from transformers import TrainingArguments
 
-from halo.config_validation import ValidatedConfig, reject_non_default_args, require_finite
+from halo.config_validation import ValidatedConfig, reject_non_default_args, require_finite, require_int
 
 AdvantageEstimator = Literal["group", "value"]
 LogprobLevel = Literal["chunk", "action", "element"]
 OldLogProbSource = Literal["behavior", "trainer"]
+LossReduction = Literal["decision", "trajectory"]
 
 _GROUP_ONLY = ("scale_rewards", "drop_tied_groups")
 _VALUE_ONLY = ("discount", "gae_lambda", "value_loss_coef", "value_clip", "value_huber_delta")
@@ -54,6 +55,42 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
         metadata={
             "help": "Under old_log_prob_source 'trainer', weigh each unit's clipped surrogate by the detached "
             "exp(trainer - behavior) of its pre-update log-densities."
+        },
+    )
+    max_log_ratio: float = field(
+        default=20.0,
+        metadata={
+            "help": "Largest log-ratio, in nats either way, a unit may reach; a step holding a non-finite one or a "
+            "larger one applies nothing and is reported."
+        },
+    )
+    max_consecutive_skipped_steps: int = field(
+        default=5,
+        metadata={
+            "help": "Raise once more steps in a row than this applied nothing (a refused unit, no unit carrying a "
+            "gradient): a skipped step leaves the policy where it was."
+        },
+    )
+    target_kl: float | None = field(
+        default=None,
+        metadata={
+            "help": "End the update at the first step whose approx KL, over its units on every rank, exceeds it; that "
+            "step applies nothing. Unset never ends it early."
+        },
+    )
+    mask_constant_action_dims: bool = field(
+        default=True,
+        metadata={
+            "help": "Leave out of every log-density the normalized action dimensions whose q01 equals their q99 in the "
+            "store's bounds: every sample of one maps to the same executed action."
+        },
+    )
+    loss_reduction: LossReduction = field(
+        default="decision",
+        metadata={
+            "help": "A step's loss divides by its unit count on every rank. 'decision': each ratio unit weighs the "
+            "same, so a rollout weighs in proportion to its units. 'trajectory': a unit weighs the mean units per "
+            "rollout over its own rollout's, so every rollout weighs the same."
         },
     )
     clip_epsilon_low: float = field(default=0.2, metadata={"help": "The ratio's lower clip: 1 - epsilon."})
@@ -100,6 +137,11 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
         require_finite(owner, gt=0, lt=1, clip_epsilon_low=self.clip_epsilon_low)
         require_finite(owner, gt=0, clip_epsilon_high=self.clip_epsilon_high)
         require_finite(owner, ge=0, behavior_gap_tolerance=self.behavior_gap_tolerance)
+        # Past 40 a ratio's square, which the ESS sums, nears fp32's largest value.
+        require_finite(owner, gt=0, le=40, max_log_ratio=self.max_log_ratio)
+        require_int(owner, ge=0, max_consecutive_skipped_steps=self.max_consecutive_skipped_steps)
+        if self.target_kl is not None:
+            require_finite(owner, gt=0, target_kl=self.target_kl)
         if self.behavior_correction and self.old_log_prob_source != "trainer":
             raise ValueError(
                 f"{owner}.behavior_correction weighs the trainer's pre-update densities against the worker's; under "

@@ -471,6 +471,11 @@ The class also overrides four `TrainingArguments` defaults: `learning_rate=1e-6`
 | `old_log_prob_source` | `"behavior" \| "trainer"` | `"behavior"` | The ratio's denominator: the log-densities the inference worker recorded, or the trainer's own from before the first step. A store recorded without policy fingerprints and inference numerics trains only under `trainer`. |
 | `behavior_gap_tolerance` | `float` | `1e-3` | Largest gap in nats, per executed element and per ratio unit, between the trainer's pre-update log-densities and the worker's; a larger one raises before the first step under `behavior` or `behavior_correction`. `>= 0`. |
 | `behavior_correction` | `bool` | `False` | Under `trainer`, weigh each unit's clipped surrogate by `exp(trainer - behavior)` of its pre-update log-densities, a constant. Refused under `behavior`. |
+| `max_log_ratio` | `float` | `20.0` | Largest log-ratio, in nats either way, a unit may reach; a step holding a non-finite one or a larger one applies nothing on any rank and is reported. In `(0, 40]`: past 40 a ratio's square nears fp32's largest value. |
+| `max_consecutive_skipped_steps` | `int` | `5` | Raise on every rank once more steps in a row than this applied nothing (a refused unit, or no unit carrying a gradient). `>= 0`. |
+| `target_kl` | `float \| None` | `None` | End the update at the first step whose approx KL, over its units on every rank, exceeds it; that step applies nothing. `> 0`; unset never ends early. |
+| `mask_constant_action_dims` | `bool` | `True` | Leave out of every log-density the normalized action dimensions whose q01 equals their q99 in the store's bounds. |
+| `loss_reduction` | `"decision" \| "trajectory"` | `"decision"` | A step's loss divides by its unit count on every rank. `decision`: each ratio unit weighs the same, so a rollout weighs in proportion to its units. `trajectory`: a unit weighs the mean units per rollout over its own rollout's, so every rollout weighs the same. |
 | `clip_epsilon_low` | `float` | `0.2` | The ratio's lower clip, `1 - epsilon`; in `(0, 1)`. |
 | `clip_epsilon_high` | `float` | `0.2` | The ratio's upper clip, `1 + epsilon`; `> 0`. |
 | `scale_rewards` | `"group" \| "batch" \| "none"` | `"group"` | Divisor of the group advantages. Refused off its default under `value`. |

@@ -94,10 +94,11 @@ def _update_rows(args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, st
         if not kept[index]:
             continue
         for row in gem4_update_rows(trajectory, policy, policy_version=args.policy_version):
+            row["trajectory_index"] = index
             if grouped:
                 row["advantages"] = float(advantages[index])
             else:
-                row |= {"trajectory_index": index, "rewards": float(rewards[index]) * (row["decisions_to_end"] == 0)}
+                row["rewards"] = float(rewards[index]) * (row["decisions_to_end"] == 0)
             rows.append(row)
     if is_global_main_process():
         logger.info(
@@ -197,7 +198,10 @@ def main():
         train_dataset=train_dataset,
         processing_class=tokenizer,
         data_collator=Gem4UpdateCollator(
-            tokenizer, model.config.prompt_max_len, batch_size=config.per_device_train_batch_size
+            tokenizer,
+            model.config.prompt_max_len,
+            batch_size=config.per_device_train_batch_size,
+            scored_dims=sampled_with[0].varying_dims if config.mask_constant_action_dims else None,
         ),
         callbacks=callbacks,
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),

@@ -179,12 +179,12 @@ def _write_episode_cohort(data_dir: Path, _model: str) -> None:
 
 
 def _behavior_snapshot_checks(output_dir: Path, resumed_stdout: str) -> dict[str, bool]:
-    """Whether the resume restored the behavior snapshot. Rescoring the rows with the checkpoint's weights would fail
-    the parity gate under the worker's denominator, and under the trainer's log the resumed step's approx KL at 0."""
+    """Whether the resume restored the behavior snapshot: its analytic KL reads the means the snapshot froze, so
+    rescoring the rows with the checkpoint's weights would log the resumed step's at 0."""
     resumed_step = logged_steps(checkpoint_dir(output_dir, RESUMED_STEPS))[-1]
     return {
         "resume_restores_the_behavior_snapshot": RESTORED_LOG in resumed_stdout,
-        "resumed_step_keeps_the_old_policy": resumed_step["approx_kl"] > 0.0,
+        "resumed_step_keeps_the_old_policy": resumed_step["analytic_kl"] > 0.0,
     }
 
 

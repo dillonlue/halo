@@ -16,7 +16,7 @@ from halo.robotics.rl.recorded_likelihoods import prepare_recorded
 from halo.robotics.schema import PolicyFingerprints, RobotTrajectory
 
 # What the trainer and the advantage estimator attach to a row before training; the collator stacks what rows carry.
-UPDATE_TARGETS = ("old_log_probs", "advantages", "returns", "old_values")
+UPDATE_TARGETS = ("old_log_probs", "old_means", "old_log_std", "advantages", "returns", "old_values", "unit_weight")
 
 
 def gem4_update_rows(trajectory: RobotTrajectory, policy: Gem4RobotPolicy, *, policy_version: int) -> list[dict]:
@@ -104,11 +104,13 @@ class Gem4UpdateCollator:
     """Stacks update rows into GEM-4's forward inputs through :func:`build_gem4_batch`, the builder the inference
     worker uses, plus the recorded sample, the worker's log-densities of it, the executed-step mask and whatever the
     trainer attached. With ``batch_size`` set, a short batch is padded to it with copies of its last row that execute
-    no step, the shape the worker sampled at; ``row_mask`` marks the real rows."""
+    no step, the shape the worker sampled at; ``row_mask`` marks the real rows. ``element_mask`` ``[B, T, D]`` marks
+    the executed steps' elements in the dimensions ``scored_dims`` keeps, every dimension when it is None."""
 
     tokenizer: PreTrainedTokenizerBase
     prompt_max_len: int
     batch_size: int | None = None
+    scored_dims: tuple[bool, ...] | None = None
 
     def __call__(self, rows: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
         real = len(rows)
@@ -121,6 +123,9 @@ class Gem4UpdateCollator:
         batch["policy_actions"] = torch.tensor([row["policy_actions"] for row in rows], dtype=torch.float32)
         batch["rollout_log_probs"] = torch.tensor([row["rollout_log_probs"] for row in rows], dtype=torch.float32)
         batch["action_mask"] = torch.tensor([row["action_mask"] for row in rows], dtype=torch.bool)
+        dims = batch["policy_actions"].shape[-1]
+        scored = torch.tensor(self.scored_dims if self.scored_dims is not None else (True,) * dims)
+        batch["element_mask"] = batch["action_mask"].unsqueeze(-1) & scored
         for target in UPDATE_TARGETS:
             if target in rows[0]:
                 batch[target] = torch.tensor([row[target] for row in rows], dtype=torch.float32)

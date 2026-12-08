@@ -5,18 +5,21 @@ numerics admit them, and the configuration refuses what an estimator does not re
 
 import copy
 import dataclasses
+import json
 import math
 import shutil
 from pathlib import Path
 
 import pytest
 import torch
+from torch.distributions import Normal, kl_divergence
 
 from halo.configs.continuous_policy import ContinuousPolicyConfig
 from halo.configs.robotics import Gem4RLScriptArguments
 from halo.distributed.parallelism_config import ParallelismConfig
-from halo.robotics.policies.gem4.action_distribution import gaussian_log_density
+from halo.robotics.policies.gem4.action_distribution import gaussian_kl, gaussian_log_density
 from halo.robotics.policies.gem4.model import Gem4Policy
+from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.policy_base import DecisionContext
@@ -28,7 +31,14 @@ from halo.trainers.continuous_policy.behavior_snapshot import (
     restore_behavior_snapshot,
     snapshot_settings,
 )
-from halo.trainers.continuous_policy.trainer import ContinuousPolicyTrainer, _at_level, policy_forward_inputs
+from halo.trainers.continuous_policy.trainer import (
+    ContinuousPolicyTrainer,
+    _clipped_surrogate,
+    _unit_mask,
+    _unit_sums,
+    policy_forward_inputs,
+    trajectory_unit_weights,
+)
 from halo.trainers.continuous_policy.value_targets import generalized_advantages
 from tests.common.gem4_policy import PROMPT_WORDS, robocasa_tiny_gem4_config
 from tests.common.gem4_rollouts import build_rollout_policy, build_rollout_source, record_gem4_rollouts
@@ -62,7 +72,8 @@ def _config(tmp_path, **overrides) -> ContinuousPolicyConfig:
         "per_device_train_batch_size": BATCH,
         "max_steps": 1,
         "logging_steps": 1,
-        "learning_rate": 1e-4,
+        # The tiny policy's chunk densities move tens of nats a step at 1e-4.
+        "learning_rate": 1e-6,
         "lr_scheduler_type": "constant",
         "save_strategy": "no",
         "dataloader_num_workers": 0,
@@ -100,8 +111,7 @@ def _chunk_log_densities(model, tokenizer, rows) -> torch.Tensor:
     batch = Gem4UpdateCollator(tokenizer, model.config.prompt_max_len)(rows)
     with torch.no_grad():
         scored = _element_log_densities(model, batch)
-    new, _, _ = _at_level(scored, batch["rollout_log_probs"], batch["action_mask"], "chunk")
-    return new
+    return _unit_sums(scored, batch["element_mask"], "chunk")
 
 
 def _perturbed_copy(model: Gem4Policy) -> Gem4Policy:
@@ -125,6 +135,8 @@ def test_the_first_step_scores_every_sample_as_drawn_and_moves_toward_the_advant
     assert logged["ratio"] == pytest.approx(1.0, abs=1e-6)
     assert logged["clip_fraction"] == 0.0
     assert logged["rollout_gap"] == pytest.approx(0.0, abs=1e-4)
+    assert logged["analytic_kl"] == 0.0 and logged["ess_fraction"] == pytest.approx(1.0)
+    assert (logged["skipped_step"], logged["refused_units"]) == (0.0, 0.0)
     assert math.isfinite(logged["loss"])
     model.eval()
     after = _chunk_log_densities(model, tokenizer, rows)
@@ -221,7 +233,8 @@ def test_the_density_is_taken_outside_the_forward_where_a_bf16_input_cast_cannot
     expected = gaussian_log_density(batch["policy_actions"], output.mean_actions, output.action_log_std)
     trainer = _trainer(bf16, tokenizer, rows, _config(tmp_path))
     trainer._score_before_update(rows)
-    assert torch.equal(torch.tensor([row["old_log_probs"] for row in rows]), expected)
+    scored = batch["element_mask"]
+    assert torch.equal(torch.tensor([row["old_log_probs"] for row in rows])[scored], expected[scored])
 
 
 def test_a_checkpoint_swap_and_a_dtype_change_are_refused_before_any_step(recorded, tmp_path):
@@ -283,6 +296,7 @@ def test_a_store_recorded_without_fingerprints_or_numerics_trains_only_against_t
 def test_the_correction_weighs_each_unit_s_surrogate_by_the_detached_trainer_to_behavior_ratio(recorded, tmp_path):
     store, policy, model, tokenizer = recorded
     rows = _rows(store, policy, _config(tmp_path))[:1]
+    _trainer(model, tokenizer, rows, _config(tmp_path))._score_before_update(rows)
     rows[0]["old_log_probs"] = rows[0]["rollout_log_probs"]
     rows[0]["rollout_log_probs"] = [[value + 0.01 for value in step] for step in rows[0]["rollout_log_probs"]]
     batch = Gem4UpdateCollator(tokenizer, model.config.prompt_max_len)(rows)
@@ -306,13 +320,14 @@ def test_padding_a_short_batch_to_the_worker_s_shape_changes_neither_loss_nor_gr
     rows = _rows(store, policy, config)[: BATCH - 1]
     if estimator == "value":
         model.attach_value_head()
+    trainer = _trainer(model, tokenizer, rows, config)
+    trainer._score_before_update(rows)
     for index, row in enumerate(rows):
         row |= {"old_log_probs": row["rollout_log_probs"], "advantages": 0.5 - index, "returns": float(index)}
         row["old_values"] = 0.0
     padded = Gem4UpdateCollator(tokenizer, model.config.prompt_max_len, batch_size=BATCH)(rows)
     assert padded["row_mask"].tolist() == [True] * (BATCH - 1) + [False]
     assert not padded["action_mask"][-1].any()
-    trainer = _trainer(model, tokenizer, rows, config)
     results = []
     for batch in (Gem4UpdateCollator(tokenizer, model.config.prompt_max_len)(rows), padded):
         model.zero_grad()
@@ -388,7 +403,7 @@ def test_a_resumed_update_trains_against_the_old_policy_the_update_started_from(
     whole, resumed = whole[2], resumed[2]
     assert [row["old_log_probs"] for row in resumed_rows] == [row["old_log_probs"] for row in whole_rows]
     assert whole["ratio"] != pytest.approx(1.0, abs=1e-6)
-    for key in ("loss", "ratio", "approx_kl", "clip_fraction", "value_loss"):
+    for key in ("loss", "ratio", "approx_kl", "analytic_kl", "rollout_gap", "clip_fraction", "value_loss"):
         assert resumed[key] == pytest.approx(whole[key], rel=1e-6, abs=1e-9), key
 
     (tmp_path / "resumed" / SNAPSHOT_FILE).unlink()
@@ -422,20 +437,278 @@ def test_a_snapshot_refuses_rows_or_settings_it_was_not_computed_for(recorded, t
     reweighted[0]["advantages"] += 1.0
     with pytest.raises(ValueError, match=r"row 0 arrives with other \['advantages'\]"):
         restore_behavior_snapshot(reweighted, run_dir, snapshot_settings(config))
+    # A format-1 snapshot holds no old means, which the analytic KL reads.
+    path = Path(run_dir) / SNAPSHOT_FILE
+    older = json.loads(path.read_text()) | {"format": 1}
+    path.write_text(json.dumps(older))
+    with pytest.raises(ValueError, match="it has format 1, and this trainer reads only format 2"):
+        restore_behavior_snapshot(copy.deepcopy(rows), run_dir, snapshot_settings(config))
 
 
-def test_a_level_sums_only_the_executed_steps():
-    new, old = torch.randn(2, 3, 4), torch.randn(2, 3, 4)
+def test_units_sum_only_the_scored_elements_and_never_read_a_masked_nan():
+    values = torch.randn(2, 3, 4)
     executed = torch.tensor([[True, True, False], [True, False, False]])
-    chunk_new, chunk_old, chunk_mask = _at_level(new, old, executed, "chunk")
-    assert torch.allclose(chunk_new, torch.stack([new[0, :2].sum(), new[1, :1].sum()]))
-    assert torch.allclose(chunk_old, torch.stack([old[0, :2].sum(), old[1, :1].sum()]))
-    assert chunk_mask.tolist() == [True, True]
-    action_new, _, action_mask = _at_level(new, old, executed, "action")
-    assert torch.allclose(action_new[0, 1], new[0, 1].sum()) and float(action_new[0, 2]) == 0.0
-    assert torch.equal(action_mask, executed)
-    _, _, element_mask = _at_level(new, old, executed, "element")
-    assert element_mask.shape == new.shape and not element_mask[0, 2].any()
+    elements = executed.unsqueeze(-1) & torch.tensor([True, True, True, False])
+    values[0, 2] = float("nan")
+    values[1, 0, 3] = float("inf")
+    chunk = _unit_sums(values, elements, "chunk")
+    assert torch.allclose(chunk, torch.stack([values[0, :2, :3].sum(), values[1, :1, :3].sum()]))
+    assert _unit_mask(elements, "chunk").tolist() == [True, True]
+    action = _unit_sums(values, elements, "action")
+    assert torch.isfinite(action).all() and float(action[0, 2]) == 0.0
+    assert torch.allclose(action[0, 1], values[0, 1, :3].sum())
+    assert torch.equal(_unit_mask(elements, "action"), executed)
+    assert torch.equal(_unit_mask(elements, "element"), elements)
+    assert float(_unit_sums(values, elements, "element")[1, 0, 3]) == 0.0
+
+
+def _scored_batch(trainer, tokenizer, model, rows, **collator):
+    """``rows`` scored by ``trainer`` before any step, then stacked as one batch."""
+    trainer._score_before_update(rows)
+    return Gem4UpdateCollator(tokenizer, model.config.prompt_max_len, **collator)(rows)
+
+
+def test_a_nan_or_inf_at_an_unexecuted_step_leaves_the_loss_and_its_gradients_finite(recorded, tmp_path):
+    store, policy, model, tokenizer = recorded
+    rows = _rows(store, policy, _config(tmp_path))[:BATCH]
+    trainer = _trainer(model, tokenizer, rows, _config(tmp_path))
+    batch = _scored_batch(trainer, tokenizer, model, rows)
+    batch["action_mask"][0, 1] = False
+    batch["element_mask"][0, 1] = False
+    batch["rollout_log_probs"][0, 1, 0] = float("nan")
+    batch["rollout_log_probs"][0, 1, 1] = float("inf")
+    model.zero_grad()
+    loss = trainer.compute_loss(model, batch)
+    loss.backward()
+    assert torch.isfinite(loss)
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+    assert trainer._window_counts[0] == 0
+    batch["element_mask"][0, 1] = True
+    model.zero_grad()
+    loss = trainer.compute_loss(model, batch)
+    loss.backward()
+    # The refused unit's log-ratio is zeroed before the exponent, or its exp(NaN) would reach every gradient.
+    assert torch.isfinite(loss)
+    assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
+    assert trainer._window_counts[0] == 1
+
+
+def test_a_nan_sample_at_an_unexecuted_step_leaves_the_gradients_finite(recorded, tmp_path):
+    """The sample there enters no density: scored as it is, 0 * NaN would reach the mean's gradient."""
+    store, policy, model, tokenizer = recorded
+    rows = _rows(store, policy, _config(tmp_path))[:BATCH]
+    trainer = _trainer(model, tokenizer, rows, _config(tmp_path))
+    batch = _scored_batch(trainer, tokenizer, model, rows)
+    batch["rollout_log_probs"] -= 0.01
+    batch["action_mask"][0, 1] = False
+    batch["element_mask"][0, 1] = False
+    batch["policy_actions"][0, 1] = float("nan")
+    model.zero_grad()
+    loss = trainer.compute_loss(model, batch)
+    loss.backward()
+    grads = [p.grad for p in model.parameters() if p.grad is not None]
+    assert torch.isfinite(loss) and grads and all(torch.isfinite(g).all() for g in grads)
+
+
+@pytest.mark.parametrize("log_ratio", [120.0, -120.0])
+def test_a_step_holding_an_overflowing_or_vanishing_ratio_applies_nothing(recorded, tmp_path, log_ratio):
+    """exp(120) overflows fp32 and exp(-120) is 0: neither unit can carry a gradient, so the step is skipped."""
+    store, policy, model, tokenizer = recorded
+    rows = _rows(store, policy, _config(tmp_path))
+    first = rows[0]
+    elements = sum(first["action_mask"]) * len(first["policy_actions"][0])
+    first["rollout_log_probs"] = [
+        [value - log_ratio / elements for value in step] for step in first["rollout_log_probs"]
+    ]
+    before = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    config = _config(tmp_path, per_device_train_batch_size=len(rows), behavior_gap_tolerance=1e9, weight_decay=0.1)
+    trainer = _trainer(model, tokenizer, rows, config)
+    trainer.train()
+    logged = trainer.state.log_history[0]
+    assert logged["skipped_step"] == 1.0 and logged["refused_units"] == 1.0
+    assert all(torch.equal(tensor, before[name]) for name, tensor in model.state_dict().items())
+
+
+@pytest.mark.parametrize("bf16_optimizer", [False, True])
+def test_a_step_whose_units_carry_no_gradient_applies_no_weight_decay(recorded, tmp_path, bf16_optimizer):
+    """Every group ties, so every advantage is 0: a step would only decay the weights. The optimizer does not run, so
+    AdamWBF16 counts no step either, which would shrink the bias correction of every later one."""
+    store, policy, model, tokenizer = recorded
+    config = _config(tmp_path, drop_tied_groups=False, weight_decay=0.1)
+    rows = _rows(store, policy, config, valid_outputs=1.0)
+    before = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    trainer = ContinuousPolicyTrainer(
+        model=model,
+        args=config,
+        train_dataset=Gem4Rows(rows),
+        processing_class=tokenizer,
+        data_collator=Gem4UpdateCollator(tokenizer, model.config.prompt_max_len),
+        parallelism_config=ParallelismConfig(),
+        bf16_optimizer=bf16_optimizer,
+    )
+    trainer.train()
+    assert trainer.state.log_history[0]["skipped_step"] == 1.0
+    assert all(torch.equal(tensor, before[name]) for name, tensor in model.state_dict().items())
+    optimizer = getattr(trainer.optimizer, "optimizer", trainer.optimizer)
+    assert type(optimizer).__name__ == ("AdamWBF16" if bf16_optimizer else "AdamW")
+    assert not any(optimizer.state.values())
+
+
+def test_skipped_steps_log_their_loss_and_too_many_in_a_row_raise(recorded, tmp_path):
+    """A skipped step leaves the policy where it was, so tied rows keep skipping: the run logs each step's loss as
+    computed and stops loudly past max_consecutive_skipped_steps."""
+    store, policy, model, tokenizer = recorded
+    config = _config(tmp_path, drop_tied_groups=False, max_steps=3, max_consecutive_skipped_steps=3)
+    rows = _rows(store, policy, config, valid_outputs=1.0)
+    trainer = _trainer(model, tokenizer, copy.deepcopy(rows), config)
+    trainer.train()
+    steps = [entry for entry in trainer.state.log_history if "loss" in entry]
+    assert [entry["skipped_step"] for entry in steps] == [1.0, 1.0, 1.0]
+    assert all(math.isfinite(entry["loss"]) for entry in steps)
+    stopping = _config(tmp_path, drop_tied_groups=False, max_steps=3, max_consecutive_skipped_steps=1)
+    with pytest.raises(RuntimeError, match=r"Optimizer steps 1-2 all applied nothing"):
+        _trainer(model, tokenizer, copy.deepcopy(rows), stopping).train()
+
+
+def test_a_micro_batch_with_no_usable_unit_is_left_out_of_the_ratio_averages(recorded, tmp_path):
+    """Counted as 0, a micro-batch whose every unit was refused would halve the step's logged ratio."""
+    store, policy, model, tokenizer = recorded
+    rows = _rows(store, policy, _config(tmp_path))[:BATCH]
+    trainer = _trainer(model, tokenizer, rows, _config(tmp_path))
+    usable = _scored_batch(trainer, tokenizer, model, rows)
+    refused = {**usable, "rollout_log_probs": usable["rollout_log_probs"] - 100.0}
+    with torch.no_grad():
+        trainer.compute_loss(model, refused)
+        trainer.compute_loss(model, usable)
+    logged = trainer._stored_metrics["train"].flush()
+    assert logged["refused_units"] == BATCH / 2
+    assert logged["ratio"] == pytest.approx(1.0, abs=1e-6) and logged["approx_kl"] == pytest.approx(0.0, abs=1e-6)
+    assert logged["ess_fraction"] == pytest.approx(1.0) and logged["log_ratio_p50"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_a_unit_clipped_where_its_advantage_pushes_carries_no_gradient(recorded, tmp_path):
+    store, policy, model, tokenizer = recorded
+    rows = _rows(store, policy, _config(tmp_path))[:BATCH]
+    trainer = _trainer(model, tokenizer, rows, _config(tmp_path))
+    batch = _scored_batch(trainer, tokenizer, model, rows)
+    elements = batch["element_mask"].sum((1, 2), keepdim=True)
+    batch["rollout_log_probs"] -= 0.5 / elements
+    for sign, carrying in ((1.0, 0), (-1.0, BATCH)):
+        batch["advantages"] = torch.full((BATCH,), sign)
+        trainer._window_counts = None
+        trainer.compute_loss(model, batch)
+        assert trainer._window_counts[1] == carrying
+
+
+def test_the_clip_holds_the_gradient_only_where_the_advantage_pushes_past_it():
+    ratio = torch.tensor([1.5, 1.5, 0.5, 0.5, 1.0], requires_grad=True)
+    advantages = torch.tensor([1.0, -1.0, 1.0, -1.0, 1.0])
+    surrogate, flat = _clipped_surrogate(ratio, advantages, 0.8, 1.2)
+    assert flat.tolist() == [True, False, False, True, False]
+    assert torch.allclose(surrogate, torch.tensor([-1.2, 1.5, -0.5, 0.8, -1.0]))
+    surrogate.sum().backward()
+    assert (ratio.grad == 0).tolist() == flat.tolist()
+
+
+def test_the_analytic_gaussian_kl_matches_torch_and_a_monte_carlo_estimate():
+    mean_p, mean_q = torch.tensor([0.3, -1.0]), torch.tensor([0.1, -0.7])
+    log_std_p, log_std_q = torch.tensor([0.1, 0.2]).log(), torch.tensor([0.15, 0.1]).log()
+    kl = gaussian_kl(mean_p, log_std_p, mean_q, log_std_q)
+    expected = kl_divergence(Normal(mean_p, log_std_p.exp()), Normal(mean_q, log_std_q.exp()))
+    assert torch.allclose(kl, expected, rtol=1e-5)
+    draws = mean_p + log_std_p.exp() * torch.randn(400_000, 2, generator=torch.Generator().manual_seed(0))
+    log_ratio = gaussian_log_density(draws, mean_p, log_std_p) - gaussian_log_density(draws, mean_q, log_std_q)
+    assert torch.allclose(log_ratio.mean(0), kl, rtol=0.02)
+
+
+def test_the_update_ends_at_the_first_step_whose_approx_kl_passes_target_kl(recorded, tmp_path):
+    store, policy, model, tokenizer = recorded
+    config = _config(tmp_path, max_steps=4, target_kl=1e-6)
+    trainer = _trainer(model, tokenizer, _rows(store, policy, config), config)
+    trainer.train()
+    steps = [entry for entry in trainer.state.log_history if "loss" in entry]
+    assert [(entry["step"], entry["skipped_step"]) for entry in steps] == [(1, 0.0), (2, 1.0)]
+    assert steps[1]["approx_kl"] > 1e-6 and trainer.state.global_step == 2
+    # The analytic KL reads the means the snapshot froze, so the step the first one moved reads it above 0.
+    assert steps[0]["analytic_kl"] == 0.0 < steps[1]["analytic_kl"]
+
+
+def test_constant_action_dims_leave_every_log_density(recorded, tmp_path):
+    """Dimensions 9 and 10 have q01 == q99, as PandaOmron's base yaw and torso do in CloseFridge: whatever a sample
+    holds there executes as one action, so neither the gate nor the loss reads them."""
+    store, policy, model, tokenizer = recorded
+    bounds = policy.action_bounds
+    q01, q99 = list(bounds.q01), list(bounds.q99)
+    for dim in (9, 10):
+        q01[dim] = q99[dim] = 0.0
+    dims = BoundsQ99(q01=tuple(q01), q99=tuple(q99), mask=bounds.mask).varying_dims
+    assert [dim for dim, kept in enumerate(dims) if not kept] == [9, 10]
+    rows = _rows(store, policy, _config(tmp_path))[:BATCH]
+    trainer = _trainer(model, tokenizer, rows, _config(tmp_path))
+    trainer._score_before_update(rows)
+    for row in rows:
+        row["rollout_log_probs"] = [
+            step[:9] + [step[9] + 3.0, step[10] - 3.0] + step[11:] for step in row["rollout_log_probs"]
+        ]
+    trainer.data_collator = Gem4UpdateCollator(tokenizer, model.config.prompt_max_len, scored_dims=dims)
+    assert max(trainer._score_before_update(copy.deepcopy(rows))) < 1e-4
+    trainer.data_collator = Gem4UpdateCollator(tokenizer, model.config.prompt_max_len)
+    assert trainer._score_before_update(copy.deepcopy(rows))[0] == pytest.approx(3.0, abs=1e-4)
+    batch = Gem4UpdateCollator(tokenizer, model.config.prompt_max_len, scored_dims=dims)(rows)
+    moved = {**batch, "policy_actions": batch["policy_actions"] + 100.0 * ~torch.tensor(dims)}
+    assert torch.equal(trainer.compute_loss(model, batch), trainer.compute_loss(model, moved))
+
+
+@pytest.mark.parametrize("reduction", ["decision", "trajectory"])
+def test_a_step_reduces_to_one_mean_however_its_rows_split_over_micro_batches(recorded, tmp_path, reduction):
+    """Rows that execute 1 or 4 steps put unequal unit counts in each micro-batch at action level, and rollout 0 fewer
+    units than the others. One micro-batch of 4 and four accumulated micro-batches of 1 must log the same loss and
+    gradient norm: each divides by the step's count, not its own; the gradients are averaged over ranks as over
+    accumulated micro-batches."""
+    store, policy, model, tokenizer = recorded
+    base = {name: tensor.clone() for name, tensor in model.state_dict().items()}
+    rows = _rows(store, policy, _config(tmp_path))
+    for index, row in enumerate(rows):
+        if row["trajectory_index"] == 0 or index % 3 == 0:
+            row["action_mask"] = [True] + [False] * (len(row["action_mask"]) - 1)
+    logged = []
+    for batch_size, accumulation in ((4, 1), (1, 4)):
+        model.load_state_dict(base)
+        config = _config(
+            tmp_path,
+            output_dir=str(tmp_path / f"run-{batch_size}"),
+            per_device_train_batch_size=batch_size,
+            gradient_accumulation_steps=accumulation,
+            logprob_level="action",
+            loss_reduction=reduction,
+        )
+        trainer = _trainer(model, tokenizer, copy.deepcopy(rows), config)
+        trainer.train()
+        logged.append(trainer.state.log_history[0])
+    whole, split = logged
+    # Batch shapes 4 and 1 round the forward apart by about 1e-5.
+    assert split["loss"] == pytest.approx(whole["loss"], rel=1e-4, abs=1e-5)
+    assert split["grad_norm"] == pytest.approx(whole["grad_norm"], rel=1e-4)
+
+
+def test_trajectory_reduction_weighs_a_short_and_a_long_rollout_alike(recorded, tmp_path):
+    rows = [{"trajectory_index": 0, "action_mask": [True, True]}] * 2 + [
+        {"trajectory_index": 1, "action_mask": [True, False]}
+    ] * 6
+    for level, totals in (("chunk", 4.0), ("action", 5.0)):
+        weights = trajectory_unit_weights(rows, level)
+        units = [1 if level == "chunk" else sum(row["action_mask"]) for row in rows]
+        assert sum(w * u for w, u in zip(weights[:2], units[:2], strict=True)) == pytest.approx(totals)
+        assert sum(w * u for w, u in zip(weights[2:], units[2:], strict=True)) == pytest.approx(totals)
+    store, policy, model, tokenizer = recorded
+    config = _config(tmp_path, loss_reduction="trajectory")
+    sampled = _rows(store, policy, config)[:BATCH]
+    trainer = _trainer(model, tokenizer, sampled, config)
+    batch = _scored_batch(trainer, tokenizer, model, sampled)
+    batch["unit_weight"] = torch.ones(BATCH)
+    plain = trainer.compute_loss(model, batch)
+    batch["unit_weight"] = torch.full((BATCH,), 2.0)
+    assert torch.allclose(trainer.compute_loss(model, batch), 2.0 * plain)
 
 
 def test_gae_matches_the_recursion_by_hand():
@@ -468,6 +741,7 @@ def test_groups_whose_rewards_all_tie_are_refused_or_kept_with_no_advantage(reco
         ({"action_std_bounds": [0.2, 0.1]}, "action_std_bounds"),
         ({"clip_epsilon_low": 1.0}, "clip_epsilon_low"),
         ({"behavior_correction": True}, "behavior_correction"),
+        ({"max_log_ratio": 41.0}, "max_log_ratio"),
     ],
 )
 def test_the_config_refuses_what_its_estimator_does_not_read(tmp_path, overrides, message):

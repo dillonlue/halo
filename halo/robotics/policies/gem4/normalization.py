@@ -34,6 +34,15 @@ class BoundsQ99:
         mask = tuple(bool(v) for v in block.get("mask", [True] * len(q01)))
         return cls(q01=q01, q99=tuple(float(v) for v in block["q99"]), mask=mask)
 
+    @property
+    def varying_dims(self) -> tuple[bool, ...]:
+        """Which dimensions a value moves after :func:`denormalize`: an unmasked one passes through, and a masked one
+        whose q01 equals its q99 maps every value to that one."""
+        return tuple(
+            not masked or high - low > _MIN_SPAN
+            for low, high, masked in zip(self.q01, self.q99, self.mask, strict=True)
+        )
+
     def _tensors(self, like: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if like.shape[-1] != len(self.q01):
             raise ValueError(f"BoundsQ99 holds {len(self.q01)} dimensions, got a last dimension of {like.shape[-1]}")

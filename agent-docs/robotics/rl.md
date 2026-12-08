@@ -65,16 +65,57 @@ with, since the format sets the system prompt and tools the digest covers.
 - the decision recorded no sample, which a temperature of 0 never does.
 
 A row holds the sample in the policy's normalized space, its recorded per-element log-densities, and which steps of
-the chunk the environment executed. The ratio is taken over executed steps only, at `logprob_level`:
+the chunk the environment executed. The ratio is taken over executed steps only, at `logprob_level`. Under
+`mask_constant_action_dims`, the default, it also leaves out every normalized dimension whose q01 equals its q99 in
+the store's bounds: every sample of one executes as the same action. PandaOmron's base yaw and torso are such
+dimensions in CloseFridge, 16 of a chunk's 96 elements. No ratio, parity gap or KL reads them.
 
 - `chunk` (the default): one ratio per decision, the log-densities summed over its steps and dimensions. RLinf's pi0
   recipes, its RoboCasa one included, and πRL treat the chunk as one action this way.
 - `action`: one ratio per step, summed over the 12 dimensions, as CleanRL and Stable-Baselines3 sum a Gaussian.
 - `element`: one ratio per element.
 
-The loss is PPO's clipped surrogate, `max(-A r, -A clip(r, 1 - clip_epsilon_low, 1 + clip_epsilon_high))`, averaged
-over the batch's ratios. The training forward passes `perturb_head_input=False`: in training mode GEM-4 adds noise to
-its action head's input, and on the tiny policy that put recorded samples up to 69,691 nats off.
+The loss is PPO's clipped surrogate, `max(-A r, -A clip(r, 1 - clip_epsilon_low, 1 + clip_epsilon_high))`. The
+training forward passes `perturb_head_input=False`: in training mode GEM-4 adds noise to its action head's input,
+and on the tiny policy that put recorded samples up to 69,691 nats off.
+
+A unit's log-ratio is the sum of its elements' differences, each masked before any sum, so a NaN or inf at an
+unexecuted step or a constant dimension reaches nothing. A unit whose log-ratio is non-finite or larger than
+`max_log_ratio` either way enters no term, and is masked before the exponent. Once a step's micro-batches are done,
+the ranks sum their refused units in one all-reduce, and the step applies nothing on any rank: the trainer's
+`create_optimizer` gates the optimizer's step on that verdict, so a skipped step never reaches it, and rank 0 warns.
+
+A step in which no unit carries a gradient is skipped the same way. Every advantage is then 0, as in a store of tied
+groups under `drop_tied_groups: false`, or every ratio is clipped past where its advantage pushes, and the step would
+apply only weight decay and Adam momentum. The optimizer does not run, so no weight, moment or AdamWBF16 step count
+moves, and its gradients are dropped. The step's loss is logged as computed, and `global_step` and the learning rate
+schedule still advance. A skipped step leaves the policy where it was, so more than `max_consecutive_skipped_steps` of
+them in a row raise on every rank. A step whose gradient norm is non-finite stays [the non-finite step
+guard](../reference/trainer-architecture.md#non-finite-steps)'s to skip, count and report.
+
+`target_kl` ends the update at the first step whose approx KL, over its units on every rank, exceeds it; that
+step applies nothing, and a run saving by steps saves there.
+
+`loss_reduction` states how units weigh. A step's policy loss is the sum over its units of each unit's weight times
+its clipped surrogate, divided by the step's number of units on every rank; the value loss is the sum over its real
+rows divided by their number. The trainer counts both before the step's first forward, in one all-reduce, so a step
+is one mean however its rows split over micro-batches, gradient accumulation and data-parallel ranks. Under
+`decision`, the default, every unit weighs 1, so a rollout weighs in proportion to its units: a short successful
+episode counts less than a 48-step failure. Under `trajectory`, a unit weighs the mean number of units per rollout
+over its own rollout's, so every rollout's units weigh the same in total over the update.
+
+A step logs each of these as a mean over its micro-batches and ranks. `ratio`, `approx_kl`, `clip_fraction`,
+`ess_fraction` and the percentiles read a micro-batch's usable units alone, and a micro-batch with none is left out
+of their mean:
+
+- `ratio`; `approx_kl`, the k3 estimate of KL(denominator ‖ policy) from the recorded samples; and `analytic_kl`,
+  the closed-form KL(old ‖ new) of the two Gaussians at each decision's state, from the means and log standard
+  deviation the trainer scored before the first step, over every active unit. Neither is a KL to the SFT checkpoint.
+- `clip_fraction`, the share of units whose clip holds the gradient at 0, not of every clipped ratio.
+- `ess_fraction`, `(Σ r)² / (n Σ r²)`, and the 1st, 50th and 99th percentiles of the log-ratio, each a micro-batch's
+  own.
+- `refused_units`, `skipped_step`, and `rollout_gap`, the mean gap per unit between the trainer's pre-update
+  log-densities and the worker's.
 
 The ratio's denominator is `old_log_prob_source`. Under `behavior`, the default, it is the log-density the inference
 worker recorded for the sample. Under `trainer`, it is the trainer's own score from before the first step, as verl and
@@ -117,9 +158,10 @@ version or another state distribution, and the gate's tolerance bounds the weigh
 The trainer's scores, and under `value` the values, advantages and returns computed from them, are frozen before the
 first step in `behavior_snapshot.json` in `output_dir` (`behavior_snapshot.py`), with a digest of each row and the
 settings that computed them or decided what divides the ratio: `advantage_estimator`, `discount`, `gae_lambda`,
-`action_std_bounds`, `old_log_prob_source`, `behavior_correction` and `behavior_gap_tolerance`. A resume restores the
-snapshot of its checkpoint's run directory and rescores nothing. The weights it loads are partly trained: their scores
-would fail the parity gate, or under `trainer` put the ratio back at 1 and reset the trust region.
+`action_std_bounds`, `old_log_prob_source`, `behavior_correction`, `behavior_gap_tolerance`,
+`mask_constant_action_dims` and `loss_reduction`. A resume restores the snapshot of its checkpoint's run directory and
+rescores nothing. The weights it loads are partly trained: their scores would fail the parity gate, or under `trainer`
+put the ratio back at 1 and reset the trust region.
 
 A resume raises when that directory holds no snapshot, or one computed for other rows or settings; the round's update
 then reruns from the checkpoint its rollouts came from. A frame file counts by its name, its content digest, so a
@@ -170,6 +212,12 @@ steps on one round of CloseFridge rollouts from the SFT checkpoint (one A100, ba
 | 2e-7 | 0.013 to 0.069 | 0.19 to 0.63 |
 
 These runs took the trainer's scores as the denominator, so every first step had a ratio of exactly 1.
+
+On GEM-4's release grown for RoboCasa at 2e-7 (one H200, 16 decisions, no unit left out), step 2 reads approx KL 0.8
+to 2.9 and step 3 up to 7.4, with log-ratios down to -38. AdamWBF16's stochastic rounding drives it: a step of 2e-7
+moves a bf16 weight by a whole ulp with a probability near the step over the ulp, a change no gradient chose, which
+the chunk density magnifies. `fp32_action_decoder` leaves it where it is. FP32 master weights (`fp32_non_ep_params`,
+measured under FSDP2 at 2 ranks) bring step 2 to 0.3 to 0.6 and keep the log-ratios above -2.4.
 
 ## Flow-SDE decisions
 

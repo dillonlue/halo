@@ -18,12 +18,13 @@ from halo.runtime.ranks import is_global_main_process
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_FILE = "behavior_snapshot.json"
-SNAPSHOT_FORMAT = 1
+# Format 2 holds the old means and log standard deviation the analytic KL reads; format 1 holds neither.
+SNAPSHOT_FORMAT = 2
 # The row fields a snapshot holds: what the trainer attaches before its first step, and the advantages a script
 # attaches before it. A row's digest covers every other field.
-FROZEN_FIELDS = ("old_log_probs", "old_values", "advantages", "returns")
-# The ContinuousPolicyConfig fields the frozen values depend on, or that decided how they were checked and what divides
-# the ratio; a resume under other values raises.
+FROZEN_FIELDS = ("old_log_probs", "old_means", "old_log_std", "old_values", "advantages", "returns")
+# The ContinuousPolicyConfig fields the frozen values depend on, or that decided how they were checked, which elements
+# count and what divides and weighs the ratio; a resume under other values raises.
 SNAPSHOT_SETTINGS = (
     "advantage_estimator",
     "discount",
@@ -32,6 +33,8 @@ SNAPSHOT_SETTINGS = (
     "old_log_prob_source",
     "behavior_correction",
     "behavior_gap_tolerance",
+    "mask_constant_action_dims",
+    "loss_reduction",
 )
 # Logged on global rank 0 when a resume restores a snapshot.
 RESTORED_LOG = "Restored the behavior snapshot"
@@ -83,7 +86,10 @@ def _read_snapshot(path: str) -> dict[str, Any]:
 def _mismatch(snapshot: dict[str, Any], rows: list[dict[str, Any]], settings: dict[str, Any]) -> str | None:
     """Why ``snapshot`` does not belong to ``rows`` under ``settings``, or None."""
     if snapshot.get("format") != SNAPSHOT_FORMAT:
-        return f"it has format {snapshot.get('format')!r}, this trainer reads format {SNAPSHOT_FORMAT}"
+        return (
+            f"it has format {snapshot.get('format')!r}, and this trainer reads only format {SNAPSHOT_FORMAT}, which "
+            "also freezes the old means and log standard deviation the analytic KL reads"
+        )
     # JSON reads a tuple back as a list.
     if canonical_json(snapshot["settings"]) != canonical_json(settings):
         return f"it was computed under {snapshot['settings']}, this run sets {settings}"

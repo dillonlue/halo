@@ -17,6 +17,17 @@ def gaussian_log_density(actions: torch.Tensor, mean: torch.Tensor, log_std: tor
     return -0.5 * z.square() - log_std - _HALF_LOG_TWO_PI
 
 
+def gaussian_kl(
+    mean_p: torch.Tensor, log_std_p: torch.Tensor, mean_q: torch.Tensor, log_std_q: torch.Tensor
+) -> torch.Tensor:
+    """Per-element ``KL(N(mean_p, std_p^2) || N(mean_q, std_q^2))`` in fp32; the log standard deviations broadcast
+    against the means."""
+    log_std_p, log_std_q = log_std_p.float(), log_std_q.float()
+    variance_ratio = torch.exp(2 * (log_std_p - log_std_q))
+    shift = (mean_p.float() - mean_q.float()) * torch.exp(-log_std_q)
+    return log_std_q - log_std_p + 0.5 * (variance_ratio + shift.square()) - 0.5
+
+
 class StateIndependentGaussian(nn.Module):
     """``N(mean, std^2)`` per element, ``std = exp(log_std)`` clamped into ``std_bounds`` when set, which sampling and
     scoring both read. Densities are computed in fp32 whatever the mean's dtype, so a bf16 policy's log-probabilities
