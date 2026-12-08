@@ -1,0 +1,84 @@
+{
+ "action": {
+  "control_frequency_hz": 20.0,
+  "dim": 7,
+  "high": [
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "low": [
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0,
+   -1.0
+  ],
+  "parts": [
+   "OSC_POSE",
+   "PandaGripper"
+  ]
+ },
+ "episode_id": "fixture-episode",
+ "horizon": 4,
+ "initial_state_digest": "cdc76d5cff623f09fcca3e9611af168b3afb62ad448e8befd51ad954727d6b1a",
+ "observation": {
+  "frames": {
+   "agentview": {
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGMMj4hkZmZmZmZm4eTkhLAAFOgBTWLWNukAAAAASUVORK5CYII=",
+    "encoding": "png",
+    "height": 2,
+    "width": 3
+   },
+   "robot0_eye_in_hand": {
+    "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGNMSk5hZmZmZmZm4eTkhLAAFzoBbm5W1hcAAAAASUVORK5CYII=",
+    "encoding": "png",
+    "height": 2,
+    "width": 3
+   }
+  },
+  "instruction": "pick up the alphabet soup",
+  "sim_time": 0.5,
+  "state": {
+   "robot0_eef_pos": [
+    -0.5998504999444954,
+    -0.3505175280910633,
+    -1.0038958719978983
+   ],
+   "robot0_eef_quat": [
+    0.29056491451634336,
+    -1.5641198470124649,
+    -0.9617679017183549,
+    -2.3442540545908086
+   ],
+   "robot0_gripper_qpos": [
+    -0.030541411967090967,
+    0.17998569296479186
+   ],
+   "robot0_joint_pos": [
+    -1.2925810454990108,
+    0.7099811921796045,
+    -0.4122383133999958,
+    -0.6734731116783189,
+    -0.8494348160315673,
+    0.07338464962525094,
+    -1.0974253101070917
+   ]
+  },
+  "step_index": 0
+ },
+ "scene": {
+  "init_state_id": 2,
+  "settle_steps": 10,
+  "settled_state_digest": "4eabda548321004c93aad7f5109df91a33ab3aee99973ab12ed7e99d4d59ebc2",
+  "suite": "libero_object",
+  "task_id": 0
+ },
+ "session_id": "fixture-session"
+}

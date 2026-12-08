@@ -29,10 +29,10 @@ from halo.robotics.schema import EpisodeSpec, FeedbackEvent, Termination
 from halo.robotics.simulation.client import SimulatorClient
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
 from tests.common.repo import REPO_ROOT, load_script_module
-from tests.common.robocasa_servers import WIRE_FIXTURES, build_fake_launch, running_fake_server
 from tests.common.robot_episodes import CAMERAS, build_policy_rollout
+from tests.common.simulator_servers import ROBOCASA_FAKE
 
-FAKE_IDENTITY = json.loads((WIRE_FIXTURES / "server_identity.json").read_text())["identity"]
+FAKE_IDENTITY = json.loads((ROBOCASA_FAKE.wire_fixtures / "server_identity.json").read_text())["identity"]
 OTHER_COMMIT = "1" * 40
 SETTINGS = EvaluationSettings(executed_steps=2, sampling={"temperature": 0.0})
 BUILD_SCRIPT = load_script_module("scripts/robocasa/build_cohort.py")
@@ -80,7 +80,7 @@ def _build_kwargs(**overrides):
 def _build(tmp_path, tasks=("CloseFridge",), **overrides) -> EvaluationCohort:
     async def run():
         async with SimulatorWorkerPool(
-            ImageStore(tmp_path / "frames"), backend=ROBOCASA_BACKEND, launch=build_fake_launch()
+            ImageStore(tmp_path / "frames"), backend=ROBOCASA_BACKEND, launch=ROBOCASA_FAKE.launch()
         ) as pool:
             return await build_cohort(pool, "eval", tasks, **_build_kwargs(**overrides))
 
@@ -106,7 +106,7 @@ def test_a_cohort_freezes_the_simulator_its_horizons_scenes_and_settings(tmp_pat
 def test_a_task_needs_a_native_horizon_or_an_override_for_itself(tmp_path):
     async def run():
         async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=build_fake_launch()
+            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=ROBOCASA_FAKE.launch()
         ) as pool:
             with pytest.raises(ValueError, match="no native horizon for \\['TurnOnStove'\\]"):
                 await build_cohort(pool, "eval", ["CloseFridge", "TurnOnStove"], **_build_kwargs())
@@ -148,7 +148,7 @@ def test_a_cohort_pins_the_state_each_seed_starts_from(tmp_path):
 
     async def starts():
         async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=build_fake_launch()
+            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=ROBOCASA_FAKE.launch()
         ) as pool:
             return await asyncio.gather(
                 *(
@@ -207,9 +207,9 @@ def test_a_run_refuses_another_simulator_and_another_kitchen(tmp_path):
         async with pool:
             return await pool.run_episode(cohort.episodes[0], lambda _client, session: asyncio.sleep(0, session.scene))
 
-    assert asyncio.run(first_scene(build_fake_launch()))["layout_id"] == 18
+    assert asyncio.run(first_scene(ROBOCASA_FAKE.launch()))["layout_id"] == 18
     with pytest.raises(RuntimeError, match="runs the simulator .* not the .* this run requires"):
-        asyncio.run(first_scene(build_fake_launch("--robocasa-commit", OTHER_COMMIT)))
+        asyncio.run(first_scene(ROBOCASA_FAKE.launch("--robocasa-commit", OTHER_COMMIT)))
 
     async def start_elsewhere(url):
         async with aiohttp.ClientSession() as http:
@@ -218,7 +218,7 @@ def test_a_run_refuses_another_simulator_and_another_kitchen(tmp_path):
                 await client.start(cohort.episodes[0], session_id="refused")
             return await client.health()
 
-    with running_fake_server("--layout-shift", "1") as url:
+    with ROBOCASA_FAKE.running("--layout-shift", "1") as url:
         assert asyncio.run(start_elsewhere(url))["sessions"] == 0, "the refused session was left open"
 
 
@@ -235,7 +235,7 @@ def test_collect_rollouts_holds_its_servers_to_the_cohorts_simulator(tmp_path):
 
         return asyncio.run(run())
 
-    with running_fake_server() as same, running_fake_server("--robocasa-commit", OTHER_COMMIT) as other:
+    with ROBOCASA_FAKE.running() as same, ROBOCASA_FAKE.running("--robocasa-commit", OTHER_COMMIT) as other:
         assert identity(same) == FAKE_IDENTITY
         with pytest.raises(RuntimeError, match="runs the simulator"):
             identity(other)
@@ -261,7 +261,7 @@ def test_build_cohort_freezes_one_against_running_servers(tmp_path, capsys):
     out = tmp_path / "cohort.json"
     flags = ["--name", "diag", "--tasks", "CloseFridge", "--episodes-per-task", "1", "--first-seed", "0"]
     flags += ["--image-size", "4", "--executed-steps", "8", "--temperature", "0", "--out", str(out)]
-    with running_fake_server() as url:
+    with ROBOCASA_FAKE.running() as url:
         assert BUILD_SCRIPT.main([*flags, "--sim-endpoints", url]) == 0
         with pytest.raises(SystemExit):
             BUILD_SCRIPT.main([*flags, "--sim-endpoints", url, "--sim-python", sys.executable])

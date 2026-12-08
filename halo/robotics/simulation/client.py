@@ -251,7 +251,8 @@ class SimulatorClient:
     ) -> SimulatorSession:
         """Starts ``spec`` as ``session_id``, a fresh id the caller picks so it can close the session even when this
         answer never arrives; a busy server is asked again with backoff before :class:`SimulatorBusy` is raised. Closes
-        the session and raises when the start resolves another scene than ``spec.expected_scene`` pins."""
+        the session and raises when the start resolves another scene than ``spec.expected_scene`` pins, or reports
+        another initial-state digest than ``spec.expected_initial_state_digest``."""
         body = episode_request_body(
             spec, state_keys=state_keys, record_video=record_video, initial_state=initial_state
         )
@@ -284,6 +285,14 @@ class SimulatorClient:
             raise RuntimeError(
                 f"episode {spec.episode_id} resolved the scene {resolved}, not the {expected} its spec expects: the "
                 "seed draws another scene on this simulator than on the one the spec was frozen against"
+            )
+        pinned = spec.expected_initial_state_digest
+        if pinned is not None and session.initial_state_digest != pinned:
+            await self.close(session_id)
+            raise RuntimeError(
+                f"episode {spec.episode_id} started from state {session.initial_state_digest}, not the {pinned} its "
+                "spec pins: the simulator or its init-state data changed since the spec was frozen. Serve the "
+                "simulator the cohort was frozen against, or freeze the cohort again against this one (build_cohort)"
             )
         return session
 

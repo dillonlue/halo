@@ -8,6 +8,7 @@ from typing import Any
 import torch
 
 from halo.robotics.artifacts import ImageStore
+from halo.robotics.libero import LIBERO_ACTION_SPEC
 from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.processing import FrameOrientation
 from halo.robotics.policies.gem4.robocasa import (
@@ -29,9 +30,7 @@ LIBERO_OBJECT_BASE_POSITION = (-0.6, 0.0, 0.0)
 LIBERO_FRAME_SIZE = 224
 # Upstream's conversion of a rendered frame: the training frames are MuJoCo's bottom-up render rotated 180 degrees.
 LIBERO_FRAME_ORIENTATION: FrameOrientation = "mirror"
-# LIBERO's action: OSC position and axis-angle deltas, then the gripper.
-LIBERO_ACTION_DIM = 7
-_GRIPPER = 6
+_GRIPPER = LIBERO_ACTION_SPEC.component("gripper_close").start
 
 
 @dataclass(frozen=True)
@@ -58,9 +57,9 @@ class LiberoRelease:
             action_bounds=BoundsQ99.from_stats_block(stats["action"]),
             proprio_bounds=BoundsQ99.from_stats_block(stats["proprio"]),
         )
-        if len(release.action_bounds.q01) != LIBERO_ACTION_DIM:
+        if len(release.action_bounds.q01) != LIBERO_ACTION_SPEC.dim:
             raise ValueError(
-                f"a LIBERO action is {LIBERO_ACTION_DIM}-D; the release's statistics hold "
+                f"a LIBERO action is {LIBERO_ACTION_SPEC.dim}-D; the release's statistics hold "
                 f"{len(release.action_bounds.q01)}"
             )
         return release
@@ -95,8 +94,8 @@ def libero_to_panda_omron(actions: torch.Tensor) -> torch.Tensor:
     """PandaOmron's actions ``[..., 12]`` for denormalized LIBERO actions ``[..., 7]``. The OSC deltas pass unchanged:
     both controllers scale a unit to 0.05 m and 0.5 rad, and LIBERO's world frame is its unrotated base's, the frame
     PandaOmron's arm takes deltas in. The gripper becomes a command, and the base and torso hold still."""
-    if actions.shape[-1] != LIBERO_ACTION_DIM:
-        raise ValueError(f"libero_to_panda_omron takes {LIBERO_ACTION_DIM}-D actions, got {actions.shape[-1]}")
+    if actions.shape[-1] != LIBERO_ACTION_SPEC.dim:
+        raise ValueError(f"libero_to_panda_omron takes {LIBERO_ACTION_SPEC.dim}-D actions, got {actions.shape[-1]}")
     hold = actions.new_tensor(PANDA_OMRON_HOLD_BASE).expand(*actions.shape[:-1], -1)
     return torch.cat([actions[..., :_GRIPPER], libero_gripper_command(actions[..., _GRIPPER:]), hold], dim=-1)
 

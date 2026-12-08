@@ -31,7 +31,7 @@ from tests.common.entry_scripts import (
     write_run_config,
 )
 from tests.common.repo import REPO_ROOT, load_script_module
-from tests.common.robocasa_servers import SCRIPT_ENVIRONMENTS
+from tests.common.simulator_servers import SCRIPT_ENVIRONMENTS
 from tests.gpu.manifest import MANIFEST
 
 _ENTRY_SCRIPT_ROWS = "trainers/other/test_entry_scripts.py"

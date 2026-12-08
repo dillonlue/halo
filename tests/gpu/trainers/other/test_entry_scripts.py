@@ -55,7 +55,7 @@ from tests.common.entry_scripts import (
 from tests.common.harness import gpu_test_main, skip_unless_blackwell
 from tests.common.ports import free_port
 from tests.common.rank_log import log
-from tests.common.robocasa_servers import running_fake_server
+from tests.common.simulator_servers import ROBOCASA_FAKE
 from tests.common.weight_sync import VLLM_DENSE_SERVER_URL, weight_transfer_port
 
 PARSER = row_parser(__doc__)
@@ -134,7 +134,7 @@ def run(ctx):
     dataset_dir = scratch / "data"
     case.save_data(dataset_dir, model)
     simulating = (
-        contextlib.nullcontext() if case.simulator_flags is None else running_fake_server(*case.simulator_flags)
+        contextlib.nullcontext() if case.simulator_flags is None else ROBOCASA_FAKE.running(*case.simulator_flags)
     )
     with simulating as simulator:
         config = write_run_config(

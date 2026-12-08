@@ -17,7 +17,7 @@ from halo.environments.rollout_config import verify_template_closes_thinking
 from halo.environments.rollouts.engine_wire import generation_control_fields
 from halo.trainers.grpo.environmental.trajectory_tokenize import rollout_template_kwargs
 from tests.common.repo import REPO_ROOT
-from tests.common.robocasa_servers import SCRIPT_ENVIRONMENTS
+from tests.common.simulator_servers import SCRIPT_ENVIRONMENTS
 from tests.common.tokenizers import TemplateTokenizer
 
 # A thinking template with no switch: the generation prompt opens the block whatever the variables.

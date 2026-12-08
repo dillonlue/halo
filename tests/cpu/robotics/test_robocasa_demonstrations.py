@@ -2,7 +2,6 @@
 the frame and time grid is whole, one task, success at the end and in the replayed final state; the frames are stored
 in step order and the actions keep their bits."""
 
-import ast
 import copy
 import json
 
@@ -22,8 +21,9 @@ from halo.robotics.robocasa import (
     ROBOCASA_STATE_KEYS,
 )
 from halo.robotics.simulation.backend import SimulatorActionSpace, verify_action_space
-from tests.common.repo import REPO_ROOT, load_script_module
+from tests.common.repo import load_script_module
 from tests.common.robocasa_exports import CAMERAS, build_export, write_export
+from tests.common.simulator_servers import ROBOCASA_FAKE
 
 
 def _ingest(tmp_path, payload, frames, **kwargs):
@@ -182,20 +182,16 @@ def test_env_slices_agree_with_the_action_spec():
             assert (component.start, component.stop) == (start, stop)
 
 
-def _server_constant(name: str):
-    """A literal of the RoboCasa server's backend module, read from its source: the trainer never imports
-    halo_robocasa."""
-    backend = REPO_ROOT / "packages" / "halo-robocasa" / "src" / "halo_robocasa" / "backend.py"
-    return next(
-        ast.literal_eval(node.value)
-        for node in ast.parse(backend.read_text()).body
-        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == [name]
-    )
-
-
 def test_halo_and_the_server_default_to_the_same_state_keys_and_splits():
-    assert _server_constant("DEFAULT_STATE_KEYS") == ROBOCASA_STATE_KEYS == ROBOCASA_BACKEND.state_keys
-    assert _server_constant("ROBOCASA_SCENE_SPLITS") == ROBOCASA_BACKEND.scene_splits
+    assert (
+        ROBOCASA_FAKE.source_constant("halo_robocasa/backend.py", "DEFAULT_STATE_KEYS")
+        == ROBOCASA_STATE_KEYS
+        == ROBOCASA_BACKEND.state_keys
+    )
+    assert (
+        ROBOCASA_FAKE.source_constant("halo_robocasa/backend.py", "ROBOCASA_SCENE_SPLITS")
+        == ROBOCASA_BACKEND.scene_splits
+    )
 
 
 def test_simulator_action_space_check():

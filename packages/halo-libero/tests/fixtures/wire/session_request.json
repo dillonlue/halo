@@ -1,0 +1,21 @@
+{
+ "cameras": [
+  "agentview",
+  "robot0_eye_in_hand"
+ ],
+ "episode_id": "fixture-episode",
+ "horizon": 4,
+ "image_height": 2,
+ "image_width": 3,
+ "scene": null,
+ "scene_split": "libero_object",
+ "seed": 2,
+ "session_id": "fixture-session",
+ "state_keys": [
+  "robot0_eef_pos",
+  "robot0_eef_quat",
+  "robot0_gripper_qpos",
+  "robot0_joint_pos"
+ ],
+ "task": "pick_up_the_alphabet_soup"
+}

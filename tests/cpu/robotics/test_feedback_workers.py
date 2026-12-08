@@ -22,11 +22,11 @@ from halo.robotics.feedback.feedback_workers import (
     RuleFeedbackWorker,
     build_feedback_hook,
 )
+from halo.robotics.libero import LIBERO_ACTION_SPEC
 from halo.robotics.policies.action_tokens import ActionTokenCodec
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
 from halo.robotics.policies.demonstrated_decisions import demonstrated_decisions
 from halo.robotics.policies.gem4.libero import (
-    LIBERO_ACTION_DIM,
     LIBERO_FRAME_ORIENTATION,
     Gem4LiberoPolicy,
     LiberoRelease,
@@ -41,7 +41,7 @@ from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import EpisodeSpec, FeedbackEvent, PolicyDecision, PolicyOutput, RobotObservation
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
 from tests.common.gem4_rollouts import build_rollout_policy, build_rollout_source
-from tests.common.robocasa_servers import build_fake_launch
+from tests.common.simulator_servers import ROBOCASA_FAKE
 
 CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
 # One action that leaves the arm and base where they are, with the gripper open.
@@ -265,7 +265,7 @@ def _unit_bounds(dim: int) -> BoundsQ99:
 def _policies(store, demonstration) -> dict[str, RobotPolicyBase]:
     """One policy of each class, by class name, each able to prepare ``demonstration``'s observations."""
     release = LiberoRelease(
-        domain_id=11, action_bounds=_unit_bounds(LIBERO_ACTION_DIM), proprio_bounds=_unit_bounds(8)
+        domain_id=11, action_bounds=_unit_bounds(LIBERO_ACTION_SPEC.dim), proprio_bounds=_unit_bounds(8)
     )
     policies = (
         StillPolicy(),
@@ -279,7 +279,7 @@ def _policies(store, demonstration) -> dict[str, RobotPolicyBase]:
 def _run_episode(images, policy, worker, hook):
     """One 12-step episode on the fake simulator, which never reports success, with ``hook`` asked before each
     decision."""
-    launch = build_fake_launch("--success-at", "0")
+    launch = ROBOCASA_FAKE.launch("--success-at", "0")
     spec = EpisodeSpec("ep", "CloseFridge", "pretrain", 0, 12, CAMERAS, 2, 3)
 
     async def run():

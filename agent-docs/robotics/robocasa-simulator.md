@@ -5,11 +5,13 @@ trainer reaches it over HTTP and JSON. RoboCasa asserts numpy 2.2.5 and MuJoCo 3
 training image pins numpy 2.4.6, so the two never share an interpreter. This is the same split Halo keeps
 with vLLM and SGLang.
 
-The HTTP server, its session rules and the wire protocol live in `packages/halo-simulator-server/`
-(`halo_simulator_server`, numpy and Pillow only), which every simulator backend depends on by path. A backend
-package supplies the simulator class, its release identity and a `ServerBackend` (`halo_robocasa.backend`): the
-name `server_info` reports, the scene splits a request may name and the state vectors a request without
-`state_keys` gets.
+The HTTP server, its session rules, the wire protocol and the command line live in
+`packages/halo-simulator-server/` (`halo_simulator_server`, numpy and Pillow only), which every simulator backend
+depends on by path. A backend package supplies the simulator class, its release identity and a `ServerBackend`
+(`halo_robocasa.backend`): the name `server_info` reports, the scene splits a request may name, the state vectors
+a request without `state_keys` gets, and whether it serves `replay`. The server's own tests run against a fake
+simulator in its package's environment, which holds numpy, Pillow and pytest only. This page owns that server, the
+protocol and Halo's client and pool; native LIBERO is the other backend: [LIBERO simulator server](libero-simulator.md).
 
 ## Install
 
@@ -61,12 +63,12 @@ route, and Halo's client tests decode those files.
 | `GET health` | session count, capacity, idle simulators, uptime |
 | `GET server_info` | name `halo-robocasa`, protocol version, Python, the simulator identity (robocasa, robosuite and MuJoCo versions with their revisions, a git commit or an editable checkout's source sha256, and the sha256s of the `halo_robocasa` and `halo_simulator_server` sources) and every task's native horizon from RoboCasa's registry |
 | `POST sessions` | starts an episode under the `session_id` the client names, from task, scene split (`pretrain`, `target`, `all`), seed, horizon, cameras and frame size; a recorded episode gives its scene and `initial_state` with a null seed instead. Returns the first observation, the realized scene (`ep_meta`), the initial-state digest and the action space |
-| `POST sessions/{id}/step` | executes a chunk of 12-D actions in env order and stops at native success or the horizon; returns every step's executed action, success, native reward and observation (`return_observations: last` keeps only the final one) |
+| `POST sessions/{id}/step` | executes a chunk of actions in env order (12-D on RoboCasa) and stops at native success or the horizon; returns every step's executed action, success, native reward and observation (`return_observations: last` keeps only the final one) |
 | `GET sessions/{id}/state` | MuJoCo's integration state (`mjSTATE_INTEGRATION`) and its digest |
 | `POST sessions/{id}/restore` | loads a state from `state` and sets the step index |
 | `GET sessions/{id}/privileged` | object poses and fixture references the policy cannot observe, marked `"privileged": true` |
 | `DELETE sessions/{id}` | closes the episode and returns its video path, if one was recorded |
-| `POST replay` | checks a recorded episode: the final recorded state against native success, then an open-loop replay of its actions |
+| `POST replay` | checks a recorded episode: the final recorded state against native success, then an open-loop replay of its actions; a backend that serves no replay answers 501 before it builds a simulator |
 
 The server enforces these rules:
 
@@ -105,8 +107,9 @@ episode fails with the error.
 
 `SimulatorClient` checks a server's name against the backend's and its protocol version before use and refuses a
 mismatch, and refuses a server whose identity differs from one the run requires.
-A start that resolves another scene than the spec's `expected_scene` is closed and refused. The client stores
-every frame it receives in an `ImageStore` and returns `RobotObservation` records. A step that times out, loses
+A start that resolves another scene than the spec's `expected_scene` is closed and refused. So is one whose
+initial-state digest differs from the spec's `expected_initial_state_digest`, which a cohort freezes. The client
+stores every frame it receives in an `ImageStore` and returns `RobotObservation` records. A step that times out, loses
 its connection or gets an answer cut off mid-body is sent again with the same request id, so the server answers it
 from its cache. Error answers raise typed exceptions: `SimulatorBusy` (503), `SessionLost` (404, or no complete
 answer within `request_timeout_s`) and `InvalidAction` (422). A `start` or `replay` answered 503 is sent again

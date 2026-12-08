@@ -19,7 +19,7 @@ from halo.robotics.rollouts.episode_runner import RolloutSettings, StalePolicyEr
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import EpisodeSpec, PolicyOutput
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
-from tests.common.robocasa_servers import WIRE_FIXTURES, build_fake_launch
+from tests.common.simulator_servers import ROBOCASA_FAKE
 
 CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
 
@@ -61,7 +61,7 @@ def _spec(seed=0, horizon=20):
 
 
 def _run(tmp_path, specs, policy, worker, settings, success_at=3, **kwargs):
-    launch = build_fake_launch("--success-at", str(success_at), num_workers=2)
+    launch = ROBOCASA_FAKE.launch("--success-at", str(success_at), num_workers=2)
 
     async def main():
         async with SimulatorWorkerPool(
@@ -95,7 +95,7 @@ def test_an_episode_runs_to_native_success_and_records_every_step(tmp_path):
     assert [d.executed_steps for d in trajectory.decisions] == [2, 1]
     assert all(d.output.policy_version == 5 for d in trajectory.decisions)
     assert trajectory.final_observation.step_index == 3
-    simulator = json.loads((WIRE_FIXTURES / "server_identity.json").read_text())["identity"]
+    simulator = json.loads((ROBOCASA_FAKE.wire_fixtures / "server_identity.json").read_text())["identity"]
     assert trajectory.provenance["simulator"] == simulator
     assert trajectory.provenance["embodiment_adapter"] == {"adapter": "scripted", "scene_orientation": "raw"}
     store = TrajectoryStore(tmp_path)

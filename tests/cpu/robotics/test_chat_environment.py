@@ -57,7 +57,7 @@ from halo.robotics.simulation.client import (
     StepBatch,
 )
 from tests.common.repo import load_script_module
-from tests.common.robocasa_servers import FAKE_SIMULATOR_IDENTITY, build_fake_cohort, running_fake_server
+from tests.common.simulator_servers import ROBOCASA_FAKE, ROBOCASA_FAKE_IDENTITY, build_fake_cohort
 from tests.common.tiny_processors import tiny_processor
 
 CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
@@ -69,7 +69,7 @@ SUCCESS_AT = 3
 @pytest.fixture(scope="module")
 def simulator_url():
     """One fake ``halo-robocasa`` server holding a single session, succeeding at step :data:`SUCCESS_AT`."""
-    with running_fake_server("--success-at", str(SUCCESS_AT)) as url:
+    with ROBOCASA_FAKE.running("--success-at", str(SUCCESS_AT)) as url:
         yield url
 
 
@@ -77,7 +77,7 @@ def _environment(url: str, tmp_path, **kwargs) -> RoboCasaChatEnvironment:
     return RoboCasaChatEnvironment(
         simulator_endpoints=[url],
         image_store=str(tmp_path / "images"),
-        simulator_identity=FAKE_SIMULATOR_IDENTITY,
+        simulator_identity=ROBOCASA_FAKE_IDENTITY,
         cameras=CAMERAS,
         state_keys=STATE_KEYS,
         actions_per_decision=2,
@@ -155,12 +155,13 @@ def test_each_turn_shows_the_current_frames_alone_and_success_pays_the_objective
 
 def test_an_episode_off_the_start_its_cohort_pins_is_refused_at_its_reset(simulator_url, tmp_path):
     """A cohort that pins each episode's start digest holds the environment's episodes to it at the reset, before any
-    decision; the session is closed, so the single-session server opens the next episode."""
+    decision: the client refuses the start. The session is closed, so the single-session server opens the next
+    episode."""
     spec = from_json_dict(EpisodeSpec, json.loads(_context()[EPISODE_CONTEXT_KEY]))
     elsewhere = dataclasses.replace(spec, expected_initial_state_digest="0" * 64)
     context = {EPISODE_CONTEXT_KEY: json.dumps(to_json_dict(elsewhere))}
     env = _environment(simulator_url, tmp_path, session_wait_s=2.0)
-    with pytest.raises(ValueError, match=f"not the {'0' * 64} its cohort pins"):
+    with pytest.raises(RuntimeError, match=f"not the {'0' * 64} its spec pins"):
         asyncio.run(_played(env, [], context))
     _, trajectory = asyncio.run(_played(_environment(simulator_url, tmp_path, session_wait_s=2.0), [_actions()] * 4))
     assert trajectory.info[ROBOCASA_OUTCOME_KEY]["success"]
@@ -189,7 +190,7 @@ def test_a_released_episode_deletes_the_frames_no_other_live_episode_holds(tmp_p
             env.close()
             await asyncio.sleep(0.1)
 
-    with running_fake_server("--success-at", "0", "--max-sessions", "2") as url:
+    with ROBOCASA_FAKE.running("--success-at", "0", "--max-sessions", "2") as url:
         both, after_first, step, after_second = asyncio.run(two_episodes())
     # The fake's frames depend on the step alone: steps 0, 1 and 2 for the first episode, step 0 shared.
     assert len(both) == 3 * len(CAMERAS)
@@ -225,7 +226,7 @@ def test_one_decision_s_prompt_is_measured_as_the_processor_renders_it(simulator
     one_camera = RoboCasaChatEnvironment(
         simulator_endpoints=[simulator_url],
         image_store=str(tmp_path / "images"),
-        simulator_identity=FAKE_SIMULATOR_IDENTITY,
+        simulator_identity=ROBOCASA_FAKE_IDENTITY,
         cameras=CAMERAS[:1],
         state_keys=STATE_KEYS,
     )
@@ -276,11 +277,11 @@ def test_a_reset_passes_a_busy_server_for_a_free_one_without_waiting(tmp_path, m
         await real_sleep(0.2)  # the session close runs as a task on this loop
         return opened_on
 
-    with running_fake_server() as busy, running_fake_server() as free:
+    with ROBOCASA_FAKE.running() as busy, ROBOCASA_FAKE.running() as free:
         env = RoboCasaChatEnvironment(
             simulator_endpoints=[busy, free],
             image_store=str(tmp_path / "images"),
-            simulator_identity=FAKE_SIMULATOR_IDENTITY,
+            simulator_identity=ROBOCASA_FAKE_IDENTITY,
             cameras=CAMERAS,
             state_keys=STATE_KEYS,
         )
@@ -300,7 +301,7 @@ def test_the_registry_builds_it_and_the_backend_check_reads_the_server(simulator
         {
             "simulator_endpoints": [simulator_url],
             "image_store": str(tmp_path),
-            "simulator_identity": FAKE_SIMULATOR_IDENTITY,
+            "simulator_identity": ROBOCASA_FAKE_IDENTITY,
             "cameras": CAMERAS,
         },
     )
@@ -314,11 +315,11 @@ def test_the_registry_builds_it_and_the_backend_check_reads_the_server(simulator
 def test_the_backend_check_holds_every_server_to_the_cohorts_simulator(simulator_url, tmp_path):
     """A server of another RoboCasa revision speaks the same protocol, and round-robin would play some of a group's
     episodes on it, under other dynamics."""
-    with running_fake_server("--robocasa-commit", "1" * 40) as other:
+    with ROBOCASA_FAKE.running("--robocasa-commit", "1" * 40) as other:
         env = RoboCasaChatEnvironment(
             simulator_endpoints=[simulator_url, other],
             image_store=str(tmp_path),
-            simulator_identity=FAKE_SIMULATOR_IDENTITY,
+            simulator_identity=ROBOCASA_FAKE_IDENTITY,
             cameras=CAMERAS,
         )
         with pytest.raises(RuntimeError, match=f"{re.escape(other)} runs the simulator"):
@@ -350,9 +351,9 @@ def test_the_entry_script_hands_the_environment_its_cohorts_simulator(tmp_path, 
     with mock.patch.object(script, "build_environment", side_effect=RuntimeError("built")) as build:
         with pytest.raises(RuntimeError, match="built"):
             main_with(dict(endpoints))
-        assert build.call_args.args[1]["simulator_identity"] == FAKE_SIMULATOR_IDENTITY
+        assert build.call_args.args[1]["simulator_identity"] == ROBOCASA_FAKE_IDENTITY
         with pytest.raises(ValueError, match="episode_cohort's own"):
-            main_with({**endpoints, "simulator_identity": FAKE_SIMULATOR_IDENTITY})
+            main_with({**endpoints, "simulator_identity": ROBOCASA_FAKE_IDENTITY})
 
 
 def test_a_start_whose_answer_was_lost_closes_its_session(tmp_path, monkeypatch):
@@ -374,7 +375,7 @@ def test_a_start_whose_answer_was_lost_closes_its_session(tmp_path, monkeypatch)
             return (await client.health())["sessions"]
 
     monkeypatch.setattr(SimulatorClient, "_call", cut_off_creation)
-    with running_fake_server() as url:
+    with ROBOCASA_FAKE.running() as url:
         env = _environment(url, tmp_path)
         try:
             assert asyncio.run(reset_and_count(env, url)) == 0
@@ -397,11 +398,11 @@ def test_robot_tools_read_the_end_effector_position_the_prompt_does_not_show(tmp
             env.close()
             await asyncio.sleep(0.1)  # the session close runs as a task on this loop
 
-    with running_fake_server("--robocasa-state") as url:
+    with ROBOCASA_FAKE.running("--robocasa-state") as url:
         env = RoboCasaChatEnvironment(
             simulator_endpoints=[url],
             image_store=str(tmp_path / "images"),
-            simulator_identity=FAKE_SIMULATOR_IDENTITY,
+            simulator_identity=ROBOCASA_FAKE_IDENTITY,
             action_format="robot_tools",
             cameras=CAMERAS,
             state_keys=STATE_KEYS,
@@ -474,7 +475,7 @@ def test_a_turn_decides_under_the_action_that_ran_last(tmp_path, monkeypatch, ac
     env = RoboCasaChatEnvironment(
         simulator_endpoints=["http://unused"],
         image_store=str(tmp_path / "images"),
-        simulator_identity=FAKE_SIMULATOR_IDENTITY,
+        simulator_identity=ROBOCASA_FAKE_IDENTITY,
         action_format=action_format,
         cameras=CAMERAS,
         state_keys=ROBOCASA_STATE_KEYS,
@@ -513,7 +514,7 @@ def test_a_turn_decides_under_the_action_that_ran_last(tmp_path, monkeypatch, ac
 
 def test_misconfigurations_are_refused(tmp_path):
     with pytest.raises(ValueError, match="simulator_endpoints"):
-        RoboCasaChatEnvironment(image_store=str(tmp_path), simulator_identity=FAKE_SIMULATOR_IDENTITY)
+        RoboCasaChatEnvironment(image_store=str(tmp_path), simulator_identity=ROBOCASA_FAKE_IDENTITY)
     with pytest.raises(ValueError, match="simulator_identity"):
         RoboCasaChatEnvironment(simulator_endpoints=["http://unused"], image_store=str(tmp_path))
     with pytest.raises(ValueError, match="task_success"):

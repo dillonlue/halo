@@ -30,7 +30,7 @@ from tests.common.gem4_rollouts import write_recorded_rollouts
 from tests.common.models import QWEN3_0_6B, QWEN3_5_VLM_4B
 from tests.common.repo import REPO_ROOT
 from tests.common.robocasa_exports import write_demonstration_split
-from tests.common.robocasa_servers import build_fake_cohort
+from tests.common.simulator_servers import build_fake_cohort
 from tests.common.tiny_models import TINY_DENSE_FAMILY, TINY_MOE_FAMILIES, build_tiny_family_checkpoint
 from tests.common.tokenizers import load_cached_tokenizer
 

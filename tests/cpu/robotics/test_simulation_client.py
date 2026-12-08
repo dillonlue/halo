@@ -33,14 +33,14 @@ from halo.robotics.simulation.client import (
 )
 from halo.robotics.simulation.worker_pool import (
     EpisodeFailed,
-    SimulatorLaunch,
     SimulatorWorkerPool,
     _Worker,
     build_simulator_pool,
 )
-from tests.common.robocasa_servers import WIRE_FIXTURES, build_fake_launch, running_fake_server
+from tests.common.simulator_servers import FAKE_BACKENDS, ROBOCASA, ROBOCASA_FAKE
 
-CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
+CAMERAS = ROBOCASA.episode_template.cameras
+by_backend = pytest.mark.parametrize("fake", FAKE_BACKENDS, ids=lambda fake: fake.backend.server_name)
 # What a scripted server reports at a start: RoboCasa's action space, which the pool checks every session against.
 _ACTION_SPACE = SimulatorActionSpace(
     dim=12, low=(-1.0,) * 12, high=(1.0,) * 12, parts=ROBOCASA_BACKEND.action_parts, control_frequency_hz=20.0
@@ -48,24 +48,7 @@ _ACTION_SPACE = SimulatorActionSpace(
 
 
 def _fixture(name: str) -> dict:
-    return json.loads((WIRE_FIXTURES / f"{name}.json").read_text())
-
-
-def _launch(num_workers=2, success_at=3, *serve_args: str) -> SimulatorLaunch:
-    return build_fake_launch("--success-at", str(success_at), *serve_args, num_workers=num_workers)
-
-
-def _spec(seed=5, horizon=6) -> EpisodeSpec:
-    return EpisodeSpec(
-        episode_id=f"episode-{seed}",
-        task="CloseFridge",
-        scene_split="pretrain",
-        seed=seed,
-        horizon=horizon,
-        cameras=CAMERAS,
-        image_height=2,
-        image_width=3,
-    )
+    return json.loads((ROBOCASA_FAKE.wire_fixtures / f"{name}.json").read_text())
 
 
 def test_client_constants_match_the_server_identity_fixture():
@@ -107,7 +90,7 @@ async def _play_to_end(client, session, actions_per_step=2, value=0.1):
         request += 1
         batch = await client.step(
             session,
-            np.full((actions_per_step, 12), value),
+            np.full((actions_per_step, session.action_space.dim), value),
             request_id=f"{session.session_id}-{request}",
             policy_version=1,
         )
@@ -116,12 +99,11 @@ async def _play_to_end(client, session, actions_per_step=2, value=0.1):
             return steps, batch.termination
 
 
-def test_pool_runs_an_episode_to_native_success(tmp_path):
+@by_backend
+def test_pool_runs_an_episode_to_native_success(fake, tmp_path):
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
-            return await pool.run_episode(_spec(), _play_to_end)
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
+            return await pool.run_episode(fake.episode(), _play_to_end)
 
     steps, termination = asyncio.run(run())
     assert [s.step_index for s in steps] == [0, 1, 2]
@@ -129,36 +111,42 @@ def test_pool_runs_an_episode_to_native_success(tmp_path):
     assert steps[-1].success and steps[-1].observation.step_index == 3
 
 
-def test_a_retried_request_id_does_not_run_the_action_twice(tmp_path):
+@by_backend
+def test_a_retried_request_id_does_not_run_the_action_twice(fake, tmp_path):
     async def play(client, session):
-        first = await client.step(session, np.zeros((1, 12)), request_id="same", policy_version=None)
-        again = await client.step(session, np.zeros((1, 12)), request_id="same", policy_version=None)
-        after = await client.step(session, np.zeros((1, 12)), request_id="next", policy_version=None)
+        first = await client.step(
+            session, np.zeros((1, fake.backend.action_spec.dim)), request_id="same", policy_version=None
+        )
+        again = await client.step(
+            session, np.zeros((1, fake.backend.action_spec.dim)), request_id="same", policy_version=None
+        )
+        after = await client.step(
+            session, np.zeros((1, fake.backend.action_spec.dim)), request_id="next", policy_version=None
+        )
         return first, again, after
 
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
-            return await pool.run_episode(_spec(), play)
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
+            return await pool.run_episode(fake.episode(), play)
 
     first, again, after = asyncio.run(run())
     assert first == again
     assert after.steps[0].step_index == 1
 
 
-def test_invalid_actions_and_busy_servers_raise_typed_errors(tmp_path):
+@by_backend
+def test_invalid_actions_and_busy_servers_raise_typed_errors(fake, tmp_path):
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
             client = pool._workers[0].client
             client.busy_attempts, client.busy_backoff_s = 2, 0.01
-            session = await client.start(_spec(), session_id="first")
+            session = await client.start(fake.episode(), session_id="first")
             with pytest.raises(SimulatorBusy):
-                await client.start(_spec(seed=6), session_id="second")
+                await client.start(fake.episode(seed=6), session_id="second")
             with pytest.raises(InvalidAction):
-                await client.step(session, np.full((1, 12), 3.0), request_id="bad", policy_version=None)
+                await client.step(
+                    session, np.full((1, fake.backend.action_spec.dim), 3.0), request_id="bad", policy_version=None
+                )
             await client.close(session.session_id)
 
     asyncio.run(run())
@@ -168,26 +156,25 @@ def test_a_start_on_a_busy_server_waits_for_a_slot_to_free(tmp_path):
     """A slot held by a session the pool does not count, such as one whose close is still on its way, frees soon."""
 
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
+        async with ROBOCASA.pool(tmp_path, launch=ROBOCASA.launch()) as pool:
             client = pool._workers[0].client
             client.busy_backoff_s = 0.05
-            await client.start(_spec(), session_id="held")
+            await client.start(ROBOCASA.episode(), session_id="held")
 
             async def close_soon():
                 await asyncio.sleep(0.2)
                 await client.close("held")
 
             closing = asyncio.create_task(close_soon())
-            session = await client.start(_spec(seed=6), session_id="waiting")
+            session = await client.start(ROBOCASA.episode(seed=6), session_id="waiting")
             await closing
             return session.session_id
 
     assert asyncio.run(run()) == "waiting"
 
 
-def test_a_killed_worker_is_restarted_and_the_episode_reruns_from_the_same_state(tmp_path):
+@by_backend
+def test_a_killed_worker_is_restarted_and_the_episode_reruns_from_the_same_state(fake, tmp_path):
     attempts = []
 
     async def play(client, session):
@@ -200,10 +187,8 @@ def test_a_killed_worker_is_restarted_and_the_episode_reruns_from_the_same_state
 
     async def run():
         nonlocal pool
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
-            result = await pool.run_episode(_spec(), play)
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
+            result = await pool.run_episode(fake.episode(), play)
             return result, pool._workers[0].restarts
 
     pool = None
@@ -237,10 +222,8 @@ def test_a_session_whose_creation_answer_was_lost_is_closed_before_its_slot_is_r
     monkeypatch.setattr(SimulatorClient, "_call", lossy_call)
 
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
-            result = await pool.run_episode(_spec(), _play_to_end)
+        async with ROBOCASA.pool(tmp_path, launch=ROBOCASA.launch()) as pool:
+            result = await pool.run_episode(ROBOCASA.episode(), _play_to_end)
             return result, await pool._workers[0].client.health()
 
     (steps, termination), health = asyncio.run(run())
@@ -249,16 +232,15 @@ def test_a_session_whose_creation_answer_was_lost_is_closed_before_its_slot_is_r
     assert health["sessions"] == 0
 
 
-def test_a_worker_that_stops_answering_is_respawned_and_the_episode_reruns(tmp_path):
+@by_backend
+def test_a_worker_that_stops_answering_is_respawned_and_the_episode_reruns(fake, tmp_path):
     """The first server hangs inside a step. Every request to it times out, and the close the pool sends to recover it
     waits behind that step too, so the pool must stop and respawn the worker rather than wait or fail the episode."""
 
     async def run():
-        launch = _launch(1, 3, "--hang-once", str(tmp_path / "hung"))
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path / "images"), backend=ROBOCASA_BACKEND, launch=launch, request_timeout_s=1.0
-        ) as pool:
-            result = await pool.run_episode(_spec(), _play_to_end)
+        launch = fake.launch("--hang-once", str(tmp_path / "hung"))
+        async with fake.pool(tmp_path / "images", launch=launch, request_timeout_s=1.0) as pool:
+            result = await pool.run_episode(fake.episode(), _play_to_end)
             return result, pool._workers[0].restarts
 
     (steps, termination), restarts = asyncio.run(run())
@@ -270,11 +252,9 @@ def test_a_worker_that_prints_a_lot_keeps_answering(tmp_path, caplog):
     """Each step prints 256 KiB, four times what an unread pipe holds."""
 
     async def run():
-        launch = _launch(1, 3, "--stdout-bytes-per-step", str(256 * 1024))
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=launch, request_timeout_s=5.0
-        ) as pool:
-            return await pool.run_episode(_spec(), _play_to_end)
+        launch = ROBOCASA.launch("--stdout-bytes-per-step", str(256 * 1024))
+        async with ROBOCASA.pool(tmp_path, launch=launch, request_timeout_s=5.0) as pool:
+            return await pool.run_episode(ROBOCASA.episode(), _play_to_end)
 
     with caplog.at_level("INFO", logger=worker_pool.__name__):
         steps, termination = asyncio.run(run())
@@ -292,10 +272,8 @@ def test_a_close_that_fails_leaves_the_episode_result_standing(tmp_path, monkeyp
     monkeypatch.setattr(SimulatorClient, "close", close_then_fail)
 
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
-            return await pool.run_episode(_spec(), _play_to_end)
+        async with ROBOCASA.pool(tmp_path, launch=ROBOCASA.launch()) as pool:
+            return await pool.run_episode(ROBOCASA.episode(), _play_to_end)
 
     steps, termination = asyncio.run(run())
     assert termination.reason == "success" and len(steps) == 3
@@ -332,7 +310,7 @@ def test_a_replacement_worker_is_stopped_when_its_identity_check_does_not_pass(t
 
     async def run():
         checking = asyncio.Event()
-        pool = SimulatorWorkerPool(ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1))
+        pool = ROBOCASA.pool(tmp_path, launch=ROBOCASA.launch())
 
         async def spawn(index):
             script = "pass" if not processes else "import time; time.sleep(600)"
@@ -342,7 +320,7 @@ def test_a_replacement_worker_is_stopped_when_its_identity_check_does_not_pass(t
         monkeypatch.setattr(pool, "_spawn", spawn)
         try:
             async with pool:
-                episode = asyncio.create_task(pool.run_episode(_spec(), lose_the_worker))
+                episode = asyncio.create_task(pool.run_episode(ROBOCASA.episode(), lose_the_worker))
                 await checking.wait()
                 if identity_check == "cancelled":
                     episode.cancel()
@@ -358,22 +336,21 @@ def test_a_replacement_worker_is_stopped_when_its_identity_check_does_not_pass(t
     assert asyncio.run(run()) is not None
 
 
-def test_a_restarted_worker_of_another_simulator_is_refused_and_stopped(tmp_path, caplog):
+@by_backend
+def test_a_restarted_worker_of_another_simulator_is_refused_and_stopped(fake, tmp_path, caplog):
     spawned = []
 
     async def play(client, session):
         worker = pool._workers[0]
         # The environment changes under the run: the next process the pool starts runs another simulator.
-        pool._launch = build_fake_launch("--robocasa-commit", "1" * 40)
+        pool._launch = fake.launch(*fake.other_release)
         os.kill(worker.process.pid, signal.SIGKILL)
         await worker.process.wait()
         return await _play_to_end(client, session)
 
     async def run():
         nonlocal pool
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
             spawn = pool._spawn
 
             async def recorded_spawn(index):
@@ -383,7 +360,7 @@ def test_a_restarted_worker_of_another_simulator_is_refused_and_stopped(tmp_path
 
             pool._spawn = recorded_spawn
             with pytest.raises(EpisodeFailed, match="did not recover"):
-                await pool.run_episode(_spec(), play)
+                await pool.run_episode(fake.episode(), play)
             return [process.returncode for process in spawned]
 
     pool = None
@@ -407,17 +384,18 @@ def test_a_recovered_endpoint_of_another_simulator_is_refused(tmp_path, caplog):
 
     async def run():
         nonlocal pool
-        async with SimulatorWorkerPool(ImageStore(tmp_path), backend=ROBOCASA_BACKEND, endpoints=[first]) as pool:
+        async with ROBOCASA.pool(tmp_path, endpoints=[first]) as pool:
             with pytest.raises(EpisodeFailed, match="did not recover"):
-                await pool.run_episode(_spec(), play)
+                await pool.run_episode(ROBOCASA.episode(), play)
 
     pool = None
-    with running_fake_server() as first, running_fake_server("--robocasa-commit", "1" * 40) as other:
+    with ROBOCASA_FAKE.running() as first, ROBOCASA_FAKE.running(*ROBOCASA.other_release) as other:
         asyncio.run(run())
     assert len(attempts) == 1 and "runs the simulator" in caplog.text
 
 
-def test_concurrent_episodes_never_exceed_the_session_slots(tmp_path):
+@by_backend
+def test_concurrent_episodes_never_exceed_the_session_slots(fake, tmp_path):
     live, peak = 0, 0
 
     async def play(client, session):
@@ -431,11 +409,9 @@ def test_concurrent_episodes_never_exceed_the_session_slots(tmp_path):
             live -= 1
 
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=2)
-        ) as pool:
+        async with fake.pool(tmp_path, launch=fake.launch(num_workers=2)) as pool:
             assert pool.capacity == 2
-            return await asyncio.gather(*(pool.run_episode(_spec(seed=s), play) for s in range(6)))
+            return await asyncio.gather(*(pool.run_episode(fake.episode(seed=s), play) for s in range(6)))
 
     results = asyncio.run(run())
     assert len(results) == 6 and all(termination.reason == "success" for _, termination in results)
@@ -461,9 +437,7 @@ def test_a_recorded_episode_without_a_seed_starts_from_its_initial_state(tmp_pat
         return session
 
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=1)
-        ) as pool:
+        async with ROBOCASA.pool(tmp_path, launch=ROBOCASA.launch()) as pool:
             session = await pool.run_episode(recorded, keep_the_session, initial_state=initial_state)
             report = await pool._workers[0].client.replay(
                 recorded,
@@ -502,7 +476,7 @@ def test_an_answer_cut_off_mid_body_is_retried_with_the_same_request_id(tmp_path
                 client = SimulatorClient(
                     f"http://127.0.0.1:{port}", http, ImageStore(tmp_path), server_name=ROBOCASA_BACKEND.server_name
                 )
-                session = SimpleNamespace(session_id="s", episode=_spec())
+                session = SimpleNamespace(session_id="s", episode=ROBOCASA.episode())
                 return await client.step(session, np.zeros((1, 12)), request_id="r1", policy_version=None)
         finally:
             server.close()
@@ -518,7 +492,7 @@ def test_a_failed_launch_stops_the_workers_already_up_and_cancels_the_rest(tmp_p
     started, cancelled = [], []
 
     async def run():
-        pool = SimulatorWorkerPool(ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=_launch(num_workers=3))
+        pool = ROBOCASA.pool(tmp_path, launch=ROBOCASA.launch(num_workers=3))
         first_up = asyncio.Event()
 
         async def spawn(index):
@@ -575,11 +549,9 @@ def test_a_restart_that_reaches_another_state_closes_its_session(tmp_path, monke
         raise SessionLost("the worker died", code="unreachable", status=0)
 
     async def run():
-        async with SimulatorWorkerPool(
-            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, endpoints=["http://127.0.0.1:9"]
-        ) as pool:
+        async with ROBOCASA.pool(tmp_path, endpoints=["http://127.0.0.1:9"]) as pool:
             with pytest.raises(RuntimeError, match="restarted from state"):
-                await pool.run_episode(_spec(), lose_the_session)
+                await pool.run_episode(ROBOCASA.episode(), lose_the_session)
             return pool._workers[0].client
 
     monkeypatch.setattr(worker_pool, "SimulatorClient", DriftingServer)
@@ -618,21 +590,47 @@ def test_a_server_of_another_protocol_or_backend_is_refused(tmp_path, name, prot
     asyncio.run(run())
 
 
-def test_a_pool_refuses_a_server_that_executes_another_action_space(tmp_path):
-    """Every started session is checked, not only those whose caller asks: an action recorded against the wrong
-    vector would mean something else on replay."""
-    seven_d = dataclasses.replace(ROBOCASA_BACKEND, action_parts=("OSC_POSE", "PandaGripper"))
+@by_backend
+def test_a_start_from_another_state_than_its_spec_pins_is_closed_and_refused(fake, tmp_path):
+    """A drifted simulator stops the run at its first start, not after playing every episode to its horizon."""
 
     async def run():
-        async with SimulatorWorkerPool(ImageStore(tmp_path), backend=seven_d, launch=_launch(num_workers=1)) as pool:
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
+            client = pool._workers[0].client
+            started = await client.start(fake.episode(), session_id="unpinned")
+            await client.close("unpinned")
+            pinned = fake.episode(expected_initial_state_digest=started.initial_state_digest)
+            assert (
+                await client.start(pinned, session_id="pinned")
+            ).initial_state_digest == started.initial_state_digest
+            await client.close("pinned")
+            drifted = fake.episode(expected_initial_state_digest="0" * 64)
+            with pytest.raises(
+                RuntimeError, match=f"started from state {started.initial_state_digest}, not the 0{{64}}"
+            ):
+                await client.start(drifted, session_id="drifted")
+            return await client.health()
+
+    assert asyncio.run(run())["sessions"] == 0, "the refused session was left open"
+
+
+@by_backend
+def test_a_pool_refuses_a_server_that_executes_another_action_space(fake, tmp_path):
+    """Every started session is checked, not only those whose caller asks: an action recorded against the wrong
+    vector would mean something else on replay."""
+    reordered = dataclasses.replace(fake.backend, action_parts=fake.backend.action_parts[::-1])
+
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), backend=reordered, launch=fake.launch()) as pool:
             with pytest.raises(RuntimeError, match="executes actions as .* but Halo records them as"):
-                await pool.run_episode(_spec(), _play_to_end)
+                await pool.run_episode(fake.episode(), _play_to_end)
             return await pool._workers[0].client.health()
 
     assert asyncio.run(run())["sessions"] == 0, "the refused session was left open"
 
 
-def test_every_start_asks_for_the_backends_state_keys(tmp_path, monkeypatch):
+@by_backend
+def test_every_start_asks_for_the_backends_state_keys(fake, tmp_path, monkeypatch):
     """No start relies on the server's default state vectors: the pool sends its backend's on every attempt."""
     real_call = SimulatorClient._call
     sent = []
@@ -643,15 +641,16 @@ def test_every_start_asks_for_the_backends_state_keys(tmp_path, monkeypatch):
         return await real_call(self, method, path, body)
 
     monkeypatch.setattr(SimulatorClient, "_call", recording_call)
-    narrow = dataclasses.replace(ROBOCASA_BACKEND, state_keys=("robot0_base_pos",))
+    narrow = dataclasses.replace(fake.backend, state_keys=fake.backend.state_keys[:1])
 
     async def run(backend):
-        async with SimulatorWorkerPool(ImageStore(tmp_path), backend=backend, launch=_launch(num_workers=1)) as pool:
-            return await pool.run_episode(_spec(), _play_to_end)
+        pool = SimulatorWorkerPool(ImageStore(tmp_path), backend=backend, launch=fake.launch())
+        async with pool:
+            return await pool.run_episode(fake.episode(), _play_to_end)
 
-    for backend in (ROBOCASA_BACKEND, narrow):
+    for backend in (fake.backend, narrow):
         asyncio.run(run(backend))
-    assert sent == [list(ROBOCASA_BACKEND.state_keys), ["robot0_base_pos"]]
+    assert sent == [list(fake.backend.state_keys), list(fake.backend.state_keys[:1])]
 
 
 def test_a_launched_pool_runs_its_backends_serve_module(tmp_path):
@@ -666,17 +665,103 @@ def test_a_launched_pool_runs_its_backends_serve_module(tmp_path):
 
 def test_a_pool_holds_one_simulator_across_its_workers(tmp_path):
     async def server_info(*endpoints):
-        async with SimulatorWorkerPool(ImageStore(tmp_path), backend=ROBOCASA_BACKEND, endpoints=endpoints) as pool:
+        async with ROBOCASA.pool(tmp_path, endpoints=endpoints) as pool:
             return pool.require_server_info()
 
     with (
-        running_fake_server() as first,
-        running_fake_server() as same,
-        running_fake_server("--robocasa-commit", "1" * 40) as other,
+        ROBOCASA_FAKE.running() as first,
+        ROBOCASA_FAKE.running() as same,
+        ROBOCASA_FAKE.running(*ROBOCASA.other_release) as other,
     ):
         assert asyncio.run(server_info(first, same))["identity"] == _fixture("server_identity")["identity"]
         with pytest.raises(RuntimeError, match="runs the simulator .*'commit': '1111"):
             asyncio.run(server_info(first, other))
+
+
+@by_backend
+def test_a_failed_reset_leaves_no_session_and_the_worker_serves_the_next_episode(fake, tmp_path):
+    async def run():
+        launch = fake.launch("--fail-start-once", str(tmp_path / "failed"))
+        async with fake.pool(tmp_path / "images", launch=launch) as pool:
+            with pytest.raises(SimulatorError, match="RandomizationError") as failed:
+                await pool.run_episode(fake.episode(), _play_to_end)
+            assert failed.value.status == 500
+            health = await pool._workers[0].client.health()
+            return health, await pool.run_episode(fake.episode(), _play_to_end), pool._workers[0].restarts
+
+    health, (steps, termination), restarts = asyncio.run(run())
+    assert health["sessions"] == 0 and restarts == 0
+    assert termination.reason == "success" and len(steps) == 3
+
+
+@by_backend
+def test_a_chunk_runs_in_one_request_and_stops_at_success(fake, tmp_path):
+    async def play(client, session):
+        actions = np.full((8, session.action_space.dim), 0.1)
+        return await client.step(session, actions, request_id="chunk", policy_version=3)
+
+    async def run():
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
+            return await pool.run_episode(fake.episode(), play)
+
+    batch = asyncio.run(run())
+    assert [s.step_index for s in batch.steps] == [0, 1, 2] and batch.done
+    assert batch.termination.reason == "success" and batch.policy_version == 3
+    assert all(len(s.executed_action) == fake.backend.action_spec.dim for s in batch.steps)
+
+
+async def _transcript(client, session, values=(0.1, 0.1, 0.1)):
+    """The start and each observation of one step per value, with a pause between steps for others to interleave."""
+    steps = []
+    for request, value in enumerate(values):
+        actions = np.full((1, session.action_space.dim), value)
+        batch = await client.step(session, actions, request_id=f"r{request}", policy_version=1)
+        steps.extend((step.observation, step.success) for step in batch.steps)
+        await asyncio.sleep(0.02)
+    return session.initial_state_digest, session.observation, steps
+
+
+@by_backend
+def test_the_same_episode_replays_identically_on_another_server(fake, tmp_path):
+    async def run(url):
+        async with fake.pool(tmp_path, endpoints=[url]) as pool:
+            return await pool.run_episode(fake.episode(seed=2, horizon=9), _transcript)
+
+    with fake.server.running() as first, fake.server.running() as second:
+        assert asyncio.run(run(first)) == asyncio.run(run(second))
+
+
+@by_backend
+def test_concurrent_sessions_on_one_server_do_not_interfere(fake, tmp_path):
+    launch = dataclasses.replace(fake.launch(), sessions_per_worker=2)
+
+    async def play(client, session):
+        return await _transcript(client, session, values=[0.1 * session.episode.seed + 0.05] * 3)
+
+    async def run(concurrent: bool):
+        async with fake.pool(tmp_path, launch=launch) as pool:
+            assert pool.capacity == 2
+            specs = [fake.episode(seed=0, horizon=9), fake.episode(seed=2, horizon=9)]
+            if concurrent:
+                return list(await asyncio.gather(*(pool.run_episode(spec, play) for spec in specs)))
+            return [await pool.run_episode(spec, play) for spec in specs]
+
+    assert asyncio.run(run(concurrent=True)) == asyncio.run(run(concurrent=False))
+
+
+@by_backend
+def test_no_session_outlives_a_failed_rollout(fake, tmp_path):
+    async def fail_after_a_step(client, session):
+        await client.step(session, np.zeros((1, session.action_space.dim)), request_id="one", policy_version=1)
+        raise ValueError("the policy produced garbage")
+
+    async def run():
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
+            with pytest.raises(ValueError, match="garbage"):
+                await pool.run_episode(fake.episode(), fail_after_a_step)
+            return await pool._workers[0].client.health()
+
+    assert asyncio.run(run())["sessions"] == 0
 
 
 if __name__ == "__main__":

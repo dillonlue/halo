@@ -3,7 +3,8 @@
 Halo's robot post-training stores every episode as one versioned record, whatever produced it: a RoboCasa365
 demonstration, a policy rollout, or a rollout with corrective feedback. SFT, RL and evaluation read the same
 record, so a trajectory collected for evaluation can train a policy without conversion. The simulator runs in
-its own environment behind an HTTP server: [RoboCasa simulator server](robocasa-simulator.md). Demonstrations
+its own environment behind an HTTP server: [RoboCasa simulator server](robocasa-simulator.md), and native LIBERO
+behind the same server: [LIBERO simulator server](libero-simulator.md). Demonstrations
 arrive through an export and an ingestion step: [RoboCasa demonstrations](demonstrations.md). Qwen3.5 and Ministral 3
 act as [chat policies](chat-policies.md). They train with Halo's SFT path: [RoboCasa SFT](robocasa-sft.md). Every
 policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.md). Corrections reach a policy as

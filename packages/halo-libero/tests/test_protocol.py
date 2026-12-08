@@ -1,5 +1,8 @@
-"""The LIBERO server's protocol entries and episode rules, with the fake simulator: a seed names one recorded init
-state, and a scene only travels with its state, captured in a session of the same task."""
+"""The LIBERO server's protocol entries and episode rules, with the fake simulator: the committed wire fixtures are
+what the server writes today, a seed names one recorded init state, and a scene only travels with its state."""
+
+import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -8,6 +11,7 @@ from halo_libero.backend import LIBERO_SERVER, LIBERO_SUITES, SUITE_HORIZONS
 from halo_libero.episodes import SETTLE_STEPS, resolve_init_state_id
 from halo_simulator_server.protocol import ProtocolError, encode_array, parse_episode_request
 from halo_simulator_server.server import SimulatorServer
+from write_wire_fixtures import FIXTURE_DIR, build_fixtures
 
 
 def _body(**overrides):
@@ -22,6 +26,17 @@ def _body(**overrides):
         "image_width": 4,
     }
     return {**body, **overrides}
+
+
+def test_committed_wire_fixtures_match_the_server():
+    """Fails when the protocol or the fake changes without regenerating the fixtures Halo's client tests read; run
+    ``python tests/write_wire_fixtures.py`` to rewrite them."""
+    expected = build_fixtures()
+    on_disk = {path.stem: json.loads(path.read_text()) for path in Path(FIXTURE_DIR).glob("*.json")}
+    assert sorted(on_disk) == sorted(expected)
+    for name, payload in expected.items():
+        assert on_disk[name] == payload, name
+    assert expected["server_identity"]["name"] == "halo-libero"
 
 
 def test_a_request_names_a_suite_and_defaults_to_libero_proprio():
