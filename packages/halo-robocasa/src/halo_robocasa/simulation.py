@@ -1,12 +1,57 @@
-"""The simulator interface the server drives, independent of RoboCasa so the server's session logic is testable alone."""
+"""The simulator interface the server drives and the release it reports, independent of RoboCasa so the server's
+session logic is testable alone."""
 
+import hashlib
+import importlib.metadata
+import importlib.util
+import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from halo_robocasa.protocol import EpisodeRequest
+
+
+def source_digest(root: Path) -> str:
+    """sha256 over the Python files under ``root``, each one's relative path, length and bytes in path order: the
+    revision of the code that runs, whether it was installed editable or from a wheel."""
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*.py")):
+        data = path.read_bytes()
+        digest.update(f"{path.relative_to(root).as_posix()}\0{len(data)}\0".encode() + data)
+    return digest.hexdigest()
+
+
+def distribution_source(name: str) -> dict[str, str]:
+    """The installed distribution ``name``'s version and its revision: the commit of a git install, or the
+    :func:`source_digest` of an editable install's package (imported as ``name``), whose version alone does not move
+    with its checkout. Raises ``PackageNotFoundError`` when it is not installed."""
+    distribution = importlib.metadata.distribution(name)
+    source = {"version": distribution.version}
+    direct_url = distribution.read_text("direct_url.json")
+    origin = json.loads(direct_url) if direct_url else {}
+    if commit := origin.get("vcs_info", {}).get("commit_id"):
+        source["commit"] = commit
+    elif origin.get("dir_info", {}).get("editable"):
+        package = importlib.util.find_spec(name)
+        if package is None or package.origin is None or package.submodule_search_locations is None:
+            raise importlib.metadata.PackageNotFoundError(
+                f"{name} is installed editable but imports no package {name}"
+            )
+        source["source_sha256"] = source_digest(Path(package.origin).parent)
+    return source
+
+
+@dataclass(frozen=True)
+class SimulatorRelease:
+    """What a server runs, reported before any episode: ``identity`` names each package of the simulator with its
+    version and revision, and ``native_horizons`` holds every task's step budget from the simulator's own registry."""
+
+    identity: dict[str, dict[str, str]]
+    native_horizons: dict[str, int]
 
 
 @dataclass(frozen=True)

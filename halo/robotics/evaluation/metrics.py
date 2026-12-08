@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from halo.robotics.evaluation.cohorts import EvaluationCohort
+from halo.robotics.evaluation.cohorts import EvaluationCohort, EvaluationSettings
 from halo.robotics.schema import RobotTrajectory
 
 
@@ -35,9 +35,21 @@ def _rate(values: Sequence[bool]) -> float | None:
     return float(np.mean(values)) if values else None
 
 
+def _uses_settings(trajectory: RobotTrajectory, settings: EvaluationSettings) -> bool:
+    """Whether the rollout recorded the settings' executed steps and every one of their sampling settings."""
+    recorded = (trajectory.provenance or {}).get("settings") or {}
+    sampling = recorded.get("sampling") or {}
+    return (
+        "executed_steps" in recorded
+        and recorded["executed_steps"] == settings.executed_steps
+        and all(key in sampling and sampling[key] == value for key, value in settings.sampling.items())
+    )
+
+
 def cohort_metrics(cohort: EvaluationCohort, trajectories: Sequence[RobotTrajectory]) -> CohortMetrics:
-    """Raises unless ``trajectories`` holds exactly one rollout per cohort episode: a missing or extra episode would
-    make two policies' numbers incomparable."""
+    """Raises unless ``trajectories`` holds exactly one rollout per cohort episode, each run on the cohort's simulator
+    with its settings: a missing or extra episode, another simulator or other settings would make two policies'
+    numbers incomparable."""
     by_episode = {t.episode.episode_id: t for t in trajectories}
     expected = {spec.episode_id: spec for spec in cohort.episodes}
     if len(by_episode) != len(trajectories) or set(by_episode) != set(expected):
@@ -48,6 +60,15 @@ def cohort_metrics(cohort: EvaluationCohort, trajectories: Sequence[RobotTraject
     mismatched = [eid for eid, t in by_episode.items() if t.episode != expected[eid]]
     if mismatched:
         raise ValueError(f"rollouts of {mismatched[:5]} ran other specs than the cohort's")
+    off_simulator = [eid for eid, t in by_episode.items() if (t.provenance or {}).get("simulator") != cohort.simulator]
+    if off_simulator:
+        raise ValueError(
+            f"rollouts of {off_simulator[:5]} record another simulator than the {cohort.simulator} cohort "
+            f"{cohort.name!r} was frozen against"
+        )
+    off_settings = [eid for eid, t in by_episode.items() if not _uses_settings(t, cohort.settings)]
+    if off_settings:
+        raise ValueError(f"rollouts of {off_settings[:5]} record other settings than the cohort's {cohort.settings}")
     ordered = [by_episode[spec.episode_id] for spec in cohort.episodes]
     corrected = [bool(t.feedback) for t in ordered]
     successes = [t.success for t in ordered]

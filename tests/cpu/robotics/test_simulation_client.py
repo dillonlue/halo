@@ -1,6 +1,6 @@
 """The simulator client and worker pool against the real halo-robocasa HTTP server running a fake simulator in its own
 process: the committed wire fixtures decode, steps are idempotent, a killed worker is restarted and its episode runs
-again from the same state, and sessions never exceed the pool's slots."""
+again from the same state, sessions never exceed the pool's slots, and every worker runs one simulator."""
 
 import asyncio
 import hashlib
@@ -30,30 +30,17 @@ from halo.robotics.simulation.client import (
     decode_wire_observation,
 )
 from halo.robotics.simulation.worker_pool import EpisodeFailed, SimulatorLaunch, SimulatorWorkerPool, _Worker
-from tests.common.repo import REPO_ROOT
+from tests.common.robocasa_servers import WIRE_FIXTURES, build_fake_launch, running_fake_server
 
-PACKAGE = REPO_ROOT / "packages" / "halo-robocasa"
-WIRE = PACKAGE / "tests" / "fixtures" / "wire"
 CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
 
 
 def _fixture(name: str) -> dict:
-    return json.loads((WIRE / f"{name}.json").read_text())
+    return json.loads((WIRE_FIXTURES / f"{name}.json").read_text())
 
 
 def _launch(num_workers=2, success_at=3, *serve_args: str) -> SimulatorLaunch:
-    return SimulatorLaunch(
-        command=(
-            sys.executable,
-            str(PACKAGE / "tests" / "serve_fake.py"),
-            "--success-at",
-            str(success_at),
-            *serve_args,
-        ),
-        num_workers=num_workers,
-        env={"PYTHONPATH": f"{PACKAGE / 'src'}:{PACKAGE / 'tests'}"},
-        startup_timeout_s=60,
-    )
+    return build_fake_launch("--success-at", str(success_at), *serve_args, num_workers=num_workers)
 
 
 def _spec(seed=5, horizon=6) -> EpisodeSpec:
@@ -71,7 +58,9 @@ def _spec(seed=5, horizon=6) -> EpisodeSpec:
 
 def test_client_constants_match_the_server_identity_fixture():
     identity = _fixture("server_identity")
-    assert identity == {"name": SIMULATOR_SERVER_NAME, "protocol_version": SIMULATOR_PROTOCOL_VERSION}
+    assert (identity["name"], identity["protocol_version"]) == (SIMULATOR_SERVER_NAME, SIMULATOR_PROTOCOL_VERSION)
+    assert identity["identity"]["robocasa"] == {"version": "1.0.1", "commit": "0" * 40}
+    assert identity["native_horizons"]["CloseFridge"] == 6
 
 
 def test_wire_fixtures_decode_into_records(tmp_path):
@@ -290,9 +279,9 @@ def test_a_replacement_worker_is_stopped_when_its_identity_check_does_not_pass(t
         def __init__(self, generation, checking):
             self.generation, self.checking = generation, checking
 
-        async def verify_identity(self):
+        async def verify_identity(self, simulator_identity=None):
             if self.generation == 0:
-                return {}
+                return {"identity": {}}
             self.checking.set()
             if identity_check == "refused":
                 raise RuntimeError("the replacement speaks protocol '0.9'")
@@ -334,6 +323,63 @@ def test_a_replacement_worker_is_stopped_when_its_identity_check_does_not_pass(t
                     await process.wait()
 
     assert asyncio.run(run()) is not None
+
+
+def test_a_restarted_worker_of_another_simulator_is_refused_and_stopped(tmp_path, caplog):
+    spawned = []
+
+    async def play(client, session):
+        worker = pool._workers[0]
+        # The environment changes under the run: the next process the pool starts runs another simulator.
+        pool._launch = build_fake_launch("--robocasa-commit", "1" * 40)
+        os.kill(worker.process.pid, signal.SIGKILL)
+        await worker.process.wait()
+        return await _play_to_end(client, session)
+
+    async def run():
+        nonlocal pool
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=_launch(num_workers=1)) as pool:
+            spawn = pool._spawn
+
+            async def recorded_spawn(index):
+                fresh = await spawn(index)
+                spawned.append(fresh.process)
+                return fresh
+
+            pool._spawn = recorded_spawn
+            with pytest.raises(EpisodeFailed, match="did not recover"):
+                await pool.run_episode(_spec(), play)
+            return [process.returncode for process in spawned]
+
+    pool = None
+    assert asyncio.run(run()) != [None], "the refused restart was left running"
+    assert "runs the simulator" in caplog.text
+
+
+def test_a_recovered_endpoint_of_another_simulator_is_refused(tmp_path, caplog):
+    """A server given as an endpoint restarts under its address on another simulator while an episode runs on it: the
+    recovery must refuse it, as it refuses a launched replacement, instead of running the episode again there."""
+    attempts = []
+
+    async def play(client, session):
+        attempts.append(session.session_id)
+        if len(attempts) == 1:
+            worker = pool._workers[0]
+            # The address now answers as the other server: what a restart on another environment looks like.
+            worker.client = pool._client(other)
+            raise SessionLost("the server restarted", code="unreachable", status=0)
+        return await _play_to_end(client, session)
+
+    async def run():
+        nonlocal pool
+        async with SimulatorWorkerPool(ImageStore(tmp_path), endpoints=[first]) as pool:
+            with pytest.raises(EpisodeFailed, match="did not recover"):
+                await pool.run_episode(_spec(), play)
+
+    pool = None
+    with running_fake_server() as first, running_fake_server("--robocasa-commit", "1" * 40) as other:
+        asyncio.run(run())
+    assert len(attempts) == 1 and "runs the simulator" in caplog.text
 
 
 def test_concurrent_episodes_never_exceed_the_session_slots(tmp_path):
@@ -472,8 +518,8 @@ def test_a_restart_that_reaches_another_state_closes_its_session(tmp_path, monke
             self.digests = iter(["a" * 64, "b" * 64])
             self.started, self.closed = [], []
 
-        async def verify_identity(self):
-            return {}
+        async def verify_identity(self, simulator_identity=None):
+            return {"identity": {}}
 
         async def start(self, spec, *, session_id, **kwargs):
             self.started.append(session_id)
@@ -518,6 +564,21 @@ def test_a_server_of_another_protocol_is_refused(tmp_path):
             await runner.cleanup()
 
     asyncio.run(run())
+
+
+def test_a_pool_holds_one_simulator_across_its_workers(tmp_path):
+    async def server_info(*endpoints):
+        async with SimulatorWorkerPool(ImageStore(tmp_path), endpoints=endpoints) as pool:
+            return pool.require_server_info()
+
+    with (
+        running_fake_server() as first,
+        running_fake_server() as same,
+        running_fake_server("--robocasa-commit", "1" * 40) as other,
+    ):
+        assert asyncio.run(server_info(first, same))["identity"] == _fixture("server_identity")["identity"]
+        with pytest.raises(RuntimeError, match="runs the simulator .*'commit': '1111"):
+            asyncio.run(server_info(first, other))
 
 
 if __name__ == "__main__":

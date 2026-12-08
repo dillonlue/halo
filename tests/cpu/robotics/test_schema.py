@@ -46,6 +46,7 @@ def test_every_record_round_trips_unchanged(store, subtests):
         rollout,
         build_demonstration(store),
         rollout.episode,
+        dataclasses.replace(rollout.episode, expected_scene={"layout_id": 12, "style_id": 30}),
         rollout.action_spec,
         rollout.decisions[1],
         rollout.decisions[1].output,

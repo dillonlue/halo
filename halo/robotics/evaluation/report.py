@@ -1,6 +1,8 @@
-"""An evaluation report: the cohort digest, the run's policy and settings, and the metrics of each run compared, as
-JSON for machines and a Markdown table for people."""
+"""An evaluation report under the cohort's name: its digest, the simulator it was frozen against and its settings,
+each run's policy and settings, and the metrics of each run compared, as JSON for machines and a Markdown table for
+people."""
 
+import dataclasses
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -29,6 +31,17 @@ def _cell(value: Any) -> str:
     return f"{value:.3f}" if isinstance(value, float) else str(value)
 
 
+def _identity_text(identity: Mapping[str, Mapping[str, str]]) -> str:
+    """``mujoco 3.3.1, robocasa 1.0.1 commit 8471065f52d0``: each package, its version and its revisions cut to 12
+    characters."""
+    packages = []
+    for name, entry in sorted(identity.items()):
+        version = [entry["version"]] if "version" in entry else []
+        revisions = [f"{key} {value[:12]}" for key, value in sorted(entry.items()) if key != "version"]
+        packages.append(" ".join([name, *version, *revisions]))
+    return ", ".join(packages)
+
+
 def write_report(
     cohort: EvaluationCohort, runs: Mapping[str, tuple[CohortMetrics, dict[str, Any]]], directory: Path
 ) -> tuple[Path, Path]:
@@ -37,14 +50,33 @@ def write_report(
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     payload = {
-        "cohort": {"name": cohort.name, "digest": cohort.digest, "episodes": len(cohort.episodes)},
+        "cohort": {
+            "name": cohort.name,
+            "digest": cohort.digest,
+            "episodes": len(cohort.episodes),
+            "simulator": cohort.simulator,
+            "horizons": {task: dataclasses.asdict(horizon) for task, horizon in cohort.horizons.items()},
+            "settings": dataclasses.asdict(cohort.settings),
+        },
         "runs": {name: {"run": record, "metrics": metrics.to_dict()} for name, (metrics, record) in runs.items()},
     }
     json_path = directory / "report.json"
     json_path.write_text(json.dumps(payload, indent=1, sort_keys=True))
     names = list(runs)
+    overrides = [
+        f"{task} {h.horizon} (native {h.native_horizon})"
+        for task, h in cohort.horizons.items()
+        if h.source == "override"
+    ]
+    executed = cohort.settings.executed_steps
     lines = [
-        f"Cohort `{cohort.name}`: {len(cohort.episodes)} episodes, digest `{cohort.digest[:16]}`.",
+        f"# Cohort `{cohort.name}`",
+        "",
+        f"{len(cohort.episodes)} episodes of {len(cohort.horizons)} tasks, digest `{cohort.digest[:16]}`, frozen "
+        f"against {_identity_text(cohort.simulator)}.",
+        f"Each decision executes {'its whole chunk' if executed is None else f'{executed} actions'}, sampling "
+        f"`{json.dumps(cohort.settings.sampling, sort_keys=True)}`; horizons are the simulator's own"
+        + (f" except {', '.join(overrides)}." if overrides else "."),
         "",
         "| metric | " + " | ".join(names) + " |",
         "|---|" + "---|" * len(names),

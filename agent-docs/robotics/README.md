@@ -16,7 +16,7 @@ policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.m
 
 | Record | Holds |
 |---|---|
-| `EpisodeSpec` | task, scene split, seed, horizon, cameras and frame size; `scene` holds RoboCasa's `ep_meta` when an exact scene is rebuilt instead of drawn from the seed, and a recorded demonstration has a scene and no seed |
+| `EpisodeSpec` | task, scene split, seed, horizon, cameras and frame size; `scene` holds RoboCasa's `ep_meta` when an exact scene is rebuilt instead of drawn from the seed, and a recorded demonstration has a scene and no seed; `expected_scene` pins the entries a start must resolve to, such as a frozen cohort's layout and style |
 | `RobotObservation` | the frames (as `ImageRef`s), the named state vectors in the simulator's own frames and order, and the instruction shown before step `step_index` |
 | `ActionSpec` | the action vector the simulator executes: named components that tile it, bounds, control frequency |
 | `PolicyOutput` | one policy call: the predicted action chunk, sampling settings, sampled token ids and log-probabilities (token policies) or the chunk as sampled in the policy's own action space with its per-element log-densities (continuous policies), and whether it decoded to a valid action |
@@ -35,16 +35,17 @@ Each record checks its invariants on construction, so a trajectory that loads is
 
 ## JSON envelope and versions
 
-`to_json_dict` wraps a record as `{"schema_version": "1.1", "type": "<Record>", "data": {...}}`, and
+`to_json_dict` wraps a record as `{"schema_version": "1.2", "type": "<Record>", "data": {...}}`, and
 `from_json_dict` reads it back. A reader accepts its own major version at an equal or older minor, and raises on
 a newer one, an unknown or missing field, or a value of the wrong type. `to_json_dict` makes the same checks
 against each field's annotation, so a record holding a value the reader would refuse (a float in an `int` field, an
 integer in a `bool` field, a string outside a `Literal`) raises on write instead of leaving the immutable store a
 file it cannot read. Version 1.1 added `PolicyOutput.policy_actions`: a denormalization is not invertible on a
 dimension the demonstrations hold constant, so a continuous policy's sample is kept in its own action space for the
-trainer to rescore. Numbers round-trip bit for bit, including float32 values widened to float64. NaN and infinity
-are refused on write. A `float` field holding an integer is written as a float, so a record read back writes the
-same bytes whether its producer passed `20` or `20.0`.
+trainer to rescore. Version 1.2 added `EpisodeSpec.expected_scene`, the scene a
+[frozen cohort](evaluation.md#cohorts)'s episode must resolve. Numbers round-trip bit for bit, including float32
+values widened to float64. NaN and infinity are refused on write. A `float` field holding an integer is written as a
+float, so a record read back writes the same bytes whether its producer passed `20` or `20.0`.
 
 ## Stores and manifests
 

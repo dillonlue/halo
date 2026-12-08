@@ -1,7 +1,8 @@
 """The server's session rules with a fake simulator: bounded sessions, idempotent and ordered steps, termination at
-success or the horizon, snapshots, idle reaping, and the same answers over real HTTP."""
+success or the horizon, snapshots, idle reaping, the same answers over real HTTP, and the release it reports."""
 
 import http.client
+import importlib.metadata
 import json
 import threading
 import time
@@ -9,9 +10,10 @@ import uuid
 
 import numpy as np
 import pytest
-from fake_simulator import FakeSimulator
+from fake_simulator import FakeSimulator, build_fake_release
 from halo_robocasa.protocol import ProtocolError, decode_array, decode_frame, encode_array
 from halo_robocasa.server import SimulatorServer, build_http_server
+from halo_robocasa.simulation import distribution_source, source_digest
 
 
 def episode(**overrides):
@@ -38,7 +40,9 @@ def step_body(request_id, rows=1, value=0.1, **extra):
 @pytest.fixture
 def server():
     FakeSimulator.built = 0
-    return SimulatorServer(lambda request: FakeSimulator(request), max_sessions=2, idle_timeout_s=60)
+    return SimulatorServer(
+        lambda request: FakeSimulator(request), build_fake_release(), max_sessions=2, idle_timeout_s=60
+    )
 
 
 def test_session_reports_observation_scene_and_action_space(server):
@@ -111,7 +115,7 @@ def test_a_chunk_stops_at_success(server):
 
 
 def test_the_horizon_terminates_an_unsuccessful_episode():
-    server = SimulatorServer(lambda request: FakeSimulator(request, success_at=None))
+    server = SimulatorServer(lambda request: FakeSimulator(request, success_at=None), build_fake_release())
     session = server.create_session(episode(horizon=3))["session_id"]
     response = server.step(session, step_body("r1", rows=5))
     assert len(response["results"]) == 3
@@ -202,7 +206,7 @@ class _LongChunkSimulator(FakeSimulator):
 
 
 def test_a_chunk_running_past_the_idle_timeout_keeps_its_session():
-    server = SimulatorServer(lambda request: _LongChunkSimulator(request), idle_timeout_s=60)
+    server = SimulatorServer(lambda request: _LongChunkSimulator(request), build_fake_release(), idle_timeout_s=60)
     session_id = server.create_session(episode())["session_id"]
     session = server._session(session_id)
     reaper_answers, reapers = [], []
@@ -247,7 +251,7 @@ class _FailingSimulator(FakeSimulator):
 
 def test_a_simulator_failure_mid_chunk_closes_the_session_so_a_retry_cannot_run_it_twice(monkeypatch):
     monkeypatch.setattr(_FailingSimulator, "fail_at_step", 2)
-    server = SimulatorServer(lambda request: _FailingSimulator(request), max_sessions=1)
+    server = SimulatorServer(lambda request: _FailingSimulator(request), build_fake_release(), max_sessions=1)
     session_id = server.create_session(episode())["session_id"]
     simulator = server._session(session_id).simulator
     with pytest.raises(RuntimeError, match="unstable"):
@@ -268,7 +272,7 @@ def test_a_simulator_failure_mid_chunk_closes_the_session_so_a_retry_cannot_run_
 
 def test_a_failed_video_write_closes_the_simulator_and_frees_the_slot(monkeypatch):
     monkeypatch.setattr(_FailingSimulator, "fail_video", True)
-    server = SimulatorServer(lambda request: _FailingSimulator(request), max_sessions=1)
+    server = SimulatorServer(lambda request: _FailingSimulator(request), build_fake_release(), max_sessions=1)
     session_id = server.create_session(episode())["session_id"]
     simulator = server._session(session_id).simulator
     with pytest.raises(OSError, match="no space"):
@@ -279,7 +283,9 @@ def test_a_failed_video_write_closes_the_simulator_and_frees_the_slot(monkeypatc
 
 def test_the_reaper_keeps_closing_sessions_after_one_close_fails(monkeypatch, caplog):
     monkeypatch.setattr(_FailingSimulator, "fail_video", True)
-    server = SimulatorServer(lambda request: _FailingSimulator(request), max_sessions=2, idle_timeout_s=0.0)
+    server = SimulatorServer(
+        lambda request: _FailingSimulator(request), build_fake_release(), max_sessions=2, idle_timeout_s=0.0
+    )
     session_ids = {server.create_session(episode())["session_id"] for _ in range(2)}
     simulators = [server._session(session_id).simulator for session_id in session_ids]
     time.sleep(0.01)
@@ -385,14 +391,16 @@ def _call(port, method, path, body=None):
 
 
 def test_http_routes_match_the_in_process_answers():
-    server = SimulatorServer(lambda request: FakeSimulator(request), max_sessions=1)
+    server = SimulatorServer(lambda request: FakeSimulator(request), build_fake_release(), max_sessions=1)
     http_server = build_http_server(server, "127.0.0.1", 0)
     port = http_server.server_address[1]
     thread = threading.Thread(target=http_server.serve_forever, daemon=True)
     thread.start()
     try:
         status, info, _ = _call(port, "GET", "/v1/server_info")
-        assert status == 200 and info["protocol_version"] == "1.0" and info["name"] == "halo-robocasa"
+        assert status == 200 and info["protocol_version"] == "1.1" and info["name"] == "halo-robocasa"
+        assert info["identity"] == build_fake_release().identity
+        assert info["native_horizons"] == {"CloseFridge": 6, "OpenDrawer": 750}
         status, session, _ = _call(port, "POST", "/v1/sessions", episode())
         assert status == 200
         status, busy, retry = _call(port, "POST", "/v1/sessions", episode())
@@ -415,3 +423,57 @@ def test_http_routes_match_the_in_process_answers():
     finally:
         http_server.shutdown()
         http_server.server_close()
+
+
+class _GitInstall:
+    version = "1.0.1"
+
+    def read_text(self, name):
+        commit = {"vcs": "git", "commit_id": "8471065f", "requested_revision": "8471065f"}
+        return (
+            json.dumps({"url": "https://example.invalid/robocasa", "vcs_info": commit})
+            if name == "direct_url.json"
+            else None
+        )
+
+
+class _EditableInstall:
+    version = "1.0.1"
+
+    def read_text(self, name):
+        return (
+            json.dumps({"url": "file:///src/robocasa", "dir_info": {"editable": True}})
+            if name == "direct_url.json"
+            else None
+        )
+
+
+def test_a_distribution_reports_its_version_and_revision(monkeypatch, tmp_path):
+    assert distribution_source("pytest") == {"version": pytest.__version__}
+    with pytest.raises(importlib.metadata.PackageNotFoundError):
+        distribution_source("no-such-distribution")
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: _GitInstall())
+    assert distribution_source("robocasa") == {"version": "1.0.1", "commit": "8471065f"}
+    # An editable checkout keeps its version as its code moves, so its revision is the digest of what it imports.
+    (tmp_path / "editable_robocasa").mkdir()
+    (tmp_path / "editable_robocasa" / "__init__.py").write_text("LAYOUTS = 60\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: _EditableInstall())
+    first = distribution_source("editable_robocasa")
+    assert first == {"version": "1.0.1", "source_sha256": source_digest(tmp_path / "editable_robocasa")}
+    (tmp_path / "editable_robocasa" / "__init__.py").write_text("LAYOUTS = 61\n")
+    assert distribution_source("editable_robocasa") != first
+
+
+def test_the_source_digest_follows_every_python_file_and_only_those(tmp_path):
+    (tmp_path / "server.py").write_text("x = 1\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "simulation.py").write_text("y = 2\n")
+    first = source_digest(tmp_path)
+    (tmp_path / "notes.txt").write_text("not code")
+    assert source_digest(tmp_path) == first
+    (tmp_path / "sub" / "simulation.py").write_text("y = 3\n")
+    assert source_digest(tmp_path) != first
+    (tmp_path / "sub" / "simulation.py").write_text("y = 2\n")
+    (tmp_path / "sub" / "simulation.py").rename(tmp_path / "sub" / "renamed.py")
+    assert source_digest(tmp_path) != first

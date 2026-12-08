@@ -1,11 +1,12 @@
 """The closed-loop episode runner against the real simulator server (fake simulator, own process): episodes end at
 native success, the horizon or an undecodable output, executed actions are clipped while sampled ones are kept, the
-next decision sees the action that ran last, decisions record their version and input digest, a stale worker is
-refused, concurrent episodes share batches, and a cancelled episode leaves the worker serving the rest."""
+next decision sees the action that ran last, decisions record their version and input digest, a rollout records the
+simulator it ran on, a stale worker is refused, concurrent episodes share batches, and a cancelled episode leaves the
+worker serving the rest."""
 
 import asyncio
 import hashlib
-import sys
+import json
 import threading
 
 import numpy as np
@@ -17,10 +18,9 @@ from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
 from halo.robotics.rollouts.episode_runner import RolloutSettings, StalePolicyError, collect_rollouts
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import EpisodeSpec, PolicyOutput
-from halo.robotics.simulation.worker_pool import SimulatorLaunch, SimulatorWorkerPool
-from tests.common.repo import REPO_ROOT
+from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
+from tests.common.robocasa_servers import WIRE_FIXTURES, build_fake_launch
 
-PACKAGE = REPO_ROOT / "packages" / "halo-robocasa"
 CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
 
 
@@ -61,12 +61,7 @@ def _spec(seed=0, horizon=20):
 
 
 def _run(tmp_path, specs, policy, worker, settings, success_at=3, **kwargs):
-    launch = SimulatorLaunch(
-        command=(sys.executable, str(PACKAGE / "tests" / "serve_fake.py"), "--success-at", str(success_at)),
-        num_workers=2,
-        env={"PYTHONPATH": f"{PACKAGE / 'src'}:{PACKAGE / 'tests'}"},
-        startup_timeout_s=60,
-    )
+    launch = build_fake_launch("--success-at", str(success_at), num_workers=2)
 
     async def main():
         async with SimulatorWorkerPool(ImageStore(tmp_path / "images"), launch=launch) as pool:
@@ -98,6 +93,8 @@ def test_an_episode_runs_to_native_success_and_records_every_step(tmp_path):
     assert [d.executed_steps for d in trajectory.decisions] == [2, 1]
     assert all(d.output.policy_version == 5 for d in trajectory.decisions)
     assert trajectory.final_observation.step_index == 3
+    simulator = json.loads((WIRE_FIXTURES / "server_identity.json").read_text())["identity"]
+    assert trajectory.provenance["simulator"] == simulator
     store = TrajectoryStore(tmp_path)
     store.write(trajectory)
     assert store.read(trajectory.trajectory_id) == trajectory

@@ -1,20 +1,40 @@
 # RoboCasa evaluation
 
-An evaluation runs one fixed cohort of episodes through the [rollout loop](rollouts.md) for each policy and
+An evaluation runs one frozen cohort of episodes through the [rollout loop](rollouts.md) for each policy and
 feedback setting, then scores the stored rollouts. Native task success, the simulator's own check, is the primary
 signal. RoboCasa's benchmark scripts run 50 episodes per task from seed 7.
 
 ## Cohorts
 
-`halo/robotics/evaluation/cohorts.py` builds a cohort as a list of `EpisodeSpec`s, `episodes_per_task` seeded
-episodes of each task at the horizon given for it. The cohort file records the sha256 of its episodes, and
-`read_cohort` raises when the episodes no longer hash to it. Every compared run takes the same file, so the
-policies start from the same scenes and initial states.
+A cohort is frozen against a running [simulator server](robocasa-simulator.md) before any run.
+`build_cohort` (`halo/robotics/evaluation/cohorts.py`) starts every seeded episode once and records:
+
+- the simulator's identity from `server_info`: the robocasa, robosuite and MuJoCo versions, each with its revision
+  (the commit of a git install, the sha256 of an editable checkout's Python sources), and the sha256 of the
+  `halo_robocasa` sources the server runs;
+- each task's horizon, RoboCasa's own from its registry (`get_task_horizon`, which reads `ATOMIC_TASK_DATASETS`
+  and `COMPOSITE_TASK_DATASETS`). An override is recorded as `override` beside the native horizon it replaced, and a
+  task the registry lacks needs one;
+- the `layout_id` and `style_id` each seed resolves to, as the episode spec's `expected_scene`;
+- the settings every run decides with: executed steps per decision and the sampling settings. The scene split,
+  cameras and frame size are part of each episode spec.
+
+The file holds the cohort as a versioned record beside the sha256 of all of it. `read_cohort` raises when the
+frozen facts hash to another digest, or when the file holds no frozen cohort.
+
+`collect_rollouts.py --cohort` runs the cohort on its own terms, and raises otherwise:
+
+- Every server of the worker pool, a restarted worker included, must report the cohort's identity.
+- Every start must resolve the layout and style its seed resolved to, and one that resolves others is closed
+  before the raise. Object placement within the kitchen is not pinned.
+- The run takes the cohort's executed steps and sampling settings, and an `--executed-steps` or `--temperature`
+  that differs stops it. A chat policy adds its `--max-new-tokens` to the sampling settings.
 
 ## Metrics
 
-`cohort_metrics` (`metrics.py`) refuses a run that does not hold exactly one rollout per cohort episode, or that
-ran any episode under another spec than the cohort's. It reports:
+`cohort_metrics` (`metrics.py`) refuses a run that does not hold exactly one rollout per cohort episode, that ran
+any episode under another spec than the cohort's, or whose rollouts record another simulator identity or other
+settings than the cohort froze. It reports:
 
 - task success rate, and the success rate split by whether the episode received a correction (recovery after
   feedback, and manipulation without it);
@@ -28,14 +48,34 @@ Throughput comes from the collection script's summary line (environment steps an
 ## Commands
 
 ```bash
-python scripts/robocasa/build_cohort.py --name target-closefridge --tasks CloseFridge \
-    --horizons '{"CloseFridge": 900}' --scene-split target --episodes-per-task 50 --out cohort.json
+python scripts/robocasa/build_cohort.py --name target-closefridge --tasks CloseFridge --scene-split target \
+    --episodes-per-task 50 --executed-steps 8 --temperature 0 --sim-endpoints <url> --out cohort.json
 python scripts/robocasa/collect_rollouts.py <policy flags> --cohort cohort.json --store runs/off --sim-endpoints <url>
 python scripts/robocasa/collect_rollouts.py <policy flags> --cohort cohort.json --store runs/on --feedback rule ...
 python scripts/robocasa/report_evaluation.py --cohort cohort.json --run feedback-off=runs/off \
     --run feedback-on=runs/on --out report/
 ```
 
-`report.json` holds the cohort digest, each run's policies and settings, and its metrics. `report.md` tables the
-runs side by side. Rollout videos come from the simulator server's `--video-dir`
+`build_cohort.py` takes `--sim-python` and `--sim-workers` in place of `--sim-endpoints` to launch its own
+servers. `report.md` is titled with the cohort's name and names its digest, simulator, settings and overridden
+horizons above the table of runs side by side. `report.json` holds the same cohort facts, each run's policies
+and settings, and its metrics. Rollout videos come from the simulator server's `--video-dir`
 ([RoboCasa simulator server](robocasa-simulator.md#run)).
+
+### RoboCasa 1.0.1 diagnostic cohort
+
+Ten official atomic tasks, one seed-0 episode each, on target scenes at 256×256, eight executed steps per decision
+and temperature 0. The ten tasks are a selection, so its success rate is a diagnostic and not a representative
+RoboCasa365 score. The name says so, and the report carries the name.
+
+```bash
+python scripts/robocasa/build_cohort.py --name robocasa-1.0.1-selected-diagnostic-10x1 \
+    --tasks PickPlaceCounterToCabinet,PickPlaceCounterToSink,PickPlaceCounterToMicrowave,OpenCabinet,CloseCabinet,OpenDrawer,CloseDrawer,TurnOnSinkFaucet,TurnOnStove,StartCoffeeMachine \
+    --scene-split target --episodes-per-task 1 --first-seed 0 --image-size 256 \
+    --executed-steps 8 --temperature 0 \
+    --sim-python <halo-robocasa env>/bin/python --sim-workers 5 --egl-devices 0 \
+    --out robocasa-1.0.1-selected-diagnostic-10x1.json
+```
+
+RoboCasa's registry gives these tasks horizons from 300 (StartCoffeeMachine) to 1,050 steps
+(PickPlaceCounterToMicrowave, OpenCabinet).

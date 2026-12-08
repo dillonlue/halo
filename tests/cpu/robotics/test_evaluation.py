@@ -1,35 +1,241 @@
-"""Cohorts are fixed and hashed, metrics need exactly the cohort's episodes and count success with and without
-correction, validity, steps and feedback correctly, and the report carries the cohort digest."""
+"""Cohorts freeze the simulator's identity, its native horizons (an override marked as one), the scene each seed
+resolves to and the decision settings under one digest; a run on another simulator or kitchen, or with other
+settings, is refused; metrics count each outcome; the report is titled with the cohort and carries its simulator."""
 
+import asyncio
 import dataclasses
 import json
+import sys
 
+import aiohttp
 import pytest
 
 from halo.robotics.artifacts import ImageStore
-from halo.robotics.evaluation.cohorts import build_cohort, read_cohort, write_cohort
+from halo.robotics.evaluation.cohorts import (
+    EvaluationCohort,
+    EvaluationSettings,
+    TaskHorizon,
+    build_cohort,
+    read_cohort,
+    write_cohort,
+)
 from halo.robotics.evaluation.metrics import cohort_metrics
 from halo.robotics.evaluation.report import write_report
-from halo.robotics.schema import FeedbackEvent, Termination
+from halo.robotics.robocasa import ROBOCASA_SCENE_IDS
+from halo.robotics.rollouts.episode_runner import RolloutSettings
+from halo.robotics.schema import EpisodeSpec, FeedbackEvent, Termination
+from halo.robotics.simulation.client import SimulatorClient
+from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
+from tests.common.repo import load_script_module
+from tests.common.robocasa_servers import WIRE_FIXTURES, build_fake_launch, running_fake_server
 from tests.common.robot_episodes import CAMERAS, build_policy_rollout
 
+FAKE_IDENTITY = json.loads((WIRE_FIXTURES / "server_identity.json").read_text())["identity"]
+OTHER_COMMIT = "1" * 40
+SETTINGS = EvaluationSettings(executed_steps=2, sampling={"temperature": 0.0})
+BUILD_SCRIPT = load_script_module("scripts/robocasa/build_cohort.py")
+COLLECT_SCRIPT = load_script_module("scripts/robocasa/collect_rollouts.py")
 
-def _cohort(episodes_per_task=2):
-    return build_cohort(
-        "eval",
-        ["CloseFridge"],
-        scene_split="target",
-        episodes_per_task=episodes_per_task,
-        first_seed=7,
-        horizons={"CloseFridge": 10},
-        cameras=CAMERAS,
-        image_size=8,
+
+def _frozen(episodes_per_task=2) -> EvaluationCohort:
+    """A cohort as build_cohort freezes one, without a server."""
+    return EvaluationCohort(
+        name="eval",
+        simulator=FAKE_IDENTITY,
+        horizons={"CloseFridge": TaskHorizon(10, "native", 10)},
+        settings=SETTINGS,
+        episodes=tuple(
+            EpisodeSpec(
+                f"eval-CloseFridge-target-seed{seed}",
+                "CloseFridge",
+                "target",
+                seed,
+                10,
+                CAMERAS,
+                8,
+                6,
+                expected_scene={"layout_id": seed + 11, "style_id": 30},
+            )
+            for seed in range(7, 7 + episodes_per_task)
+        ),
     )
+
+
+def _build_kwargs(**overrides):
+    return {
+        "scene_split": "target",
+        "episodes_per_task": 2,
+        "first_seed": 7,
+        "cameras": ("robot0_agentview_left", "robot0_eye_in_hand"),
+        "image_size": 4,
+        "settings": SETTINGS,
+        "scene_ids": ROBOCASA_SCENE_IDS,
+        **overrides,
+    }
+
+
+def _build(tmp_path, tasks=("CloseFridge",), **overrides) -> EvaluationCohort:
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path / "frames"), launch=build_fake_launch()) as pool:
+            return await build_cohort(pool, "eval", tasks, **_build_kwargs(**overrides))
+
+    return asyncio.run(run())
+
+
+def test_a_cohort_freezes_the_simulator_its_horizons_scenes_and_settings(tmp_path):
+    cohort = _build(tmp_path, ("CloseFridge", "OpenDrawer"), horizon_overrides={"OpenDrawer": 9})
+    assert cohort.simulator == FAKE_IDENTITY and cohort.settings == SETTINGS
+    assert cohort.horizons == {
+        "CloseFridge": TaskHorizon(6, "native", 6),
+        "OpenDrawer": TaskHorizon(9, "override", 750),
+    }
+    # The fake draws layout seed % 50 + 11 and style 30.
+    assert [(s.episode_id, s.horizon, s.expected_scene) for s in cohort.episodes] == [
+        ("eval-CloseFridge-target-seed7", 6, {"layout_id": 18, "style_id": 30}),
+        ("eval-CloseFridge-target-seed8", 6, {"layout_id": 19, "style_id": 30}),
+        ("eval-OpenDrawer-target-seed7", 9, {"layout_id": 18, "style_id": 30}),
+        ("eval-OpenDrawer-target-seed8", 9, {"layout_id": 19, "style_id": 30}),
+    ]
+
+
+def test_a_task_needs_a_native_horizon_or_an_override_for_itself(tmp_path):
+    async def run():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=build_fake_launch()) as pool:
+            with pytest.raises(ValueError, match="no native horizon for \\['TurnOnStove'\\]"):
+                await build_cohort(pool, "eval", ["CloseFridge", "TurnOnStove"], **_build_kwargs())
+            with pytest.raises(ValueError, match="\\['OpenDrawer'\\] that the cohort does not run"):
+                await build_cohort(pool, "eval", ["CloseFridge"], **_build_kwargs(horizon_overrides={"OpenDrawer": 9}))
+            cohort = await build_cohort(
+                pool, "eval", ["TurnOnStove"], **_build_kwargs(horizon_overrides={"TurnOnStove": 450})
+            )
+            assert cohort.horizons == {"TurnOnStove": TaskHorizon(450, "override", None)}
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda data: data["simulator"]["robocasa"].update(commit=OTHER_COMMIT),
+        lambda data: data["episodes"][0]["expected_scene"].update(layout_id=99),
+        lambda data: data["settings"].update(executed_steps=8),
+        lambda data: data["settings"]["sampling"].update(temperature=1.0),
+        lambda data: data["horizons"]["CloseFridge"].update(source="override"),
+        lambda data: data.update(name="representative"),
+    ],
+    ids=["simulator", "scene", "executed_steps", "sampling", "horizon_source", "name"],
+)
+def test_every_frozen_fact_is_under_the_digest(tmp_path, edit):
+    path = write_cohort(_frozen(), tmp_path / "cohort.json")
+    assert read_cohort(path) == _frozen()
+    payload = json.loads(path.read_text())
+    edit(payload["cohort"]["data"])
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="was edited"):
+        read_cohort(path)
+
+
+def test_a_cohort_that_froze_nothing_is_refused(tmp_path):
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({"name": "eval", "digest": "0" * 64, "episodes": []}))
+    with pytest.raises(ValueError, match="holds no frozen cohort"):
+        read_cohort(legacy)
+    cohort = _frozen()
+    with pytest.raises(ValueError, match="names no simulator identity"):
+        dataclasses.replace(cohort, simulator={})
+    unpinned = (dataclasses.replace(cohort.episodes[0], expected_scene=None), *cohort.episodes[1:])
+    with pytest.raises(ValueError, match="pin no resolved scene"):
+        dataclasses.replace(cohort, episodes=unpinned)
+    longer = (dataclasses.replace(cohort.episodes[0], horizon=11), *cohort.episodes[1:])
+    with pytest.raises(ValueError, match="another horizon than their task's"):
+        dataclasses.replace(cohort, episodes=longer)
+    with pytest.raises(ValueError, match="not the registry's"):
+        TaskHorizon(900, "native", 750)
+
+
+def test_a_run_refuses_another_simulator_and_another_kitchen(tmp_path):
+    cohort = _build(tmp_path)
+
+    async def first_scene(launch):
+        pool = SimulatorWorkerPool(ImageStore(tmp_path), launch=launch, simulator_identity=cohort.simulator)
+        async with pool:
+            return await pool.run_episode(cohort.episodes[0], lambda _client, session: asyncio.sleep(0, session.scene))
+
+    assert asyncio.run(first_scene(build_fake_launch()))["layout_id"] == 18
+    with pytest.raises(RuntimeError, match="runs the simulator .* not the .* this run requires"):
+        asyncio.run(first_scene(build_fake_launch("--robocasa-commit", OTHER_COMMIT)))
+
+    async def start_elsewhere(url):
+        async with aiohttp.ClientSession() as http:
+            client = SimulatorClient(url, http, ImageStore(tmp_path))
+            with pytest.raises(RuntimeError, match="resolved the scene \\{'layout_id': 19, 'style_id': 30\\}"):
+                await client.start(cohort.episodes[0], session_id="refused")
+            return await client.health()
+
+    with running_fake_server("--layout-shift", "1") as url:
+        assert asyncio.run(start_elsewhere(url))["sessions"] == 0, "the refused session was left open"
+
+
+def _collect_args(*flags):
+    return COLLECT_SCRIPT.parse_args(["--model", "m", "--store", "s", "--sim-endpoints", "http://unused", *flags])
+
+
+def test_collect_rollouts_holds_its_servers_to_the_cohorts_simulator(tmp_path):
+    def identity(url):
+        async def run():
+            args = _collect_args("--policy", "gem4", "--sim-endpoints", url)
+            async with COLLECT_SCRIPT._simulator_pool(args, ImageStore(tmp_path), _frozen()) as pool:
+                return pool.require_server_info()["identity"]
+
+        return asyncio.run(run())
+
+    with running_fake_server() as same, running_fake_server("--robocasa-commit", OTHER_COMMIT) as other:
+        assert identity(same) == FAKE_IDENTITY
+        with pytest.raises(RuntimeError, match="runs the simulator"):
+            identity(other)
+
+
+def test_collect_rollouts_runs_a_cohort_with_its_frozen_settings():
+    cohort = _frozen()
+
+    def settings(*flags, policy="gem4", frozen=cohort):
+        return COLLECT_SCRIPT._rollout_settings(_collect_args("--policy", policy, *flags), frozen)
+
+    assert settings() == RolloutSettings(sampling={"temperature": 0.0}, executed_steps=2)
+    assert settings("--executed-steps", "2", "--temperature", "0") == settings()
+    assert settings(policy="chat").sampling == {"temperature": 0.0, "max_new_tokens": 512}
+    with pytest.raises(SystemExit, match="--temperature 1.0 would run it otherwise"):
+        settings("--temperature", "1")
+    with pytest.raises(SystemExit, match="--executed-steps 8 would run it otherwise"):
+        settings("--executed-steps", "8")
+    assert settings("--executed-steps", "8", frozen=None) == RolloutSettings(executed_steps=8)
+
+
+def test_build_cohort_freezes_one_against_running_servers(tmp_path, capsys):
+    out = tmp_path / "cohort.json"
+    flags = ["--name", "diag", "--tasks", "CloseFridge", "--episodes-per-task", "1", "--first-seed", "0"]
+    flags += ["--image-size", "4", "--executed-steps", "8", "--temperature", "0", "--out", str(out)]
+    with running_fake_server() as url:
+        assert BUILD_SCRIPT.main([*flags, "--sim-endpoints", url]) == 0
+        with pytest.raises(SystemExit):
+            BUILD_SCRIPT.main([*flags, "--sim-endpoints", url, "--sim-python", sys.executable])
+    cohort = read_cohort(out)
+    assert cohort.simulator == FAKE_IDENTITY
+    assert cohort.settings == EvaluationSettings(executed_steps=8, sampling={"temperature": 0.0})
+    assert [(s.episode_id, s.horizon, s.expected_scene) for s in cohort.episodes] == [
+        ("diag-CloseFridge-target-seed0", 6, {"layout_id": 11, "style_id": 30})
+    ]
+    assert json.loads(capsys.readouterr().out)["digest"] == cohort.digest
 
 
 def _without_feedback(trajectory):
     decisions = tuple(dataclasses.replace(d, feedback_indices=()) for d in trajectory.decisions)
     return dataclasses.replace(trajectory, decisions=decisions, feedback=())
+
+
+def _recorded(simulator=FAKE_IDENTITY, executed_steps=2, temperature=0.0):
+    sampling = {"temperature": temperature, "max_new_tokens": 512}
+    return {"simulator": simulator, "settings": {"sampling": sampling, "executed_steps": executed_steps}}
 
 
 def _rollouts(tmp_path, cohort):
@@ -38,38 +244,13 @@ def _rollouts(tmp_path, cohort):
     failure = build_policy_rollout(store, steps=4, chunk=2, success=False)
     corrected = dataclasses.replace(failure, feedback=success.feedback)
     return [
-        dataclasses.replace(_without_feedback(success), episode=cohort.episodes[0]),
-        dataclasses.replace(corrected, episode=cohort.episodes[1]),
+        dataclasses.replace(_without_feedback(success), episode=cohort.episodes[0], provenance=_recorded()),
+        dataclasses.replace(corrected, episode=cohort.episodes[1], provenance=_recorded()),
     ]
 
 
-def test_cohorts_are_seeded_named_and_tamper_evident(tmp_path):
-    cohort = _cohort()
-    assert [s.seed for s in cohort.episodes] == [7, 8] and cohort.episodes[
-        0
-    ].episode_id == "eval-CloseFridge-target-seed7"
-    path = write_cohort(cohort, tmp_path / "cohort.json")
-    assert read_cohort(path) == cohort
-    payload = json.loads(path.read_text())
-    payload["episodes"][0]["data"]["seed"] = 99
-    path.write_text(json.dumps(payload))
-    with pytest.raises(ValueError, match="was edited"):
-        read_cohort(path)
-    with pytest.raises(ValueError, match="no horizon given"):
-        build_cohort(
-            "x",
-            ["OpenDrawer"],
-            scene_split="target",
-            episodes_per_task=1,
-            first_seed=0,
-            horizons={},
-            cameras=CAMERAS,
-            image_size=8,
-        )
-
-
 def test_metrics_count_each_outcome(tmp_path):
-    cohort = _cohort()
+    cohort = _frozen()
     metrics = cohort_metrics(cohort, _rollouts(tmp_path, cohort))
     assert metrics.episodes == 2 and metrics.successes == 1 and metrics.success_rate == 0.5
     assert metrics.corrected_episodes == 1
@@ -81,7 +262,7 @@ def test_metrics_count_each_outcome(tmp_path):
 
 
 def test_metrics_refuse_a_partial_or_mismatched_run(tmp_path):
-    cohort = _cohort()
+    cohort = _frozen()
     rollouts = _rollouts(tmp_path, cohort)
     with pytest.raises(ValueError, match="missing"):
         cohort_metrics(cohort, rollouts[:1])
@@ -90,16 +271,38 @@ def test_metrics_refuse_a_partial_or_mismatched_run(tmp_path):
         cohort_metrics(cohort, [rollouts[0], other])
 
 
+@pytest.mark.parametrize(
+    ("provenance", "match"),
+    [
+        (
+            _recorded(simulator={**FAKE_IDENTITY, "robocasa": {"version": "1.0.1", "commit": OTHER_COMMIT}}),
+            "simulator",
+        ),
+        ({"policy_id": "p"}, "simulator"),
+        (_recorded(executed_steps=8), "other settings"),
+        (_recorded(executed_steps=None), "other settings"),
+        (_recorded(temperature=1.0), "other settings"),
+        ({"simulator": FAKE_IDENTITY}, "other settings"),
+    ],
+    ids=["other_commit", "no_record", "executed_steps", "whole_chunks", "temperature", "no_settings"],
+)
+def test_metrics_refuse_rollouts_off_the_frozen_simulator_or_settings(tmp_path, provenance, match):
+    cohort = _frozen()
+    rollouts = _rollouts(tmp_path, cohort)
+    with pytest.raises(ValueError, match=match):
+        cohort_metrics(cohort, [rollouts[0], dataclasses.replace(rollouts[1], provenance=provenance)])
+
+
 def test_privileged_feedback_is_counted(tmp_path):
-    cohort = _cohort()
+    cohort = _frozen()
     rollouts = _rollouts(tmp_path, cohort)
     oracle = FeedbackEvent(0, "oracle", "offset", "move left", "oracle:x", 1, (1,), privileged=True)
     rollouts[1] = dataclasses.replace(rollouts[1], feedback=(oracle,))
     assert cohort_metrics(cohort, rollouts).privileged_feedback_events == 1
 
 
-def test_report_compares_runs_over_one_cohort(tmp_path):
-    cohort = _cohort()
+def test_report_is_titled_with_the_cohort_and_carries_its_simulator(tmp_path):
+    cohort = _frozen()
     rollouts = _rollouts(tmp_path, cohort)
     plain = [_without_feedback(t) for t in rollouts]
     plain[1] = dataclasses.replace(plain[1], termination=Termination("horizon", 3))
@@ -109,9 +312,16 @@ def test_report_compares_runs_over_one_cohort(tmp_path):
     }
     json_path, markdown_path = write_report(cohort, runs, tmp_path / "report")
     report = json.loads(json_path.read_text())
-    assert report["cohort"]["digest"] == cohort.digest
+    assert report["cohort"]["name"] == "eval" and report["cohort"]["digest"] == cohort.digest
+    assert report["cohort"]["simulator"] == FAKE_IDENTITY
+    assert report["cohort"]["settings"] == {"executed_steps": 2, "sampling": {"temperature": 0.0}}
+    assert report["cohort"]["horizons"] == {"CloseFridge": {"horizon": 10, "source": "native", "native_horizon": 10}}
     assert report["runs"]["feedback-on"]["metrics"]["corrected_episodes"] == 1
-    table = markdown_path.read_text()
+    lines = markdown_path.read_text().splitlines()
+    assert lines[0] == "# Cohort `eval`"
+    assert "robocasa 1.0.1 commit 000000000000" in lines[2] and "halo-robocasa source_sha256 ffffffffffff" in lines[2]
+    assert "Each decision executes 2 actions" in lines[3]
+    table = "\n".join(lines)
     assert "| success rate | 0.500 | 0.500 |" in table and "| success after a correction | n/a | 0.000 |" in table
 
 

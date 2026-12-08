@@ -71,9 +71,12 @@ async def run_policy_episode(
     worker: PolicyWorkerBase,
     settings: RolloutSettings,
     *,
+    simulator_identity: dict[str, Any],
     newest_policy_version: Callable[[], int] | None = None,
     feedback_hook: FeedbackHook | None = None,
 ) -> RobotTrajectory:
+    """One episode on ``session``; the trajectory's provenance records ``simulator_identity``, the identity of the
+    simulator the session runs on."""
     spec = policy.action_spec
     observations: list[RobotObservation] = [session.observation]
     transitions: list[RobotTransition] = []
@@ -166,7 +169,12 @@ async def run_policy_episode(
         decisions=tuple(decisions),
         feedback=tuple(feedback),
         initial_state_digest=session.initial_state_digest,
-        provenance={"policy_id": policy.policy_id, "scene": session.scene, "settings": _settings_record(settings)},
+        provenance={
+            "policy_id": policy.policy_id,
+            "scene": session.scene,
+            "settings": _settings_record(settings),
+            "simulator": simulator_identity,
+        },
     )
 
 
@@ -180,8 +188,9 @@ async def collect_rollouts(
     max_in_flight: int | None = None,
     **episode_kwargs: Any,
 ) -> list[RobotTrajectory]:
-    """Runs every spec through the pool, at most ``max_in_flight`` at once (the pool's capacity when None), in spec
-    order of the result."""
+    """Runs every spec through the started pool, at most ``max_in_flight`` at once (the pool's capacity when None), in
+    spec order of the result."""
+    identity = pool.require_server_info()["identity"]
     limit = asyncio.Semaphore(max_in_flight or pool.capacity)
 
     async def one(spec: EpisodeSpec) -> RobotTrajectory:
@@ -189,7 +198,7 @@ async def collect_rollouts(
             return await pool.run_episode(
                 spec,
                 lambda client, session: run_policy_episode(
-                    client, session, policy, worker, settings, **episode_kwargs
+                    client, session, policy, worker, settings, simulator_identity=identity, **episode_kwargs
                 ),
             )
 

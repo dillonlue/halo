@@ -1,6 +1,6 @@
-"""A pool of simulator servers, launched as local processes or given as endpoints, that runs episodes within their
-session slots and reruns an episode from its spec when its worker dies. Only specs, actions and observations cross a
-process boundary, never a live simulator."""
+"""A pool of simulator servers, launched as local processes or given as endpoints, that all run one simulator, runs
+episodes within their session slots and reruns an episode from its spec when its worker dies. Only specs, actions
+and observations cross a process boundary, never a live simulator."""
 
 import asyncio
 import contextlib
@@ -57,7 +57,9 @@ class EpisodeFailed(RuntimeError):
 
 class SimulatorWorkerPool:
     """Use as ``async with SimulatorWorkerPool(...) as pool``. Give ``endpoints`` for servers someone else runs, or
-    ``launch`` for workers the pool starts, restarts and stops."""
+    ``launch`` for workers the pool starts, restarts and stops. Every worker, a restarted one included, must report
+    one simulator identity, ``simulator_identity`` when given; :meth:`require_server_info` returns what the first
+    reported."""
 
     def __init__(
         self,
@@ -68,6 +70,7 @@ class SimulatorWorkerPool:
         launch: SimulatorLaunch | None = None,
         request_timeout_s: float = 300.0,
         max_episode_attempts: int = 3,
+        simulator_identity: Mapping[str, Any] | None = None,
     ):
         if bool(endpoints) == (launch is not None):
             raise ValueError("give either endpoints or a launch, not both and not neither")
@@ -79,9 +82,17 @@ class SimulatorWorkerPool:
         self._launch = launch
         self._request_timeout_s = request_timeout_s
         self.max_episode_attempts = max_episode_attempts
+        self._simulator_identity = simulator_identity
+        self._server_info: dict[str, Any] | None = None
         self._http: aiohttp.ClientSession | None = None
         self._workers: list[_Worker] = []
         self._slots: asyncio.Queue[_Worker] = asyncio.Queue()
+
+    def require_server_info(self) -> dict[str, Any]:
+        """What the started pool's workers report, its simulator ``identity`` and ``native_horizons`` among it."""
+        if self._server_info is None:
+            raise RuntimeError("the simulator pool has not started; use it as `async with SimulatorWorkerPool(...)`")
+        return self._server_info
 
     @property
     def capacity(self) -> int:
@@ -104,7 +115,10 @@ class SimulatorWorkerPool:
                     self._workers.append(_Worker(index, self._client(endpoint)))
             else:
                 await self._spawn_workers(self._launch.num_workers)
-            await asyncio.gather(*(worker.client.verify_identity() for worker in self._workers))
+            first, *rest = self._workers
+            self._server_info = await first.client.verify_identity(self._simulator_identity)
+            identity = self._server_info["identity"]
+            await asyncio.gather(*(worker.client.verify_identity(identity) for worker in rest))
         except BaseException:
             await self.close()
             raise
@@ -189,15 +203,20 @@ class SimulatorWorkerPool:
             await process.wait()
 
     async def _recover(self, worker: _Worker, session_id: str) -> None:
-        """Brings ``worker`` back after losing ``session_id``. A server still up must answer again and close the
-        session, which a creation whose answer was lost leaves holding a slot. A launched worker whose process died,
-        or that does not answer that close in time, is stopped and respawned, and the session dies with it."""
+        """Brings ``worker`` back after losing ``session_id``. A server still up must answer again as the pool's
+        simulator and close the session, which a creation whose answer was lost leaves holding a slot. A launched
+        worker whose process died, or that does not answer in time, is stopped and respawned, and the session dies
+        with it. Raises when the server or its replacement reports another identity."""
+        identity = self.require_server_info()["identity"]
         async with worker.lock:
             if worker.process is None:
+                # An endpoint someone else runs may have restarted under its address on another simulator.
+                await worker.client.verify_identity(identity)
                 await worker.client.close(session_id)
                 return
             if worker.process.returncode is None:
                 try:
+                    await worker.client.verify_identity(identity)
                     await worker.client.close(session_id)
                     return
                 except SessionLost as error:
@@ -210,7 +229,7 @@ class SimulatorWorkerPool:
             worker.client, worker.process, worker.stdout_drain = fresh.client, fresh.process, fresh.stdout_drain
             worker.restarts += 1
             try:
-                await fresh.client.verify_identity()
+                await fresh.client.verify_identity(identity)
             except BaseException:
                 await self._stop_process(fresh.process)
                 raise
@@ -270,3 +289,26 @@ class SimulatorWorkerPool:
         if self._http is not None:
             await self._http.close()
             self._http = None
+
+
+def build_simulator_pool(
+    images: ImageStore,
+    *,
+    sim_python: str | None,
+    endpoints: Sequence[str],
+    num_workers: int = 1,
+    egl_devices: tuple[int, ...] = (),
+    simulator_identity: Mapping[str, Any] | None = None,
+) -> SimulatorWorkerPool:
+    """A pool over running servers at ``endpoints``, or over ``num_workers`` ``halo-robocasa`` servers launched with
+    ``sim_python``, the simulator environment's interpreter; exactly one of the two is given."""
+    if bool(endpoints) == (sim_python is not None):
+        raise ValueError(
+            "give the simulator environment's interpreter to launch servers or the URLs of running ones, one of the two"
+        )
+    launch = None
+    if sim_python is not None:
+        launch = SimulatorLaunch(
+            command=(sim_python, "-m", "halo_robocasa.serve"), num_workers=num_workers, egl_devices=egl_devices
+        )
+    return SimulatorWorkerPool(images, endpoints=endpoints, launch=launch, simulator_identity=simulator_identity)

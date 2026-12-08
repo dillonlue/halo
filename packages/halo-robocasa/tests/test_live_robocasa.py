@@ -1,18 +1,20 @@
-"""RoboCasa365 itself behind the server: headless rendering, reproducible seeded and exact-scene resets, snapshot and
-restore, and the replay of an official demonstration. Needs the kitchen assets and a renderer (``MUJOCO_GL=egl``);
-run with ``pytest -m live``. ``HALO_ROBOCASA_DEMO_DIR`` names a LeRobot dataset directory for the replay test."""
+"""RoboCasa365 itself behind the server: the release it reports, headless rendering, reproducible seeded and
+exact-scene resets, snapshot and restore, and the replay of an official demonstration. Needs the kitchen assets and a
+renderer (``MUJOCO_GL=egl``); run with ``pytest -m live``. ``HALO_ROBOCASA_DEMO_DIR`` names a LeRobot dataset
+directory for the replay test."""
 
 import gzip
 import json
 import logging
 import os
+import tomllib
 from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
 import pytest
 from halo_robocasa.protocol import EpisodeRequest, decode_frame
-from halo_robocasa.robocasa_simulator import RoboCasaSimulator
+from halo_robocasa.robocasa_simulator import RoboCasaSimulator, build_robocasa_release
 from halo_robocasa.server import state_digest
 
 pytestmark = pytest.mark.live
@@ -50,6 +52,29 @@ def request(seed=3, scene=None, task="CloseFridge", initial_state=None):
         record_video=False,
         initial_state=initial_state,
     )
+
+
+def test_the_release_names_the_locked_simulator_and_its_registry_horizons():
+    """Builds no environment: reads the installed distributions and RoboCasa's dataset registry."""
+    sources = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["tool"]["uv"]["sources"]
+    release = build_robocasa_release()
+    assert release.identity["robocasa"] == {"version": "1.0.1", "commit": sources["robocasa"]["rev"]}
+    assert release.identity["robosuite"] == {"version": "1.5.2", "commit": sources["robosuite"]["rev"]}
+    assert release.identity["mujoco"] == {"version": "3.3.1"}
+    assert len(release.identity["halo-robocasa"]["source_sha256"]) == 64
+    horizons = {
+        "PickPlaceCounterToCabinet": 750,
+        "PickPlaceCounterToSink": 600,
+        "PickPlaceCounterToMicrowave": 1050,
+        "OpenCabinet": 1050,
+        "CloseCabinet": 750,
+        "OpenDrawer": 750,
+        "CloseDrawer": 450,
+        "TurnOnSinkFaucet": 600,
+        "TurnOnStove": 450,
+        "StartCoffeeMachine": 300,
+    }
+    assert {task: release.native_horizons[task] for task in horizons} == horizons
 
 
 @pytest.fixture(scope="module")

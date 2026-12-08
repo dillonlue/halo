@@ -11,7 +11,7 @@ import signal
 import sys
 import threading
 
-from halo_robocasa.robocasa_simulator import RoboCasaSimulator
+from halo_robocasa.robocasa_simulator import RoboCasaSimulator, build_robocasa_release
 from halo_robocasa.server import SimulatorServer, build_http_server
 
 
@@ -33,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=args.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     server = SimulatorServer(
         lambda request: RoboCasaSimulator(request, args.video_dir),
+        build_robocasa_release(),
         max_sessions=args.max_sessions,
         idle_timeout_s=args.idle_timeout,
     )

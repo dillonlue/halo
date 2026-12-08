@@ -20,7 +20,8 @@ A rollout is a `policy_rollout` [trajectory](README.md):
 - every step's observation before the action, and the action executed, clipped into the action space;
 - every decision's input digest, its prompt token ids (from the policy's own render, else the engine's), and the
   output exactly as sampled, unclipped, with the policy version that produced it and the sampling settings;
-- the feedback events shown, the initial-state digest the simulator reported, and the realized scene.
+- the feedback events shown, the initial-state digest the simulator reported, the realized scene, and the
+  identity of the simulator the episode ran on.
 
 An undecodable output is recorded with its reason and no actions, and the episode ends as `invalid_action`.
 `RolloutSettings.max_policy_lag` raises `StalePolicyError` when a worker answers from weights older than the newest

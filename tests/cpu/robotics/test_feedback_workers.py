@@ -3,7 +3,6 @@ oracle offsets in the base frame, take only an exact OK as on track, the trigger
 marked privileged, and an episode's rewards are the same with feedback on and off."""
 
 import asyncio
-import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -22,10 +21,9 @@ from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import EpisodeSpec, PolicyDecision, PolicyOutput, RobotObservation
-from halo.robotics.simulation.worker_pool import SimulatorLaunch, SimulatorWorkerPool
-from tests.common.repo import REPO_ROOT
+from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
+from tests.common.robocasa_servers import build_fake_launch
 
-PACKAGE = REPO_ROOT / "packages" / "halo-robocasa"
 CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
 
 
@@ -193,12 +191,7 @@ class NullWorker(PolicyWorkerBase):
 
 
 def test_feedback_is_recorded_and_leaves_rewards_unchanged(tmp_path):
-    launch = SimulatorLaunch(
-        command=(sys.executable, str(PACKAGE / "tests" / "serve_fake.py"), "--success-at", "0"),
-        num_workers=1,
-        env={"PYTHONPATH": f"{PACKAGE / 'src'}:{PACKAGE / 'tests'}"},
-        startup_timeout_s=60,
-    )
+    launch = build_fake_launch("--success-at", "0")
     spec = EpisodeSpec("ep", "CloseFridge", "pretrain", 0, 12, CAMERAS, 2, 3)
 
     async def run(hook):

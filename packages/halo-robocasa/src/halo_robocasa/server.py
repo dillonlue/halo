@@ -6,7 +6,6 @@ left idle past ``idle_timeout_s`` is closed by a reaper thread."""
 
 import contextlib
 import hashlib
-import importlib.metadata
 import json
 import logging
 import platform
@@ -32,28 +31,13 @@ from halo_robocasa.protocol import (
     parse_session_request,
     parse_step_request,
 )
-from halo_robocasa.simulation import SimulatorBase
+from halo_robocasa.simulation import SimulatorBase, SimulatorRelease
 
 logger = logging.getLogger(__name__)
 
 # A replay request carries a whole episode's states and scene XML.
 _MAX_BODY_BYTES = 512 * 1024 * 1024
-_VERSIONED_DISTRIBUTIONS = ("robocasa", "robosuite", "mujoco", "numpy", "halo-robocasa")
 SimulatorFactory = Callable[[EpisodeRequest], SimulatorBase]
-
-
-def _distribution_source(name: str) -> dict[str, Any]:
-    try:
-        distribution = importlib.metadata.distribution(name)
-    except importlib.metadata.PackageNotFoundError:
-        return {"version": None}
-    source: dict[str, Any] = {"version": distribution.version}
-    direct_url = distribution.read_text("direct_url.json")
-    if direct_url:
-        vcs = json.loads(direct_url).get("vcs_info", {})
-        if vcs.get("commit_id"):
-            source["commit"] = vcs["commit_id"]
-    return source
 
 
 def state_digest(state: np.ndarray) -> str:
@@ -77,11 +61,13 @@ class _Session:
 
 
 class SimulatorServer:
-    """Session bookkeeping behind the HTTP routes; usable without HTTP, which is how the tests drive it."""
+    """Session bookkeeping behind the HTTP routes; usable without HTTP, which is how the tests drive it. ``release``
+    is what ``server_info`` reports: the simulator's identity and its tasks' native horizons."""
 
     def __init__(
         self,
         simulator_factory: SimulatorFactory,
+        release: SimulatorRelease,
         *,
         max_sessions: int = 1,
         idle_timeout_s: float = 600.0,
@@ -91,6 +77,7 @@ class SimulatorServer:
         if max_sessions < 1:
             raise ValueError("max_sessions must be at least 1")
         self._factory = simulator_factory
+        self.release = release
         self.max_sessions = max_sessions
         self.idle_timeout_s = idle_timeout_s
         self.max_idle_simulators = max_sessions if max_idle_simulators is None else max_idle_simulators
@@ -108,7 +95,8 @@ class SimulatorServer:
             "name": SERVER_NAME,
             "protocol_version": PROTOCOL_VERSION,
             "python": platform.python_version(),
-            "distributions": {name: _distribution_source(name) for name in _VERSIONED_DISTRIBUTIONS},
+            "identity": self.release.identity,
+            "native_horizons": self.release.native_horizons,
         }
 
     def health(self) -> dict[str, Any]:

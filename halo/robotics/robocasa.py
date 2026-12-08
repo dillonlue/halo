@@ -1,5 +1,5 @@
-"""RoboCasa365's fixed facts on Halo's side: the PandaOmron action vector, the default cameras and state vectors, and
-the check that a simulator server executes exactly that action vector."""
+"""RoboCasa365's fixed facts on Halo's side: the PandaOmron action vector, the default cameras and state vectors, the
+scene entries that name a kitchen, and the check that a simulator server executes exactly that action vector."""
 
 from halo.robotics.schema import ActionComponent, ActionSpec
 from halo.robotics.simulation.client import SimulatorActionSpace
@@ -14,6 +14,8 @@ ROBOCASA_STATE_LAYOUT = (
     ("robot0_gripper_qpos", 2),
 )
 ROBOCASA_STATE_KEYS = tuple(key for key, _ in ROBOCASA_STATE_LAYOUT)
+# The ep_meta entries that name a kitchen: the layout and the style a seed resolves to.
+ROBOCASA_SCENE_IDS = ("layout_id", "style_id")
 # The composite controller's parts in action order, plus the trailing base/arm mode dimension.
 ROBOCASA_ACTION_PARTS = ("right", "right_gripper", "base", "torso", "mode")
 

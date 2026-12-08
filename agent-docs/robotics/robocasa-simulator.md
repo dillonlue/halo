@@ -24,6 +24,11 @@ land inside the installed `robocasa` package, so put the environment on a large 
 from `uv run --frozen python -m robocasa.scripts.download_datasets --tasks <Task> --split {pretrain,target}
 --source human`.
 
+The server's identity names the `halo_robocasa` sources it imports by their sha256, so a cohort frozen against
+one checkout's server refuses a server that imports another's. An environment shared between worktrees imports the
+checkout its editable install points at; put that worktree's `packages/halo-robocasa/src` first on `PYTHONPATH` to
+serve another.
+
 ## Run
 
 ```bash
@@ -48,7 +53,7 @@ route, and Halo's client tests decode those files.
 | Method and route | Does |
 |---|---|
 | `GET health` | session count, capacity, idle simulators, uptime |
-| `GET server_info` | name `halo-robocasa`, protocol version, Python, and the version and git commit of robocasa, robosuite, MuJoCo and numpy |
+| `GET server_info` | name `halo-robocasa`, protocol version, Python, the simulator identity (robocasa, robosuite and MuJoCo versions with their revisions, a git commit or an editable checkout's source sha256, and the sha256 of the `halo_robocasa` sources) and every task's native horizon from RoboCasa's registry |
 | `POST sessions` | starts an episode under the `session_id` the client names, from task, scene split (`pretrain`, `target`, `all`), seed, horizon, cameras and frame size; a recorded episode gives its scene and `initial_state` with a null seed instead. Returns the first observation, the realized scene (`ep_meta`), the initial-state digest and the action space |
 | `POST sessions/{id}/step` | executes a chunk of 12-D actions in env order and stops at native success or the horizon; returns every step's executed action, success, native reward and observation (`return_observations: last` keeps only the final one) |
 | `GET sessions/{id}/state` | MuJoCo's integration state (`mjSTATE_INTEGRATION`) and its digest |
@@ -84,28 +89,30 @@ The server enforces these rules:
 ## Client and worker pool
 
 `halo/robotics/simulation/` is the trainer's side. `SimulatorClient` checks a server's name and protocol
-version before use and refuses a mismatch. It stores every frame it receives in an `ImageStore` and returns
-`RobotObservation` records. A step that times out, loses its connection or gets an answer cut off mid-body
-is sent again with the same request id, so the server answers it from its cache. Error answers raise typed
-exceptions: `SimulatorBusy` (503), `SessionLost` (404, or no complete answer within `request_timeout_s`) and
-`InvalidAction` (422). A `start` or `replay` answered 503 is sent again after a backoff that doubles from
-`busy_backoff_s`, up to `busy_attempts` sends, before `SimulatorBusy` reaches the caller. A demonstration's
-`EpisodeSpec` has no seed, so it starts from the `initial_state` passed to `start`.
+version before use and refuses a mismatch, and refuses a server whose identity differs from one the run requires.
+A start that resolves another scene than the spec's `expected_scene` is closed and refused. The client stores
+every frame it receives in an `ImageStore` and returns `RobotObservation` records. A step that times out, loses
+its connection or gets an answer cut off mid-body is sent again with the same request id, so the server answers it
+from its cache. Error answers raise typed exceptions: `SimulatorBusy` (503), `SessionLost` (404, or no complete
+answer within `request_timeout_s`) and `InvalidAction` (422). A `start` or `replay` answered 503 is sent again
+after a backoff that doubles from `busy_backoff_s`, up to `busy_attempts` sends, before `SimulatorBusy` reaches the
+caller. A demonstration's `EpisodeSpec` has no seed, so it starts from the `initial_state` passed to `start`.
 
 `SimulatorWorkerPool` runs episodes over servers it launches (`SimulatorLaunch`: the command, the worker count,
-sessions per worker, and the EGL devices spread over the workers) or over endpoints someone else runs. When
-one launched worker fails to start, the pool stops the ones already up before it raises. After a worker's
-ready line the pool keeps reading its stdout into the log, so a server that prints never blocks on a full pipe.
-`run_episode(spec, play)` holds one session slot for the episode, so episodes beyond the slots wait. Each
-attempt names its session before asking for it and closes that id however the attempt ends, so a session whose
-creation answer was lost never keeps the slot; closing an id the server does not hold is not an error, and a
-close that fails is logged without replacing the attempt's own result or error. When a worker dies
-mid-episode, the pool restarts it if it launched it, and the episode runs again from its `EpisodeSpec`. A
-replacement whose identity check fails, or whose episode is cancelled during that check, is stopped. A worker
-still up must answer again and close the lost session before its slot is reused; a launched worker that does
-not answer that close in time is stopped and restarted like a dead one. The new start must reach the same
-initial-state digest, or the episode closes that session and raises. Only specs, actions and observations
-cross a process boundary.
+sessions per worker, and the EGL devices spread over the workers) or over endpoints someone else runs. When one
+launched worker fails to start, the pool stops the ones already up before it raises. Every worker, a restarted one
+included, must report the identity the first one reported, or the one the pool was given (`simulator_identity`);
+`require_server_info()` returns the first report. After a worker's ready line the pool keeps reading its stdout into
+the log, so a server that prints never blocks on a full pipe. `run_episode(spec, play)` holds one session slot for
+the episode, so episodes beyond the slots wait. Each attempt names its session before asking for it and closes that
+id however the attempt ends, so a session whose creation answer was lost never keeps the slot; closing an id the
+server does not hold is not an error, and a close that fails is logged without replacing the attempt's own result or
+error. When a worker dies mid-episode, the pool restarts it if it launched it, and the episode runs again from its
+`EpisodeSpec`. A replacement whose identity check fails, or whose episode is cancelled during that check, is
+stopped. A worker still up, a server given as an endpoint included, must answer again with the pool's identity and
+close the lost session before its slot is reused; a launched worker that does not answer in time is stopped and
+restarted like a dead one. The new start must reach the same initial-state digest, or the episode closes that
+session and raises. Only specs, actions and observations cross a process boundary.
 
 ## Action and observation layout
 

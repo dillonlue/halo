@@ -100,14 +100,18 @@ groups that share their start.
 ## 6. Evaluate
 
 ```bash
-halo run robocasa/build-cohort --name eval --tasks CloseFridge --horizons '{"CloseFridge": 900}' \
-    --scene-split target --episodes-per-task 50 --out cohort.json
+halo run robocasa/build-cohort --name eval --tasks CloseFridge --scene-split target \
+    --episodes-per-task 50 --executed-steps 8 --temperature 0 --sim-endpoints http://127.0.0.1:8100 --out cohort.json
 halo run robocasa/collect-rollouts <policy flags> --cohort cohort.json --store runs/off --sim-endpoints ...
 halo run robocasa/collect-rollouts <policy flags> --cohort cohort.json --store runs/on --feedback rule ...
 halo run robocasa/report-evaluation --cohort cohort.json --run off=runs/off --run on=runs/on --out report
 ```
 
-Every run must hold exactly one rollout per cohort episode, or the report refuses it.
+Building the cohort starts each episode once, so it needs a simulator server, like step 5. The cohort file records
+the simulator's versions and revisions, RoboCasa's own horizon for each task, the kitchen layout and style each seed
+draws, and the executed steps and temperature every run uses. A run on another simulator, a seed that draws
+another kitchen, or a `--temperature` or `--executed-steps` other than the cohort's is refused. Every run must
+also hold exactly one rollout per cohort episode, or the report refuses it.
 
 ## 7. Check RL before training
 

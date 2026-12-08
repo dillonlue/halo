@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import MISSING, dataclass, fields, is_dataclass
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 
-SCHEMA_VERSION = (1, 1)
+SCHEMA_VERSION = (1, 2)
 SHA256_HEX_LENGTH = 64
 
 TrajectorySource = Literal["demonstration", "recovery_demonstration", "policy_rollout"]
@@ -141,7 +141,8 @@ class ActionSpec:
 class EpisodeSpec:
     """Everything a simulator needs to start one episode the same way twice. ``scene`` carries the simulator's own
     scene description (RoboCasa's ``ep_meta``) when an exact scene is to be rebuilt instead of sampled from the seed;
-    a recorded demonstration has a scene and no seed."""
+    a recorded demonstration has a scene and no seed. ``expected_scene`` pins entries the start must resolve to
+    (RoboCasa's ``layout_id`` and ``style_id``), and a start that resolves another value is refused."""
 
     episode_id: str
     task: str
@@ -152,6 +153,7 @@ class EpisodeSpec:
     image_height: int
     image_width: int
     scene: dict[str, Any] | None = None
+    expected_scene: dict[str, Any] | None = None
 
     def __post_init__(self):
         if self.horizon < 1:

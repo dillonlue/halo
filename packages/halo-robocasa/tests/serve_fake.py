@@ -1,6 +1,7 @@
 """Serve the fake simulator over real HTTP with ``serve``'s arguments and ready line, for client tests that need a
 process to kill. ``--success-at 0`` never succeeds; ``--hang-once PATH`` hangs the step of the first server to create
-PATH; ``--stdout-bytes-per-step N`` prints N bytes on stdout at every step."""
+PATH; ``--stdout-bytes-per-step N`` prints N bytes on stdout at every step; ``--robocasa-commit`` and
+``--layout-shift`` make it another simulator, or one whose seeds draw other kitchens."""
 
 import argparse
 import json
@@ -9,13 +10,13 @@ import sys
 import time
 from pathlib import Path
 
-from fake_simulator import FakeSimulator
+from fake_simulator import FakeSimulator, build_fake_release
 from halo_robocasa.server import SimulatorServer, build_http_server
 
 
 class _ScriptedSimulator(FakeSimulator):
-    def __init__(self, request, success_at, hang_once, stdout_bytes_per_step):
-        super().__init__(request, success_at)
+    def __init__(self, request, success_at, layout_shift, hang_once, stdout_bytes_per_step):
+        super().__init__(request, success_at, layout_shift)
         self.hang_once, self.stdout_bytes_per_step = hang_once, stdout_bytes_per_step
 
     def step(self, action):
@@ -40,10 +41,15 @@ def main() -> int:
     parser.add_argument("--success-at", type=int, default=3, help="step at which episodes succeed; 0 never")
     parser.add_argument("--hang-once", default=None, help="hang the step of the first server to create this file")
     parser.add_argument("--stdout-bytes-per-step", type=int, default=0, help="bytes printed on stdout per step")
+    parser.add_argument("--robocasa-commit", default="0" * 40, help="RoboCasa commit the release reports")
+    parser.add_argument("--layout-shift", type=int, default=0, help="added to every seed's layout draw")
     args = parser.parse_args()
     success_at = args.success_at or None
     server = SimulatorServer(
-        lambda request: _ScriptedSimulator(request, success_at, args.hang_once, args.stdout_bytes_per_step),
+        lambda request: _ScriptedSimulator(
+            request, success_at, args.layout_shift, args.hang_once, args.stdout_bytes_per_step
+        ),
+        build_fake_release(args.robocasa_commit),
         max_sessions=args.max_sessions,
     )
     http_server = build_http_server(server, args.host, args.port)

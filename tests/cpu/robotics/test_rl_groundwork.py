@@ -338,6 +338,7 @@ def test_a_gem4_store_records_the_bounds_its_rollouts_were_normalized_with(tmp_p
 
     def collect(bounds_file):
         argv = ["--policy", "gem4", "--model", "m", "--gem4-bounds", str(bounds_file), "--store", str(store)]
+        argv += ["--sim-endpoints", "http://unused"]
         return module._policy(module.parse_args(argv), TrajectoryStore(store))
 
     with mock.patch.object(module, "load_gem4_policy", side_effect=loaded):

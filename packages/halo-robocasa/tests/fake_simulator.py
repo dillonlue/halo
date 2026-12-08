@@ -1,17 +1,30 @@
 """A deterministic stand-in for RoboCasa: frames and state derived from the seed and step, or started from a given
-initial state, and success at a fixed step."""
+initial state, success at a fixed step, a layout drawn from the seed, and a release that names a fake RoboCasa
+commit."""
 
 from typing import Any
 
 import numpy as np
 from halo_robocasa.protocol import EpisodeRequest, observation_payload
-from halo_robocasa.simulation import SimulatorBase, StartResult, StepOutcome
+from halo_robocasa.simulation import SimulatorBase, SimulatorRelease, StartResult, StepOutcome
+
+
+def build_fake_release(robocasa_commit: str = "0" * 40) -> SimulatorRelease:
+    return SimulatorRelease(
+        identity={
+            "robocasa": {"version": "1.0.1", "commit": robocasa_commit},
+            "mujoco": {"version": "3.3.1"},
+            "halo-robocasa": {"source_sha256": "f" * 64},
+        },
+        native_horizons={"CloseFridge": 6, "OpenDrawer": 750},
+    )
 
 
 class FakeSimulator(SimulatorBase):
     built = 0
 
-    def __init__(self, request: EpisodeRequest, success_at: int | None = 3):
+    def __init__(self, request: EpisodeRequest, success_at: int | None = 3, layout_shift: int = 0):
+        """``layout_shift`` moves every seed's layout, as a simulator whose seeds draw other kitchens would."""
         FakeSimulator.built += 1
         self.simulator_key = request.simulator_key
         self.action_dim = 12
@@ -19,6 +32,7 @@ class FakeSimulator(SimulatorBase):
         self.control_frequency_hz = 20.0
         self.action_parts = ("right", "right_gripper", "base", "torso", "mode")
         self.success_at = success_at
+        self.layout_shift = layout_shift
         self.closed = False
         self.finished = 0
         self._request: EpisodeRequest | None = None
@@ -44,7 +58,11 @@ class FakeSimulator(SimulatorBase):
             self._state = request.initial_state.copy()
         else:
             self._state = np.random.default_rng(request.seed).normal(size=6)
-        scene = request.scene or {"layout_id": request.seed % 50 + 11, "style_id": 30, "lang": "close the fridge"}
+        scene = request.scene or {
+            "layout_id": (request.seed + self.layout_shift) % 50 + 11,
+            "style_id": 30,
+            "lang": "close the fridge",
+        }
         return StartResult(observation=self._observation(), scene=scene, initial_state=self._state.copy())
 
     def step(self, action: np.ndarray) -> StepOutcome:

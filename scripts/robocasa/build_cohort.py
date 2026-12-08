@@ -1,15 +1,20 @@
 #!/usr/bin/env python
-"""Write a RoboCasa evaluation cohort: seeded episodes of each task at RoboCasa's own horizons, named by a digest.
+"""Freeze a RoboCasa evaluation cohort against a running simulator, named by the digest of all it freezes.
 
-The same cohort file goes to every policy and feedback setting a report compares. RoboCasa's benchmark scripts run
-50 episodes per task from seed 7."""
+Starts each seeded episode once on servers it launches (``--sim-python``) or reaches (``--sim-endpoints``) and records
+the simulator's identity, each task's horizon from RoboCasa's registry (an override from ``--horizons`` is marked as
+one), the layout and style every seed resolves to, and the settings every run decides with."""
 
 import argparse
+import asyncio
 import json
+import tempfile
 from pathlib import Path
 
-from halo.robotics.evaluation.cohorts import build_cohort, write_cohort
-from halo.robotics.robocasa import ROBOCASA_CAMERAS
+from halo.robotics.artifacts import ImageStore
+from halo.robotics.evaluation.cohorts import EvaluationCohort, EvaluationSettings, build_cohort, write_cohort
+from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_SCENE_IDS
+from halo.robotics.simulation.worker_pool import build_simulator_pool
 
 
 def _horizons(text: str) -> dict[str, int]:
@@ -19,31 +24,70 @@ def _horizons(text: str) -> dict[str, int]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--name", required=True, help="cohort name, part of every episode id")
+    parser.add_argument("--name", required=True, help="cohort name, part of every episode id and the report's title")
     parser.add_argument("--tasks", required=True, help="comma-separated RoboCasa tasks")
-    parser.add_argument("--horizons", required=True, help="JSON object of task -> horizon, inline or a file path")
+    parser.add_argument(
+        "--horizons", default=None, help="JSON object of task -> horizon overriding the native ones, inline or a path"
+    )
     parser.add_argument("--scene-split", default="target", choices=["pretrain", "target", "all"], help="scene split")
     parser.add_argument("--episodes-per-task", type=int, default=50, help="episodes per task (default 50)")
     parser.add_argument("--first-seed", type=int, default=7, help="seed of each task's first episode (default 7)")
     parser.add_argument("--image-size", type=int, default=256, help="square frame size (default 256)")
+    parser.add_argument("--executed-steps", type=int, default=None, help="actions run per decision (default: all)")
+    parser.add_argument("--temperature", type=float, required=True, help="sampling temperature; 0 decodes the mode")
+    simulators = parser.add_mutually_exclusive_group(required=True)
+    simulators.add_argument(
+        "--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch"
+    )
+    simulators.add_argument(
+        "--sim-endpoints", default="", help="comma-separated URLs of running servers, instead of launching"
+    )
+    parser.add_argument("--sim-workers", type=int, default=1, help="simulator servers to launch (default 1)")
+    parser.add_argument("--egl-devices", default="", help="comma-separated GPU ids for MuJoCo's EGL rendering")
     parser.add_argument("--out", type=Path, required=True, help="cohort JSON to write")
     return parser.parse_args(argv)
 
 
+async def _freeze(args: argparse.Namespace, images: ImageStore) -> EvaluationCohort:
+    pool = build_simulator_pool(
+        images,
+        sim_python=args.sim_python,
+        endpoints=[url for url in args.sim_endpoints.split(",") if url],
+        num_workers=args.sim_workers,
+        egl_devices=tuple(int(d) for d in args.egl_devices.split(",") if d),
+    )
+    async with pool:
+        return await build_cohort(
+            pool,
+            args.name,
+            args.tasks.split(","),
+            scene_split=args.scene_split,
+            episodes_per_task=args.episodes_per_task,
+            first_seed=args.first_seed,
+            cameras=ROBOCASA_CAMERAS,
+            image_size=args.image_size,
+            settings=EvaluationSettings(
+                executed_steps=args.executed_steps, sampling={"temperature": args.temperature}
+            ),
+            scene_ids=ROBOCASA_SCENE_IDS,
+            horizon_overrides=None if args.horizons is None else _horizons(args.horizons),
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    cohort = build_cohort(
-        args.name,
-        args.tasks.split(","),
-        scene_split=args.scene_split,
-        episodes_per_task=args.episodes_per_task,
-        first_seed=args.first_seed,
-        horizons=_horizons(args.horizons),
-        cameras=ROBOCASA_CAMERAS,
-        image_size=args.image_size,
-    )
+    # The first frame of every reset is decoded on arrival; the cohort keeps none of them.
+    with tempfile.TemporaryDirectory() as frames:
+        cohort = asyncio.run(_freeze(args, ImageStore(frames)))
     write_cohort(cohort, args.out)
-    print(json.dumps({"cohort": cohort.name, "episodes": len(cohort.episodes), "digest": cohort.digest}), flush=True)
+    summary = {
+        "cohort": cohort.name,
+        "episodes": len(cohort.episodes),
+        "digest": cohort.digest,
+        "simulator": cohort.simulator,
+        "horizons": {task: horizon.horizon for task, horizon in cohort.horizons.items()},
+    }
+    print(json.dumps(summary), flush=True)
     return 0
 
 

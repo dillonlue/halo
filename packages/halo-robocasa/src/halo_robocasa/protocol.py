@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-PROTOCOL_VERSION = "1.0"
+PROTOCOL_VERSION = "1.1"
 SERVER_NAME = "halo-robocasa"
 # dtypes an array may cross the wire in: simulator states and actions are float64, frames are uint8 PNG.
 _WIRE_DTYPES = frozenset({"float64", "float32", "uint8"})

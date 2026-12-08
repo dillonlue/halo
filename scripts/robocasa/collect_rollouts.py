@@ -2,8 +2,8 @@
 """Run closed-loop RoboCasa365 episodes with one policy and store them as policy_rollout trajectories.
 
 Launches ``--sim-workers`` halo-robocasa servers with ``--sim-python`` (the simulator environment's interpreter),
-loads the policy on ``--device`` as an inference worker, runs ``--episodes`` seeded episodes of ``--task`` and writes
-each trajectory to ``--store``. Prints one JSON line per episode and a summary with success and throughput."""
+loads the policy on ``--device``, runs seeded ``--task`` episodes or a frozen ``--cohort`` on its own simulator and
+settings, and writes each to ``--store``. Prints one JSON line per episode and a summary with success and throughput."""
 
 import argparse
 import asyncio
@@ -11,9 +11,9 @@ import json
 import time
 from pathlib import Path
 
-from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.artifacts import ImageStore, TrajectoryStore
 from halo.robotics.datasets.splits import read_split
-from halo.robotics.evaluation.cohorts import read_cohort
+from halo.robotics.evaluation.cohorts import EvaluationCohort, read_cohort
 from halo.robotics.feedback.feedback_workers import (
     FeedbackTrigger,
     ModelFeedbackWorker,
@@ -35,7 +35,7 @@ from halo.robotics.rollouts.policy_loading import (
     write_gem4_bounds,
 )
 from halo.robotics.schema import EpisodeSpec
-from halo.robotics.simulation.worker_pool import SimulatorLaunch, SimulatorWorkerPool
+from halo.robotics.simulation.worker_pool import SimulatorWorkerPool, build_simulator_pool
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -58,14 +58,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--bounds-manifest", type=Path, default=None, help="GEM-4 release: split manifest to compute bounds from"
     )
-    parser.add_argument("--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch")
-    parser.add_argument(
+    simulators = parser.add_mutually_exclusive_group(required=True)
+    simulators.add_argument(
+        "--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch"
+    )
+    simulators.add_argument(
         "--sim-endpoints", default="", help="comma-separated URLs of running servers, instead of launching"
     )
     parser.add_argument("--sim-workers", type=int, default=1, help="simulator servers to launch (default 1)")
     parser.add_argument("--egl-devices", default="", help="comma-separated GPU ids for MuJoCo's EGL rendering")
     parser.add_argument(
-        "--cohort", type=Path, default=None, help="evaluation cohort to run instead of --task episodes"
+        "--cohort", type=Path, default=None, help="frozen evaluation cohort to run instead of --task episodes"
     )
     parser.add_argument("--task", default=None, help="RoboCasa task, e.g. CloseFridge")
     parser.add_argument("--scene-split", default="target", choices=["pretrain", "target", "all"], help="scene split")
@@ -79,8 +82,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=0, help="seed of the first episode; later ones add 1 (default 0)")
     parser.add_argument("--horizon", type=int, default=None, help="steps before an episode stops (with --task)")
     parser.add_argument("--image-size", type=int, default=256, help="square frame size (default 256, the datasets')")
-    parser.add_argument("--executed-steps", type=int, default=None, help="actions run per decision (default: all)")
-    parser.add_argument("--temperature", type=float, default=1.0, help="sampling temperature; 0 decodes the mode")
+    parser.add_argument(
+        "--executed-steps", type=int, default=None, help="actions run per decision (default: all, or the cohort's)"
+    )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=None,
+        help="sampling temperature; 0 decodes the mode (default: the cohort's, else RolloutSettings')",
+    )
     parser.add_argument(
         "--max-new-tokens",
         type=int,
@@ -142,19 +152,47 @@ def _policy(args: argparse.Namespace, store: TrajectoryStore):
     return policy, worker
 
 
+def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None) -> RolloutSettings:
+    """The cohort's settings, refusing a flag that asks for others; without a cohort, the flags'."""
+    if cohort is None:
+        sampling = dict(RolloutSettings().sampling) if args.temperature is None else {"temperature": args.temperature}
+        executed_steps = args.executed_steps
+    else:
+        frozen = cohort.settings
+        asked = {
+            "--executed-steps": (args.executed_steps, frozen.executed_steps),
+            "--temperature": (args.temperature, frozen.sampling.get("temperature")),
+        }
+        conflicts = [f"{flag} {given}" for flag, (given, kept) in asked.items() if given is not None and given != kept]
+        if conflicts:
+            raise SystemExit(
+                f"cohort {cohort.name!r} freezes {frozen}; {', '.join(conflicts)} would run it otherwise. Drop the "
+                "flag, or freeze another cohort with those settings."
+            )
+        sampling, executed_steps = dict(frozen.sampling), frozen.executed_steps
+    if args.policy == "chat":
+        sampling["max_new_tokens"] = args.max_new_tokens
+    return RolloutSettings(sampling=sampling, executed_steps=executed_steps)
+
+
+def _simulator_pool(
+    args: argparse.Namespace, images: ImageStore, cohort: EvaluationCohort | None
+) -> SimulatorWorkerPool:
+    """The servers the flags name, held to the simulator a cohort was frozen against."""
+    return build_simulator_pool(
+        images,
+        sim_python=args.sim_python,
+        endpoints=[url for url in args.sim_endpoints.split(",") if url],
+        num_workers=args.sim_workers,
+        egl_devices=tuple(int(d) for d in args.egl_devices.split(",") if d),
+        simulator_identity=None if cohort is None else cohort.simulator,
+    )
+
+
 async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, worker) -> tuple[list, float]:
-    endpoints = [url for url in args.sim_endpoints.split(",") if url]
-    if bool(endpoints) == (args.sim_python is not None):
-        raise SystemExit("give --sim-python to launch servers, or --sim-endpoints for running ones")
-    launch = None
-    if args.sim_python is not None:
-        launch = SimulatorLaunch(
-            command=(args.sim_python, "-m", "halo_robocasa.serve"),
-            num_workers=args.sim_workers,
-            egl_devices=tuple(int(d) for d in args.egl_devices.split(",") if d),
-        )
-    if args.cohort is not None:
-        specs = list(read_cohort(args.cohort).episodes)
+    cohort = None if args.cohort is None else read_cohort(args.cohort)
+    if cohort is not None:
+        specs = list(cohort.episodes)
     elif args.task is None or args.horizon is None:
         raise SystemExit("give --cohort, or --task with --horizon")
     else:
@@ -172,10 +210,7 @@ async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, wor
             for i in range(args.episodes)
         ]
     specs = [spec for spec in specs for _ in range(args.group_size)]
-    sampling = {"temperature": args.temperature}
-    if args.policy == "chat":
-        sampling["max_new_tokens"] = args.max_new_tokens
-    settings = RolloutSettings(sampling=sampling, executed_steps=args.executed_steps)
+    settings = _rollout_settings(args, cohort)
 
     async def checked(client, session):
         verify_simulator_action_space(session.action_space)
@@ -194,7 +229,7 @@ async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, wor
             worker, policy.policy_id, store.images, mode="self", cameras=ROBOCASA_CAMERAS
         )
     hook = None if feedback_worker is None else build_feedback_hook(feedback_worker, trigger)
-    async with SimulatorWorkerPool(store.images, endpoints=endpoints, launch=launch) as pool:
+    async with _simulator_pool(args, store.images, cohort) as pool:
         await pool.run_episode(specs[0], checked)
         started = time.monotonic()
         try:

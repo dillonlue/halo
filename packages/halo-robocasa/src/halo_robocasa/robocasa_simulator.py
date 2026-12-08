@@ -1,5 +1,5 @@
 """RoboCasa365 behind :class:`SimulatorBase`: seeded or exact-scene resets, 12-D PandaOmron actions in env order,
-the native success check, state snapshots, demonstration replay and video."""
+the native success check, state snapshots, demonstration replay and video, and the release a server reports."""
 
 import copy
 from pathlib import Path
@@ -8,16 +8,38 @@ from typing import Any
 import imageio.v2 as imageio
 import mujoco
 import numpy as np
+from robocasa.utils.dataset_registry import ATOMIC_TASK_DATASETS, COMPOSITE_TASK_DATASETS
+from robocasa.utils.dataset_registry_utils import get_task_horizon
 from robocasa.utils.env_utils import create_env
 
 from halo_robocasa.protocol import EpisodeRequest, ProtocolError, observation_payload
-from halo_robocasa.simulation import SimulatorBase, StartResult, StepOutcome
+from halo_robocasa.simulation import (
+    SimulatorBase,
+    SimulatorRelease,
+    StartResult,
+    StepOutcome,
+    distribution_source,
+    source_digest,
+)
 
 # PandaOmron's composite controller order inside RoboCasa kitchens, plus the trailing base/arm mode dimension.
 _EXPECTED_PARTS = ("right", "right_gripper", "base", "torso")
 # qpos/qvel alone leave the solver's warm start behind, and a restored episode then drifts by about 1e-5 within a few
 # steps; the integration state carries everything the next mj_step reads.
 _SNAPSHOT_STATE = mujoco.mjtState.mjSTATE_INTEGRATION
+
+
+def build_robocasa_release() -> SimulatorRelease:
+    """The robocasa and robosuite versions with their git commits, MuJoCo's version, the digest of this package's
+    source, and the horizon RoboCasa's registry gives every atomic and composite task (``get_task_horizon``)."""
+    tasks = sorted({*ATOMIC_TASK_DATASETS, *COMPOSITE_TASK_DATASETS})
+    return SimulatorRelease(
+        identity={
+            **{name: distribution_source(name) for name in ("robocasa", "robosuite", "mujoco")},
+            "halo-robocasa": {"source_sha256": source_digest(Path(__file__).parent)},
+        },
+        native_horizons={task: int(get_task_horizon(task)) for task in tasks},
+    )
 
 
 class RoboCasaSimulator(SimulatorBase):

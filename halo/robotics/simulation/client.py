@@ -8,6 +8,7 @@ import asyncio
 import base64
 import io
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,7 +22,7 @@ from halo.robotics.schema import EpisodeSpec, RobotObservation, Termination
 logger = logging.getLogger(__name__)
 
 SIMULATOR_SERVER_NAME = "halo-robocasa"
-SIMULATOR_PROTOCOL_VERSION = "1.0"
+SIMULATOR_PROTOCOL_VERSION = "1.1"
 
 
 class SimulatorError(RuntimeError):
@@ -224,14 +225,22 @@ class SimulatorClient:
     async def server_info(self) -> dict[str, Any]:
         return await self._call("GET", "server_info")
 
-    async def verify_identity(self) -> dict[str, Any]:
-        """Raises unless the server is ``halo-robocasa`` speaking this client's protocol version; returns its info."""
+    async def verify_identity(self, simulator_identity: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Raises unless the server is ``halo-robocasa`` speaking this client's protocol version and, when
+        ``simulator_identity`` is given, runs exactly that simulator (packages, versions and revisions); returns its
+        info."""
         info = await self.server_info()
         if info.get("name") != SIMULATOR_SERVER_NAME or info.get("protocol_version") != SIMULATOR_PROTOCOL_VERSION:
             raise RuntimeError(
                 f"{self.base_url} is {info.get('name')!r} speaking protocol {info.get('protocol_version')!r}; this "
                 f"client needs {SIMULATOR_SERVER_NAME!r} protocol {SIMULATOR_PROTOCOL_VERSION}. Install the "
                 "halo-robocasa package from the same Halo commit as the trainer."
+            )
+        if simulator_identity is not None and info["identity"] != simulator_identity:
+            raise RuntimeError(
+                f"{self.base_url} runs the simulator {info['identity']}, not the {dict(simulator_identity)} this run "
+                "requires; serve the simulator environment the cohort was frozen against, or freeze a new cohort "
+                "against this one with scripts/robocasa/build_cohort.py"
             )
         return info
 
@@ -248,7 +257,8 @@ class SimulatorClient:
         initial_state: np.ndarray | None = None,
     ) -> SimulatorSession:
         """Starts ``spec`` as ``session_id``, a fresh id the caller picks so it can close the session even when this
-        answer never arrives; a busy server is asked again with backoff before :class:`SimulatorBusy` is raised."""
+        answer never arrives; a busy server is asked again with backoff before :class:`SimulatorBusy` is raised. Closes
+        the session and raises when the start resolves another scene than ``spec.expected_scene`` pins."""
         body = episode_request_body(
             spec, state_keys=state_keys, record_video=record_video, initial_state=initial_state
         )
@@ -260,7 +270,7 @@ class SimulatorClient:
                 status=200,
             )
         action = payload["action"]
-        return SimulatorSession(
+        session = SimulatorSession(
             session_id=session_id,
             episode=spec,
             observation=decode_wire_observation(payload["observation"], spec.cameras, self.images),
@@ -274,6 +284,15 @@ class SimulatorClient:
                 control_frequency_hz=float(action["control_frequency_hz"]),
             ),
         )
+        expected = spec.expected_scene or {}
+        resolved = {key: session.scene.get(key) for key in expected}
+        if resolved != expected:
+            await self.close(session_id)
+            raise RuntimeError(
+                f"episode {spec.episode_id} resolved the scene {resolved}, not the {expected} its spec expects: the "
+                "seed draws another kitchen on this simulator than on the one the spec was frozen against"
+            )
+        return session
 
     async def step(
         self,

@@ -4,15 +4,15 @@ import json
 from pathlib import Path
 
 import numpy as np
-from fake_simulator import FakeSimulator
-from halo_robocasa.protocol import PROTOCOL_VERSION, SERVER_NAME, encode_array
+from fake_simulator import FakeSimulator, build_fake_release
+from halo_robocasa.protocol import encode_array
 from halo_robocasa.server import SimulatorServer
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "wire"
 
 
 def build_fixtures() -> dict[str, dict]:
-    server = SimulatorServer(lambda request: FakeSimulator(request), max_sessions=1)
+    server = SimulatorServer(lambda request: FakeSimulator(request), build_fake_release(), max_sessions=1)
     episode = {
         "session_id": "fixture-session",
         "episode_id": "fixture-episode",
@@ -37,7 +37,8 @@ def build_fixtures() -> dict[str, dict]:
         session_id, {"request_id": "fixture-step-2", "actions": [[0.0] * 12] * 3, "policy_version": 2}
     )
     fixtures["session_response"] = session
-    fixtures["server_identity"] = {"name": SERVER_NAME, "protocol_version": PROTOCOL_VERSION}
+    # Python's version is the interpreter's own; the fixture pins the rest.
+    fixtures["server_identity"] = {key: value for key, value in server.server_info().items() if key != "python"}
     fixtures["replay_request_arrays"] = {
         "states": encode_array(np.arange(6, dtype=np.float64).reshape(2, 3)),
         "actions": encode_array(np.full((1, 12), 0.5)),
