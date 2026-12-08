@@ -40,6 +40,16 @@ def test_bounds_are_the_datas_quantiles_in_fp32():
     assert compute_bounds_q99(torch.from_numpy(data)).mask == (True,) * 4
 
 
+def test_bounds_keep_the_float32_interpolation():
+    """On these rows a float64 interpolation rounds to another float32: the bounds keep float32's, bit for bit."""
+    data = np.random.default_rng(14).normal(size=(64, 1)).astype(np.float32)
+    bounds = compute_bounds_q99(data)
+    # Scalar quantiles: a list of them is a float64 array, which promotes the interpolation to float64.
+    in_float32 = [np.quantile(data, q, axis=0).astype(np.float32)[0].item() for q in (0.01, 0.99)]
+    in_float64 = [np.quantile(data.astype(np.float64), q, axis=0).astype(np.float32)[0].item() for q in (0.01, 0.99)]
+    assert [bounds.q01[0], bounds.q99[0]] == in_float32 != in_float64
+
+
 def test_malformed_inputs_raise():
     with pytest.raises(ValueError, match="one q01, q99 and mask entry"):
         BoundsQ99(q01=(0.0,), q99=(1.0, 2.0), mask=(True,))

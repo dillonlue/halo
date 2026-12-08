@@ -12,14 +12,14 @@ from pathlib import Path
 
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.robocasa_demonstrations import DemonstrationError, build_demonstration
-from halo.robotics.datasets.splits import assign_splits, scene_key, write_split_manifests
+from halo.robotics.datasets.splits import (
+    assign_splits,
+    parse_split_fractions,
+    scene_key,
+    write_split_manifests,
+)
 
 logger = logging.getLogger(__name__)
-
-
-def _fractions(text: str) -> dict[str, float]:
-    pairs = [part.split("=", 1) for part in text.split(",")]
-    return {name.strip(): float(value) for name, value in pairs}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -91,7 +91,9 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"no episode was ingested; {len(refused)} refused")
     isolate_scenes = [s for s in args.isolate_scenes.split(",") if s]
     # Hashing ids would scatter one scene's episodes over every split; an isolated split needs whole scenes.
-    splits = assign_splits(ingested, _fractions(args.splits), args.seed, groups=scenes if isolate_scenes else None)
+    splits = assign_splits(
+        ingested, parse_split_fractions(args.splits), args.seed, groups=scenes if isolate_scenes else None
+    )
     manifests = write_split_manifests(
         store,
         splits,

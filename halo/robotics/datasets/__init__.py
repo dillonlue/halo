@@ -1,1 +1,2 @@
-"""Training sources as episode records: RoboCasa365 demonstrations ingested and checked, and split manifests."""
+"""Training sources as episode records: RoboCasa365 and LeRobot LIBERO demonstrations ingested and checked, split
+manifests, and the action windows SFT reads from them."""

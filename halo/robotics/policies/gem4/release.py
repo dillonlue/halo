@@ -154,9 +154,14 @@ def release_lora_scaling(meta: dict) -> float:
     return lora["alpha"] / lora["r"]
 
 
+def release_norm_stats(meta: dict) -> dict:
+    """The statistics block of the data the release trained on (``norm_stats`` under its ``unnorm_key``)."""
+    return meta["norm_stats"][meta["cfg"]["data"]["unnorm_key"]]
+
+
 def release_norm_bounds(meta: dict) -> tuple[BoundsQ99, BoundsQ99]:
     """The ``(action, proprio)`` BOUNDS_Q99 statistics the release trained with."""
-    stats = meta["norm_stats"][meta["cfg"]["data"]["unnorm_key"]]
+    stats = release_norm_stats(meta)
     return BoundsQ99.from_stats_block(stats["action"]), BoundsQ99.from_stats_block(stats["proprio"])
 
 

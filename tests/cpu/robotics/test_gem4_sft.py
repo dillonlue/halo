@@ -61,9 +61,10 @@ def test_rows_hold_the_normalized_chunk_and_mask_the_episode_end(demonstration):
         assert row["action_mask"] == [index < steps for index in range(CHUNK)]
         assert torch.equal(targets[:steps], normalize(executed[start : start + steps], policy.action_bounds))
         assert not targets[steps:].any()
-    first = next(demonstrated_decisions(trajectory, policy_class=Gem4RobotPolicy, stride=1, chunk_len=CHUNK))
-    payload = policy.prepare(first.context).payload
-    assert {key: rows[0][key] for key in payload} == payload
+    decisions = demonstrated_decisions(trajectory, policy_class=Gem4RobotPolicy, stride=1, chunk_len=CHUNK)
+    for row, decision in zip(rows, decisions, strict=True):
+        payload = policy.prepare(decision.context).payload
+        assert {key: row[key] for key in payload} == payload
 
 
 def test_one_sft_step_trains_the_policy_and_its_checkpoint_carries_the_bounds(demonstration, tmp_path):

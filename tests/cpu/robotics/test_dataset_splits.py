@@ -1,5 +1,6 @@
-"""Split assignment is a stable function of the id and the seed, splits never share a trajectory or an isolated scene,
-and a split read back raises when a manifest file changed."""
+"""Split assignment is a stable function of the id and the seed, a stratified one cuts every stratum in the same
+proportions, splits never share a trajectory or an isolated scene, and a split read back raises when a manifest file
+changed."""
 
 import json
 
@@ -9,6 +10,8 @@ from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.robocasa_demonstrations import build_demonstration
 from halo.robotics.datasets.splits import (
     assign_splits,
+    assign_stratified_splits,
+    parse_split_fractions,
     read_split,
     scene_key,
     verify_split_isolation,
@@ -43,6 +46,29 @@ def test_grouped_ids_share_their_group_s_split():
 def test_fractions_must_be_a_distribution(fractions):
     with pytest.raises(ValueError, match="sum to 1"):
         assign_splits(["a"], fractions, seed=0)
+
+
+def test_a_stratified_split_cuts_every_stratum_in_proportion():
+    sizes = {"task-a": 45, "task-b": 10, "task-c": 3}
+    ids = [f"{task}-{i:03d}" for task, size in sizes.items() for i in range(size)]
+    strata = {trajectory_id: trajectory_id.rsplit("-", 1)[0] for trajectory_id in ids}
+    fractions = {"train": 0.8, "validation": 0.1, "test": 0.1}
+    splits = assign_stratified_splits(ids, strata, fractions, seed=0)
+    counts = {task: tuple(sum(strata[t] == task for t in splits[name]) for name in fractions) for task in sizes}
+    # Largest remainder: 45 -> 36, 4.5, 4.5; 10 -> 8, 1, 1; 3 -> 2.4, 0.3, 0.3.
+    assert counts == {"task-a": (36, 5, 4), "task-b": (8, 1, 1), "task-c": (3, 0, 0)}
+    assert sorted(t for members in splits.values() for t in members) == sorted(ids)
+    assert splits == assign_stratified_splits(list(reversed(ids)), strata, fractions, seed=0)
+    reseeded = assign_stratified_splits(ids, strata, fractions, seed=1)
+    assert reseeded["validation"] != splits["validation"]
+    with pytest.raises(ValueError, match="have no stratum"):
+        assign_stratified_splits(ids, {}, fractions, seed=0)
+    with pytest.raises(ValueError, match="sum to 1"):
+        assign_stratified_splits(ids, strata, {"train": 0.8}, seed=0)
+
+
+def test_split_fractions_parse_in_order():
+    assert list(parse_split_fractions("train=0.8, heldout=0.2").items()) == [("train", 0.8), ("heldout", 0.2)]
 
 
 @pytest.fixture

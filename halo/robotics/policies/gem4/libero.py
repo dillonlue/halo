@@ -11,6 +11,7 @@ from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LIBERO_ACTION_SPEC
 from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.processing import FrameOrientation
+from halo.robotics.policies.gem4.release import release_norm_stats
 from halo.robotics.policies.gem4.robocasa import (
     PANDA_OMRON_EEF_POS,
     PANDA_OMRON_EEF_QUAT,
@@ -51,7 +52,7 @@ class LiberoRelease:
                 f"the LIBERO adapter rebuilds LIBERO-Object's proprio, whose arm stands in the floor arena; this "
                 f"release was fine-tuned on {data['dataset_name']!r}, whose arena places the base elsewhere"
             )
-        stats = meta["norm_stats"][data["unnorm_key"]]
+        stats = release_norm_stats(meta)
         release = cls(
             domain_id=int(data["domain_id"]),
             action_bounds=BoundsQ99.from_stats_block(stats["action"]),

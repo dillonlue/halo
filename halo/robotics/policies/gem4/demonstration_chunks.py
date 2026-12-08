@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from transformers import PreTrainedTokenizerBase
 
-from halo.robotics.policies.demonstrated_decisions import demonstrated_decisions
+from halo.robotics.policies.demonstrated_decisions import build_action_windows
 from halo.robotics.policies.gem4.normalization import normalize
 from halo.robotics.policies.gem4.processing import build_gem4_batch
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
@@ -21,14 +21,14 @@ def gem4_training_rows(
 ) -> Iterator[dict[str, Any]]:
     """One row every ``stride`` steps. The target is clipped to [-1, 1] as the release was trained; a chunk cut short
     by the episode's end is zero-padded, and its ``action_mask`` keeps the padding out of the loss."""
-    for decision in demonstrated_decisions(trajectory, policy_class=type(policy), stride=stride, chunk_len=chunk_len):
-        steps = len(decision.actions)
-        targets = np.zeros((chunk_len, decision.actions.shape[1]), dtype=np.float32)
-        targets[:steps] = normalize(torch.from_numpy(decision.actions).float(), policy.action_bounds).numpy()
+    for window in build_action_windows(trajectory, policy_class=type(policy), chunk_len=chunk_len, stride=stride):
+        steps = int(window.target_mask.sum())
+        targets = np.zeros(window.actions.shape, dtype=np.float32)
+        targets[:steps] = normalize(torch.from_numpy(window.actions[:steps]).float(), policy.action_bounds).numpy()
         yield {
-            **policy.prepare(decision.context).payload,
+            **policy.prepare(window.context).payload,
             "actions": targets.tolist(),
-            "action_mask": [index < steps for index in range(chunk_len)],
+            "action_mask": window.target_mask.tolist(),
         }
 
 
