@@ -39,6 +39,8 @@ mechanism.
   with SentenceTransformers losses.
 - [Offline GRPO](training-methods/offline-grpo.md): RL from completions you
   already scored.
+- [Robot post-training on RoboCasa365](robocasa.md): demonstrations, SFT, closed-loop
+  episodes, evaluation and RL checks for Qwen3.5, Ministral 3 and GEM-4-VLA.
 - [Online GRPO](training-methods/online-grpo.md): RLVR, where the model
   generates and verifiable rewards score it.
 - [Async GRPO with Environments](training-methods/async-grpo-environments.md):
