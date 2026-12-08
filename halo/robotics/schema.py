@@ -1,17 +1,25 @@
 """The versioned records a robot episode is stored as, from the episode spec to the trajectory, and their JSON codec.
 
-A record serializes inside an envelope that names its type and ``SCHEMA_VERSION``; a reader accepts its own major
-version at an equal or older minor and raises on anything else. Every record checks its own invariants on
-construction, so a trajectory that loads is internally consistent."""
+A record serializes inside an envelope that names its type and the oldest schema version declaring every field it
+writes; a reader accepts its own major version at an equal or older minor and raises on anything else. Every record
+checks its own invariants on construction, so a trajectory that loads is internally consistent."""
 
 import functools
 import math
 import types
 from collections.abc import Sequence
-from dataclasses import MISSING, dataclass, fields, is_dataclass
-from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
+from dataclasses import MISSING, dataclass, field, fields, is_dataclass
+from typing import Any, ClassVar, Literal, Union, get_args, get_origin, get_type_hints
 
-SCHEMA_VERSION = (1, 2)
+from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeKind
+
+SCHEMA_VERSION = (1, 3)
+# Every field up to this version is written whatever it holds, so a record is never written at an older one. A field a
+# later minor adds is written only when it differs from its default, so a record that sets none keeps 1.2's bytes.
+_ALWAYS_WRITTEN_VERSION = (1, 2)
+# The field metadata key naming the version that added a field to a record older than it; a record type added after
+# 1.2 names its own version in the class attribute ``added_in``.
+_SINCE = "since"
 SHA256_HEX_LENGTH = 64
 
 TrajectorySource = Literal["demonstration", "recovery_demonstration", "policy_rollout"]
@@ -21,6 +29,10 @@ FeedbackMode = Literal["rule", "vlm", "self", "oracle"]
 TerminationReason = Literal[
     "success", "horizon", "invalid_action", "policy_error", "worker_failure", "aborted", "demonstration_end"
 ]
+TensorDtype = Literal["float32", "float64"]
+# The likelihood a policy output carries: token log-probabilities, a Gaussian sample's densities, a flow-matching
+# path's transition densities, or none, as a mean or noise-free decode records.
+TraceKind = Literal["categorical", "gaussian", "flow_sde", "deterministic"]
 
 
 def _require_sha256(owner: str, value: str) -> None:
@@ -31,6 +43,12 @@ def _require_sha256(owner: str, value: str) -> None:
 def _require_finite(owner: str, values: Sequence[float]) -> None:
     if not all(math.isfinite(v) for v in values):
         raise ValueError(f"{owner} holds a non-finite value: {list(values)}")
+
+
+def _added_in(version: tuple[int, int]) -> Any:
+    """A field schema ``version`` adds to a record that existed before it: None by default, and written only when
+    set."""
+    return field(default=None, metadata={_SINCE: version})
 
 
 @dataclass(frozen=True)
@@ -47,6 +65,22 @@ class ImageRef:
         _require_sha256("ImageRef.digest", self.digest)
         if min(self.height, self.width, self.channels) < 1:
             raise ValueError(f"ImageRef {self.camera!r} has an empty shape {self.height}x{self.width}x{self.channels}")
+
+
+@dataclass(frozen=True)
+class TensorRef:
+    """A stored tensor, named by the sha256 of its dtype, shape and little-endian bytes (see
+    :func:`halo.robotics.artifacts.tensor_digest`)."""
+
+    added_in: ClassVar[tuple[int, int]] = (1, 3)
+    digest: str
+    dtype: TensorDtype
+    shape: tuple[int, ...]
+
+    def __post_init__(self):
+        _require_sha256("TensorRef.digest", self.digest)
+        if any(size < 0 for size in self.shape):
+            raise ValueError(f"TensorRef {self.digest} has a negative dimension in its shape {list(self.shape)}")
 
 
 @dataclass(frozen=True)
@@ -142,7 +176,9 @@ class EpisodeSpec:
     """Everything a simulator needs to start one episode the same way twice. ``scene`` carries the simulator's own
     scene description (RoboCasa's ``ep_meta``) when an exact scene is to be rebuilt instead of sampled from the seed;
     a recorded demonstration has a scene and no seed. ``expected_scene`` pins entries the start must resolve to
-    (RoboCasa's ``layout_id`` and ``style_id``), and a start that resolves another value is refused."""
+    (RoboCasa's ``layout_id`` and ``style_id``), and a start that resolves another value is refused.
+    ``expected_initial_state_digest`` pins the start digest (:attr:`RobotTrajectory.initial_state_digest`) the start
+    must reach."""
 
     episode_id: str
     task: str
@@ -154,8 +190,13 @@ class EpisodeSpec:
     image_width: int
     scene: dict[str, Any] | None = None
     expected_scene: dict[str, Any] | None = None
+    expected_initial_state_digest: str | None = _added_in((1, 3))
 
     def __post_init__(self):
+        if self.expected_initial_state_digest is not None:
+            _require_sha256(
+                f"EpisodeSpec {self.episode_id!r} expected_initial_state_digest", self.expected_initial_state_digest
+            )
         if self.horizon < 1:
             raise ValueError(f"EpisodeSpec {self.episode_id!r}: horizon must be at least 1, got {self.horizon}")
         if not self.cameras or len(set(self.cameras)) != len(self.cameras):
@@ -165,12 +206,97 @@ class EpisodeSpec:
 
 
 @dataclass(frozen=True)
+class PolicyFingerprints:
+    """What a policy sampled with beyond its version, each named by a sha256: the checkpoint's weights, the processor
+    that built its inputs, and the statistics that normalize its actions and state. A trainer that loads other files
+    would rescore another policy than the one that sampled."""
+
+    added_in: ClassVar[tuple[int, int]] = (1, 3)
+    checkpoint: str
+    processor: str
+    normalization: str
+
+    def __post_init__(self):
+        for spec in fields(self):
+            _require_sha256(f"PolicyFingerprints.{spec.name}", getattr(self, spec.name))
+
+
+@dataclass(frozen=True)
+class FlowSdeTraceRecord:
+    """The denoising path one flow-matching decision sampled, stored as one row of a
+    :class:`halo.robotics.policies.distributions.flow_sde.FlowSdeTrace` for a trainer to rescore. Every tensor is
+    float32. ``states`` holds x_0 .. x_K, ``[K + 1, chunk, width]``: x_0 is the initial noise and x_K the normalized
+    chunk. ``times`` holds tau at each state, from noise (1) to action (0), and ``diffusion`` the noise scale g_k of
+    each of the K transitions. ``log_densities`` holds the behavior policy's log-density of each transition, summed
+    over the whole latent; the ``zero`` schedule draws no noise and records none. The first ``action_dim`` entries of
+    the latent's last axis are the policy's action and the rest pad it. ``schedule_fingerprint`` is the sampling
+    schedule's :attr:`~halo.robotics.policies.distributions.flow_sde_schedule.FlowSdeSchedule.fingerprint`."""
+
+    added_in: ClassVar[tuple[int, int]] = (1, 3)
+    schedule_kind: FlowSdeKind
+    schedule_fingerprint: str
+    states: TensorRef
+    times: TensorRef
+    diffusion: TensorRef
+    log_densities: TensorRef | None
+    action_dim: int
+
+    def __post_init__(self):
+        _require_sha256("FlowSdeTraceRecord.schedule_fingerprint", self.schedule_fingerprint)
+        owner = f"FlowSdeTraceRecord ({self.schedule_kind} schedule {self.schedule_fingerprint})"
+        if self.states.dtype != "float32" or len(self.states.shape) != 3 or self.states.shape[0] < 2:
+            raise ValueError(
+                f"{owner}: states are float32 [K + 1, chunk, width] with K >= 1, got {self.states.dtype} "
+                f"{list(self.states.shape)}"
+            )
+        if (self.log_densities is None) != (self.schedule_kind == "zero"):
+            raise ValueError(
+                f"{owner}: the zero schedule draws no noise and records no log_densities; every other schedule "
+                "records one per transition"
+            )
+        expected = {"times": (self.num_steps + 1,), "diffusion": (self.num_steps,), "log_densities": (self.num_steps,)}
+        wrong = {
+            name: list(ref.shape)
+            for name, shape in expected.items()
+            if (ref := getattr(self, name)) is not None and ref.shape != shape
+        }
+        if wrong:
+            raise ValueError(
+                f"{owner}: {self.num_steps} transitions take times [{self.num_steps + 1}] and diffusion and "
+                f"log_densities [{self.num_steps}], got {wrong}"
+            )
+        other_dtypes = {ref.dtype for ref in self.tensor_refs()} - {"float32"}
+        if other_dtypes:
+            raise ValueError(f"{owner}: every tensor of a trace is float32, got {sorted(other_dtypes)}")
+        if not 1 <= self.action_dim <= self.latent_shape[-1]:
+            raise ValueError(
+                f"{owner}: action_dim {self.action_dim} lies outside the latent width {self.latent_shape[-1]}"
+            )
+
+    @property
+    def num_steps(self) -> int:
+        """K, the number of denoising transitions."""
+        return self.states.shape[0] - 1
+
+    @property
+    def latent_shape(self) -> tuple[int, ...]:
+        """``(chunk, width)``, the shape of one denoising state."""
+        return self.states.shape[1:]
+
+    def tensor_refs(self) -> list[TensorRef]:
+        return [ref for ref in (self.states, self.times, self.diffusion, self.log_densities) if ref is not None]
+
+
+@dataclass(frozen=True)
 class PolicyOutput:
     """One policy call: the predicted action chunk in :class:`ActionSpec` order, the sampling settings, and what a
-    trainer needs to recompute its likelihood. Token policies fill ``token_ids``/``token_logprobs``; continuous
-    policies fill ``policy_actions``, the chunk as sampled in the policy's own action space (a denormalization need
-    not be invertible), and ``action_log_probs``, the log-density of each of its elements. ``valid`` is False when
-    the output could not be decoded into an action, with the reason in ``error``."""
+    trainer needs to recompute its likelihood. Token policies fill ``token_ids``/``token_logprobs``. Gaussian policies
+    fill ``policy_actions``, the chunk as sampled in the policy's own action space (a denormalization need not be
+    invertible), and ``action_log_probs``, the log-density of each of its elements. Flow-matching policies fill
+    ``flow_trace``. An output holds the fields of one of these traces at most, and :attr:`trace_kind` names the
+    likelihood it carries. ``fingerprints`` names the files the policy sampled with: any output may carry it, and a
+    flow-matching one must. ``valid`` is False when the output could not be decoded into an action, with the reason
+    in ``error``."""
 
     policy_id: str
     policy_version: int
@@ -183,6 +309,8 @@ class PolicyOutput:
     token_logprobs: tuple[float, ...] | None = None
     action_log_probs: tuple[tuple[float, ...], ...] | None = None
     policy_actions: tuple[tuple[float, ...], ...] | None = None
+    flow_trace: FlowSdeTraceRecord | None = _added_in((1, 3))
+    fingerprints: PolicyFingerprints | None = _added_in((1, 3))
 
     def __post_init__(self):
         if self.valid == bool(self.error):
@@ -200,6 +328,37 @@ class PolicyOutput:
             value = getattr(self, name)
             if value is not None and [len(row) for row in value] != shape:
                 raise ValueError(f"PolicyOutput: {name} must have the shape of action_chunk")
+        traces = (("token_ids", "token_logprobs"), ("action_log_probs", "policy_actions"), ("flow_trace",))
+        held = [[name for name in trace if getattr(self, name) is not None] for trace in traces]
+        if sum(map(bool, held)) > 1:
+            raise ValueError(
+                f"PolicyOutput holds fields of more than one sampling trace, {[names for names in held if names]}; "
+                "an output records the trace of the one distribution it sampled from"
+            )
+        if self.flow_trace is not None:
+            if self.fingerprints is None:
+                raise ValueError(
+                    "PolicyOutput: a flow-matching output names the checkpoint, processor and normalization it "
+                    "sampled with in fingerprints"
+                )
+            positions = self.flow_trace.latent_shape[0]
+            if len(self.action_chunk) > positions:
+                raise ValueError(
+                    f"PolicyOutput: {len(self.action_chunk)} actions cannot decode from a flow latent of {positions} "
+                    "positions"
+                )
+
+    @property
+    def trace_kind(self) -> TraceKind:
+        """The likelihood the output carries for a policy-gradient update. ``deterministic`` carries none: a mean
+        decode records none, and neither does a flow path sampled under the ``zero`` schedule."""
+        if self.token_logprobs is not None:
+            return "categorical"
+        if self.action_log_probs is not None:
+            return "gaussian"
+        if self.flow_trace is not None and self.flow_trace.log_densities is not None:
+            return "flow_sde"
+        return "deterministic"
 
 
 @dataclass(frozen=True)
@@ -284,7 +443,9 @@ class Termination:
 @dataclass(frozen=True)
 class RobotTrajectory:
     """One episode. ``success`` is the simulator's own success check after the last step; a demonstration source
-    is accepted only when it succeeded. ``initial_state_digest`` names the simulator state the episode started from."""
+    is accepted only when it succeeded. ``initial_state_digest`` is the start digest the simulator server reported for
+    the state the episode started from (RoboCasa hashes the float64 ``[time, qpos, qvel]``), not the digest a state
+    snapshot reports, which hashes another vector. It must be the one the episode spec pins, if it pins one."""
 
     trajectory_id: str
     source: TrajectorySource
@@ -303,6 +464,11 @@ class RobotTrajectory:
         owner = f"RobotTrajectory {self.trajectory_id!r}"
         if self.initial_state_digest is not None:
             _require_sha256(f"{owner} initial_state_digest", self.initial_state_digest)
+        pinned = self.episode.expected_initial_state_digest
+        if pinned is not None and self.initial_state_digest != pinned:
+            raise ValueError(
+                f"{owner}: started from the state {self.initial_state_digest}, not the {pinned} its episode spec pins"
+            )
         if [t.step_index for t in self.transitions] != list(range(len(self.transitions))):
             raise ValueError(f"{owner}: transitions must be numbered 0..n-1 in order")
         if len(self.transitions) > self.episode.horizon:
@@ -363,9 +529,14 @@ class RobotTrajectory:
             observations.append(self.final_observation)
         return [image for observation in observations for image in observation.images]
 
+    def tensor_refs(self) -> list[TensorRef]:
+        return [
+            ref for d in self.decisions if d.output.flow_trace is not None for ref in d.output.flow_trace.tensor_refs()
+        ]
 
-def _schema_version_text() -> str:
-    return f"{SCHEMA_VERSION[0]}.{SCHEMA_VERSION[1]}"
+
+def _version_text(version: tuple[int, int]) -> str:
+    return f"{version[0]}.{version[1]}"
 
 
 @functools.cache
@@ -421,34 +592,46 @@ def _validate_scalar(annotation: Any, value: Any, path: str) -> Any:
     raise TypeError(f"{path}: unsupported annotation {annotation}")
 
 
-def _encode(value: Any, path: str, annotation: Any = Any) -> Any:
+def _encode(value: Any, path: str, annotation: Any, versions: set[tuple[int, int]]) -> Any:
     """``value`` as JSON builtins, checked against ``annotation`` with the checks :func:`_decode` makes, so whatever is
     written reads back; under ``Any`` any JSON value passes. A ``float`` field holding an integer is written as a
     float, as the reader returns it, so a record read back writes the same bytes whether its producer passed ``20`` or
-    ``20.0``."""
+    ``20.0``. A field added after 1.2 is left out while it holds its default, and ``versions`` gains the version that
+    added each field and record type written."""
     origin = get_origin(annotation)
     if origin in (Union, types.UnionType):
         item = _optional_item(annotation, path)
-        return None if value is None else _encode(value, path, item)
+        return None if value is None else _encode(value, path, item, versions)
     if isinstance(annotation, type) and is_dataclass(annotation):
         if type(value) is not annotation:
             raise TypeError(f"{path}: expected a {annotation.__name__}, got {type(value).__name__}")
         hints = _field_types(annotation)
-        return {f.name: _encode(getattr(value, f.name), f"{path}.{f.name}", hints[f.name]) for f in fields(value)}
+        versions.add(getattr(annotation, "added_in", _ALWAYS_WRITTEN_VERSION))
+        encoded = {}
+        for spec in fields(value):
+            item = getattr(value, spec.name)
+            if _SINCE in spec.metadata:
+                if item == spec.default:
+                    continue
+                versions.add(spec.metadata[_SINCE])
+            encoded[spec.name] = _encode(item, f"{path}.{spec.name}", hints[spec.name], versions)
+        return encoded
     if origin is dict or (annotation is Any and isinstance(value, dict)):
         if not isinstance(value, dict):
             raise TypeError(f"{path}: expected an object, got {type(value).__name__}")
         if not all(isinstance(key, str) for key in value):
             raise TypeError(f"{path}: JSON object keys must be strings, got {sorted(map(repr, value))}")
         item_type = get_args(annotation)[1] if origin is dict else Any
-        return {key: _encode(item, f"{path}[{key!r}]", item_type) for key, item in value.items()}
+        return {key: _encode(item, f"{path}[{key!r}]", item_type, versions) for key, item in value.items()}
     if origin is tuple or (annotation is Any and isinstance(value, tuple | list)):
         if not isinstance(value, tuple | list):
             raise TypeError(f"{path}: expected an array, got {type(value).__name__}")
         args = get_args(annotation)
         if origin is tuple and args[1:] != (Ellipsis,) and len(args) != len(value):
             raise ValueError(f"{path}: expected {len(args)} items, got {len(value)}")
-        return [_encode(item, f"{path}[{i}]", _item_annotation(annotation, i)) for i, item in enumerate(value)]
+        return [
+            _encode(item, f"{path}[{i}]", _item_annotation(annotation, i), versions) for i, item in enumerate(value)
+        ]
     if annotation is not Any:
         return _validate_scalar(annotation, value, path)
     if isinstance(value, float):
@@ -458,28 +641,32 @@ def _encode(value: Any, path: str, annotation: Any = Any) -> Any:
     raise TypeError(f"{path}: {type(value).__name__} is not a schema value; convert it to a builtin first")
 
 
-def _decode(annotation: Any, value: Any, path: str) -> Any:
+def _decode(annotation: Any, value: Any, path: str, version: tuple[int, int]) -> Any:
+    """``value`` as an ``annotation``, read from a record whose envelope says schema ``version``; raises on a value of
+    the wrong type, and on a field or record type newer than ``version``, which no writer of it would hold."""
     origin = get_origin(annotation)
     if annotation is Any:
-        _encode(value, path)
+        _encode(value, path, Any, set())
         return value
     if origin in (Union, types.UnionType):
         item = _optional_item(annotation, path)
-        return None if value is None else _decode(item, value, path)
+        return None if value is None else _decode(item, value, path, version)
     if origin is tuple:
         if not isinstance(value, list):
             raise TypeError(f"{path}: expected an array, got {type(value).__name__}")
         args = get_args(annotation)
         if len(args) == 2 and args[1] is Ellipsis:
-            return tuple(_decode(args[0], item, f"{path}[{i}]") for i, item in enumerate(value))
+            return tuple(_decode(args[0], item, f"{path}[{i}]", version) for i, item in enumerate(value))
         if len(args) != len(value):
             raise ValueError(f"{path}: expected {len(args)} items, got {len(value)}")
-        return tuple(_decode(arg, item, f"{path}[{i}]") for i, (arg, item) in enumerate(zip(args, value, strict=True)))
+        return tuple(
+            _decode(arg, item, f"{path}[{i}]", version) for i, (arg, item) in enumerate(zip(args, value, strict=True))
+        )
     if origin is dict:
         if not isinstance(value, dict):
             raise TypeError(f"{path}: expected an object, got {type(value).__name__}")
         _, item_type = get_args(annotation)
-        return {key: _decode(item_type, item, f"{path}[{key!r}]") for key, item in value.items()}
+        return {key: _decode(item_type, item, f"{path}[{key!r}]", version) for key, item in value.items()}
     if isinstance(annotation, type) and is_dataclass(annotation):
         if not isinstance(value, dict):
             raise TypeError(f"{path}: expected an object for {annotation.__name__}, got {type(value).__name__}")
@@ -487,11 +674,21 @@ def _decode(annotation: Any, value: Any, path: str) -> Any:
         unknown = sorted(set(value) - set(declared))
         if unknown:
             raise ValueError(f"{path}: {annotation.__name__} has no fields {unknown}")
+        needed = max(
+            [getattr(annotation, "added_in", version)]
+            + [spec.metadata[_SINCE] for name, spec in declared.items() if name in value and _SINCE in spec.metadata]
+        )
+        if needed > version:
+            raise ValueError(
+                f"{path}: this {annotation.__name__} needs schema {_version_text(needed)}, but its record says "
+                f"schema_version {_version_text(version)}, which no writer gives it; the file was edited, so write "
+                "the record again with to_json_dict"
+            )
         hints = _field_types(annotation)
         kwargs = {}
         for name, spec in declared.items():
             if name in value:
-                kwargs[name] = _decode(hints[name], value[name], f"{path}.{name}")
+                kwargs[name] = _decode(hints[name], value[name], f"{path}.{name}", version)
             elif spec.default is MISSING and spec.default_factory is MISSING:
                 raise ValueError(f"{path}: {annotation.__name__} is missing the required field {name!r}")
         return annotation(**kwargs)
@@ -499,35 +696,40 @@ def _decode(annotation: Any, value: Any, path: str) -> Any:
 
 
 def to_json_dict(record: Any) -> dict[str, Any]:
-    """``record`` in its versioned envelope ``{"schema_version", "type", "data"}``, every value a JSON builtin; raises
-    on any value :func:`from_json_dict` would refuse, such as a float in an ``int`` field, an integer in a ``bool``
-    field, a string outside a ``Literal`` or a non-finite number."""
+    """``record`` in its versioned envelope ``{"schema_version", "type", "data"}``, every value a JSON builtin, at the
+    oldest version that declares every field it writes (1.2 at the least), so a record that sets no field a later
+    version added keeps the bytes 1.2 wrote and older readers read it. Raises on any value :func:`from_json_dict` would
+    refuse, such as a float in an ``int`` field, an integer in a ``bool`` field, a string outside a ``Literal`` or a
+    non-finite number."""
     if not is_dataclass(record) or isinstance(record, type):
         raise TypeError(f"to_json_dict takes a schema record, got {type(record).__name__}")
     name = type(record).__name__
-    return {"schema_version": _schema_version_text(), "type": name, "data": _encode(record, name, type(record))}
+    versions = {_ALWAYS_WRITTEN_VERSION}
+    data = _encode(record, name, type(record), versions)
+    return {"schema_version": _version_text(max(versions)), "type": name, "data": data}
 
 
-def validate_schema_version(text: Any) -> None:
+def validate_schema_version(text: Any) -> tuple[int, int]:
     """Raises unless ``text`` is a ``"major.minor"`` this reader understands: its own major at an equal or older
-    minor."""
+    minor. Returns it as ``(major, minor)``."""
     try:
         major, minor = (int(part) for part in str(text).split("."))
     except ValueError as error:
         raise ValueError(f"schema_version {text!r} is not 'major.minor'") from error
     if major != SCHEMA_VERSION[0] or minor > SCHEMA_VERSION[1]:
         raise ValueError(
-            f"schema_version {text} cannot be read by schema {_schema_version_text()}; records are read only by the "
-            "same major version at an equal or newer minor. Upgrade Halo to read it."
+            f"schema_version {text} cannot be read by schema {_version_text(SCHEMA_VERSION)}; records are read only "
+            "by the same major version at an equal or newer minor. Upgrade Halo to read it."
         )
+    return major, minor
 
 
 def from_json_dict[T](cls: type[T], payload: Any) -> T:
     """The ``cls`` record held in ``payload``'s envelope; raises on another type, an unreadable version, an unknown or
-    missing field, or a value of the wrong type."""
+    missing field, a field newer than the envelope's version, or a value of the wrong type."""
     if not isinstance(payload, dict) or set(payload) != {"schema_version", "type", "data"}:
         raise ValueError("a record envelope has exactly the keys 'schema_version', 'type' and 'data'")
     if payload["type"] != cls.__name__:
         raise ValueError(f"the envelope holds a {payload['type']!r}, not a {cls.__name__!r}")
-    validate_schema_version(payload["schema_version"])
-    return _decode(cls, payload["data"], cls.__name__)
+    version = validate_schema_version(payload["schema_version"])
+    return _decode(cls, payload["data"], cls.__name__, version)

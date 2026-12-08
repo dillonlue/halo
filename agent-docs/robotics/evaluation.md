@@ -15,18 +15,22 @@ A cohort is frozen against a running [simulator server](robocasa-simulator.md) b
 - each task's horizon, RoboCasa's own from its registry (`get_task_horizon`, which reads `ATOMIC_TASK_DATASETS`
   and `COMPOSITE_TASK_DATASETS`). An override is recorded as `override` beside the native horizon it replaced, and a
   task the registry lacks needs one;
-- the `layout_id` and `style_id` each seed resolves to, as the episode spec's `expected_scene`;
+- the `layout_id` and `style_id` each seed resolves to, as the episode spec's `expected_scene`, and the start
+  digest it reaches, as `expected_initial_state_digest` ([which digest](README.md#episode-records));
 - the settings every run decides with: executed steps per decision and the sampling settings. The scene split,
   cameras and frame size are part of each episode spec.
 
 The file holds the cohort as a versioned record beside the sha256 of all of it. `read_cohort` raises when the
-frozen facts hash to another digest, or when the file holds no frozen cohort.
+frozen facts hash to another digest, or when the file holds no frozen cohort. A cohort frozen under schema 1.2 pins no
+start digest and still reads with its digest unchanged.
 
 `collect_rollouts.py --cohort` runs the cohort on its own terms, and raises otherwise:
 
 - Every server of the worker pool, a restarted worker included, must report the cohort's identity.
 - Every start must resolve the layout and style its seed resolved to, and one that resolves others is closed
-  before the raise. Object placement within the kitchen is not pinned.
+  before the raise.
+- A rollout must start from the state its episode pins, or its trajectory refuses to be recorded. Under a cohort
+  frozen under schema 1.2, object placement within the kitchen is not pinned.
 - The run takes the cohort's executed steps and sampling settings, and an `--executed-steps` or `--temperature`
   that differs stops it. A chat policy adds its `--max-new-tokens` to the sampling settings.
 

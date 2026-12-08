@@ -13,7 +13,7 @@ import pytest
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 
-from halo.robotics.artifacts import ImageStore, TrajectoryStore
+from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import BoundsQ99, denormalize, normalize
@@ -39,7 +39,13 @@ from halo.robotics.schema import (
 )
 from tests.common.gem4_policy import tiny_gem4_config, tiny_gem4_inputs
 from tests.common.repo import load_script_module
-from tests.common.robot_episodes import CAMERAS, build_episode_spec, build_policy_rollout, digest_of
+from tests.common.robot_episodes import (
+    CAMERAS,
+    build_episode_spec,
+    build_flow_rollout,
+    build_policy_rollout,
+    digest_of,
+)
 from tests.common.tiny_models import CONTENT_ONLY_CHAT_TEMPLATE, word_level_tokenizer
 
 # More words than transformers' default top_k of 50, so a truncated draw shows in the recorded log-probabilities.
@@ -233,6 +239,23 @@ def test_a_malformed_completion_is_scored_with_the_decisions_before_it(tmp_path)
     assert [decision.decision_index for decision, _ in scored] == [1, 2]
     torch.testing.assert_close(scored[-1][1], torch.tensor([-2.0, -0.5]))
     assert decision_context(failed, malformed, history=0).observations[-1] == failed.final_observation
+
+
+def test_a_flow_decision_raises_and_a_deterministic_one_is_skipped(tmp_path):
+    """A flow decision's densities are tensors these checks do not read: skipping it would score a store of flow
+    rollouts as if nothing had been sampled."""
+    images, tensors = ImageStore(tmp_path / "images"), TensorStore(tmp_path / "tensors")
+    with pytest.raises(ValueError, match="rollout-flow decision 0 recorded a flow_sde trace.*no flow row builder"):
+        sampled_decisions(build_flow_rollout(images, tensors))
+    noise_free = build_flow_rollout(images, tensors, schedule_kind="zero")
+    chunk = noise_free.decisions[1].output.action_chunk
+    gaussian = PolicyOutput("gem4", 3, chunk, {"temperature": 1.0}, policy_actions=chunk, action_log_probs=chunk)
+    mixed = dataclasses.replace(
+        noise_free, decisions=(noise_free.decisions[0], dataclasses.replace(noise_free.decisions[1], output=gaussian))
+    )
+    scored = sampled_decisions(mixed)
+    assert [decision.decision_index for decision, _ in scored] == [1]
+    torch.testing.assert_close(scored[0][1], torch.tensor(chunk, dtype=torch.float32).flatten())
 
 
 class TextProcessor:

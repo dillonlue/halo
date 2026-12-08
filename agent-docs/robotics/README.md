@@ -17,14 +17,14 @@ policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.m
 
 | Record | Holds |
 |---|---|
-| `EpisodeSpec` | task, scene split, seed, horizon, cameras and frame size; `scene` holds RoboCasa's `ep_meta` when an exact scene is rebuilt instead of drawn from the seed, and a recorded demonstration has a scene and no seed; `expected_scene` pins the entries a start must resolve to, such as a frozen cohort's layout and style |
+| `EpisodeSpec` | task, scene split, seed, horizon, cameras and frame size; `scene` holds RoboCasa's `ep_meta` when an exact scene is rebuilt instead of drawn from the seed, and a recorded demonstration has a scene and no seed; `expected_scene` pins the entries a start must resolve to, such as a frozen cohort's layout and style, and `expected_initial_state_digest` the start digest it must reach |
 | `RobotObservation` | the frames (as `ImageRef`s), the named state vectors in the simulator's own frames and order, and the instruction shown before step `step_index` |
 | `ActionSpec` | the action vector the simulator executes: named components that tile it, bounds, control frequency |
-| `PolicyOutput` | one policy call: the predicted action chunk, sampling settings, sampled token ids and log-probabilities (token policies) or the chunk as sampled in the policy's own action space with its per-element log-densities (continuous policies), and whether it decoded to a valid action |
+| `PolicyOutput` | one policy call: the predicted action chunk, sampling settings, the trace of what it sampled ([Sampling traces](#sampling-traces)), and whether it decoded to a valid action |
 | `PolicyDecision` | a call made before a step: the digest of its exact input, the rendered prompt ids, the feedback it was shown, and how many actions of its chunk ran |
 | `FeedbackEvent` | a corrective instruction with its mode (`rule`, `vlm`, `self`, `oracle`), trigger, source, the steps it read and whether it used privileged simulator state |
 | `RobotTransition` | one executed step: observation before it, executed action, native success after it, reward terms, and the decision and chunk offset that produced it |
-| `RobotTrajectory` | the episode: source, spec, action spec, steps, decisions, feedback, final observation, termination, success, initial-state digest and provenance |
+| `RobotTrajectory` | the episode: source, spec, action spec, steps, decisions, feedback, final observation, termination, success, start digest and provenance |
 
 Each record checks its invariants on construction, so a trajectory that loads is consistent:
 
@@ -33,10 +33,46 @@ Each record checks its invariants on construction, so a trajectory that loads is
 - In a rollout, every step names a decision, and a decision's executed offsets 0 to `executed_steps - 1` run on consecutive steps starting at its own `step_index`.
 - A decision conditions only on feedback issued at or before its step. `oracle` feedback is always `privileged`.
 - Reward terms live on the steps and feedback lives in its own list; feedback never writes a reward.
+- A trajectory whose spec pins a start digest recorded that digest.
+
+`initial_state_digest` is the start digest the simulator server reports: on RoboCasa, the sha256 of the
+little-endian float64 `[time, qpos, qvel]` vector robosuite's `sim.get_state().flatten()` returns at the start. A
+[snapshot](robocasa-simulator.md#reproducibility) carries another digest, over MuJoCo's integration state
+(`mjSTATE_INTEGRATION`), a different vector, so the two digests of one state differ. Only the start digest pins an
+episode or a group.
+
+### Sampling traces
+
+An output records the trace of the one distribution it sampled from, and a record holding fields of two traces
+raises on construction and on read. `PolicyOutput.trace_kind` names the likelihood an output carries:
+
+| `trace_kind` | Fields | Recorded by |
+|---|---|---|
+| `categorical` | `token_ids`, `token_logprobs` (and the decision's `prompt_token_ids`) | chat policies |
+| `gaussian` | `policy_actions`, the chunk as sampled in the policy's normalized space, and `action_log_probs`, the log-density of each element | GEM-4 at a temperature above 0 |
+| `flow_sde` | `flow_trace`, a `FlowSdeTraceRecord` | a flow-matching policy under a stochastic schedule |
+| `deterministic` | none, or `policy_actions` alone, or a `flow_trace` under the `zero` schedule, which records no densities | a mean or noise-free decode |
+
+A `FlowSdeTraceRecord` stores one row `b` of an in-memory [`FlowSdeTrace`](flow-sde.md#traces), one decision, and
+names each float32 tensor in the store by `TensorRef` (digest, dtype, shape) rather than inlining it:
+
+| Field | Shape | From the in-memory trace |
+|---|---|---|
+| `states` | `[K + 1, chunk, width]`, x_0 the initial noise, x_K the normalized chunk | `states[b]` of `[B, K + 1, chunk, width]` |
+| `times` | `[K + 1]`, tau from noise (1) to action (0) | `times` |
+| `diffusion` | `[K]`, each transition's g_k | `diffusion` |
+| `log_densities` | `[K]`, each transition's behavior log-density summed over the latent; none under `zero` | `log_densities[b]` of `[B, K]` |
+
+`schedule_kind` (`FlowSdeKind`) and `schedule_fingerprint`, the `FlowSdeSchedule`'s, name the schedule, and the first
+`action_dim` entries of the latent's last axis are the policy's action, the rest padding. The record checks the
+shapes agree with K and that only the `zero` schedule leaves out densities.
+`PolicyOutput.fingerprints`, a `PolicyFingerprints`, holds the sha256 of the checkpoint, the processor and the
+normalization statistics an output was sampled with. Any output may carry it, and every flow output does. The sampling
+settings stay in `sampling`.
 
 ## JSON envelope and versions
 
-`to_json_dict` wraps a record as `{"schema_version": "1.2", "type": "<Record>", "data": {...}}`, and
+`to_json_dict` wraps a record as `{"schema_version": "1.3", "type": "<Record>", "data": {...}}`, and
 `from_json_dict` reads it back. A reader accepts its own major version at an equal or older minor, and raises on
 a newer one, an unknown or missing field, or a value of the wrong type. `to_json_dict` makes the same checks
 against each field's annotation, so a record holding a value the reader would refuse (a float in an `int` field, an
@@ -44,9 +80,17 @@ integer in a `bool` field, a string outside a `Literal`) raises on write instead
 file it cannot read. Version 1.1 added `PolicyOutput.policy_actions`: a denormalization is not invertible on a
 dimension the demonstrations hold constant, so a continuous policy's sample is kept in its own action space for the
 trainer to rescore. Version 1.2 added `EpisodeSpec.expected_scene`, the scene a
-[frozen cohort](evaluation.md#cohorts)'s episode must resolve. Numbers round-trip bit for bit, including float32
-values widened to float64. NaN and infinity are refused on write. A `float` field holding an integer is written as a
-float, so a record read back writes the same bytes whether its producer passed `20` or `20.0`.
+[frozen cohort](evaluation.md#cohorts)'s episode must resolve. Version 1.3 added `TensorRef`, `FlowSdeTraceRecord` and
+`PolicyFingerprints`, `PolicyOutput.flow_trace` and `.fingerprints`, and `EpisodeSpec.expected_initial_state_digest`.
+Numbers round-trip bit for bit, including float32 values widened to float64. NaN and infinity are refused on write.
+A `float` field holding an integer is written as a float, so a record read back writes the same bytes whether its
+producer passed `20` or `20.0`.
+
+Every field up to 1.2 is written whatever it holds. A field added from 1.3 on is left out while it holds its default,
+and the envelope names the oldest version that declares every field written, 1.2 at the least. A record that sets no
+1.3 field therefore writes the bytes 1.2 wrote: a frozen cohort's digest, which covers the re-encoded record, still
+matches, a stored trajectory rewritten under its id is no change, and a 1.2 reader reads it. A reader refuses a
+record holding a field or record type newer than its envelope's version, which no writer produces.
 
 ## Stores and manifests
 
@@ -55,9 +99,13 @@ float, so a record read back writes the same bytes whether its producer passed `
 - `ImageStore` names a frame by the sha256 of its shape and uint8 pixels and keeps it as lossless PNG. Reading
   re-hashes the decoded pixels, so a changed or swapped file raises instead of feeding a policy the wrong frame.
   A frame file another writer stored first stays, whatever its PNG bytes, since the name covers the pixels.
-- `TrajectoryStore` writes one canonical JSON file per trajectory beside its `images/` store. It refuses a
-  trajectory whose frames are not stored, and rewriting an id with different content raises. A record is
-  published with a hard link, which never replaces a file, so of two writers racing on a new id the second
+- `TensorStore` keeps each tensor of a sampling trace as a one-tensor safetensors file, named by the sha256 of its
+  dtype, shape and little-endian bytes. It stores float32 and float64 tensors of finite values, and equal tensors
+  give equal files. Reading re-hashes the tensor and checks the dtype and shape the `TensorRef` states, so a changed
+  or swapped file raises.
+- `TrajectoryStore` writes one canonical JSON file per trajectory beside its `images/` and `tensors/` stores. It
+  refuses a trajectory whose frames or tensors are not stored, and rewriting an id with different content raises.
+  A record is published with a hard link, which never replaces a file, so of two writers racing on a new id the second
   compares against the first.
 - `ArtifactManifest` lists files by path, size and sha256; its `digest` names the whole list. `verify_manifest`
   raises when a listed file is missing or changed, so a split manifest recorded in a config pins every byte the

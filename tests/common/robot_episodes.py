@@ -1,17 +1,22 @@
 """Small valid robot episodes for tests: a 4-D action spec, frames from a seeded generator, and a policy rollout or
-demonstration built on them, every frame stored where the trajectory store expects it."""
+demonstration built on them, every frame stored where the trajectory store expects it, and flow-matching outputs whose
+denoising paths are stored the same way."""
 
+import dataclasses
 import hashlib
 
 import numpy as np
 
-from halo.robotics.artifacts import ImageStore
+from halo.robotics.artifacts import ImageStore, TensorStore
+from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeKind, FlowSdeSchedule
 from halo.robotics.schema import (
     ActionComponent,
     ActionSpec,
     EpisodeSpec,
     FeedbackEvent,
+    FlowSdeTraceRecord,
     PolicyDecision,
+    PolicyFingerprints,
     PolicyOutput,
     RobotObservation,
     RobotTrajectory,
@@ -155,3 +160,54 @@ def build_demonstration(store: ImageStore, *, steps: int = 3) -> RobotTrajectory
         success=True,
         provenance={"dataset": "robocasa/test", "episode_index": 0},
     )
+
+
+def build_flow_output(
+    tensors: TensorStore,
+    action_chunk: tuple[tuple[float, ...], ...],
+    *,
+    schedule_kind: FlowSdeKind = "sqrt_tau",
+    steps: int = 3,
+    width: int = 6,
+    seed: int = 0,
+) -> PolicyOutput:
+    """A flow-matching output for ``action_chunk``: a ``steps``-transition path drawn from ``seed`` over a
+    ``[len(action_chunk), width]`` latent whose first ``TEST_ACTION_SPEC.dim`` columns are the action, on the grid and
+    diffusion scales of the ``schedule_kind`` schedule, its tensors put in ``tensors``."""
+    rng = np.random.default_rng(seed)
+    stochastic = schedule_kind != "zero"
+    schedule = FlowSdeSchedule(kind=schedule_kind, scale=0.4 * stochastic, num_steps=steps)
+    return PolicyOutput(
+        policy_id="flow-policy@0",
+        policy_version=3,
+        action_chunk=action_chunk,
+        sampling=schedule.to_json_dict(),
+        flow_trace=FlowSdeTraceRecord(
+            schedule_kind=schedule_kind,
+            schedule_fingerprint=schedule.fingerprint,
+            states=tensors.put(rng.normal(size=(steps + 1, len(action_chunk), width)).astype(np.float32)),
+            times=tensors.put(np.array((*schedule.start_times, 0.0), dtype=np.float32)),
+            diffusion=tensors.put(np.array(schedule.diffusion_scales, dtype=np.float32)),
+            log_densities=tensors.put(rng.normal(size=steps).astype(np.float32)) if stochastic else None,
+            action_dim=TEST_ACTION_SPEC.dim,
+        ),
+        fingerprints=PolicyFingerprints(
+            checkpoint=digest_of("checkpoint"), processor=digest_of("processor"), normalization=digest_of("bounds")
+        ),
+    )
+
+
+def build_flow_rollout(images: ImageStore, tensors: TensorStore, **flow_kwargs) -> RobotTrajectory:
+    """:func:`build_policy_rollout` with each decision sampled by a flow-matching policy instead of a token policy."""
+    rollout = build_policy_rollout(images)
+    decisions = tuple(
+        dataclasses.replace(
+            decision,
+            output=build_flow_output(
+                tensors, decision.output.action_chunk, seed=decision.decision_index, **flow_kwargs
+            ),
+            prompt_token_ids=None,
+        )
+        for decision in rollout.decisions
+    )
+    return dataclasses.replace(rollout, trajectory_id="rollout-flow", decisions=decisions)

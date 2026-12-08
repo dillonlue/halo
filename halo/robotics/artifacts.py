@@ -1,5 +1,6 @@
-"""Content-addressed storage for robot episodes: camera frames named by their pixels, trajectories as versioned JSON,
-and manifests that pin every file of a dataset or report by sha256 and raise when one changes."""
+"""Content-addressed storage for robot episodes: camera frames named by their pixels, sampling-trace tensors named by
+their values, trajectories as versioned JSON, and manifests that pin every file of a dataset or report by sha256 and
+raise when one changes."""
 
 import hashlib
 import io
@@ -7,21 +8,27 @@ import json
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import numpy as np
+import safetensors.numpy
 from PIL import Image
 
 from halo.checkpoint.atomic import create_staged_file, publish_staged_file_once
 from halo.robotics.schema import (
     ImageRef,
     RobotTrajectory,
+    TensorDtype,
+    TensorRef,
     from_json_dict,
     to_json_dict,
 )
 
-# Bumped only when the bytes a digest covers change; it is part of every digest.
+# Bumped only when the bytes a digest covers change; each is part of every digest of its kind.
 _PIXEL_DIGEST_TAG = b"halo-robotics-pixels-v1"
+_TENSOR_DIGEST_TAG = b"halo-robotics-tensor-v1"
+# The one tensor a stored safetensors file holds.
+_TENSOR_KEY = "tensor"
 
 
 def canonical_json(value: Any) -> bytes:
@@ -54,6 +61,25 @@ def pixel_digest(pixels: np.ndarray) -> str:
     frame = _require_frame(pixels)
     header = b"%s:%d:%d:%d:" % (_PIXEL_DIGEST_TAG, *frame.shape)
     return sha256_hex(header + frame.tobytes())
+
+
+def _validate_tensor(array: np.ndarray) -> np.ndarray:
+    """Raises on a dtype a :class:`TensorRef` cannot name or a non-finite value; returns ``array`` normalized to a
+    contiguous little-endian array, the layout a digest and a file are taken over."""
+    if array.dtype.name not in get_args(TensorDtype):
+        raise ValueError(f"a stored tensor is one of {list(get_args(TensorDtype))}, got {array.dtype}")
+    if not np.isfinite(array).all():
+        raise ValueError(f"a stored tensor holds finite values only; this {list(array.shape)} one does not")
+    # asarray keeps a 0-d tensor 0-d, where ascontiguousarray would make it [1].
+    return np.asarray(array, dtype=array.dtype.newbyteorder("<"), order="C")
+
+
+def tensor_digest(array: np.ndarray) -> str:
+    """sha256 over the tensor's dtype, shape and little-endian bytes, so a tensor keeps its name whatever file holds
+    it."""
+    tensor = _validate_tensor(array)
+    header = b"%s:%s:%s:" % (_TENSOR_DIGEST_TAG, tensor.dtype.name.encode(), ",".join(map(str, tensor.shape)).encode())
+    return sha256_hex(header + tensor.tobytes())
 
 
 def _publish_once(path: Path, data: bytes) -> bool:
@@ -117,13 +143,52 @@ class ImageStore:
         return self.path(ref).is_file()
 
 
+class TensorStore:
+    """Tensors stored as safetensors files under ``root/<digest[:2]>/<digest>.safetensors``, one tensor per file. Equal
+    tensors give equal file bytes, and :meth:`get` re-hashes what it reads, so a changed or swapped file raises
+    instead of feeding a trainer another trace."""
+
+    def __init__(self, root: str | Path):
+        self.root = Path(root)
+
+    def path(self, ref: TensorRef) -> Path:
+        return self.root / ref.digest[:2] / f"{ref.digest}.safetensors"
+
+    def put(self, array: np.ndarray) -> TensorRef:
+        tensor = _validate_tensor(array)
+        ref = TensorRef(digest=tensor_digest(tensor), dtype=tensor.dtype.name, shape=tensor.shape)
+        # The name covers the values, not the file bytes, and get() checks the values: another writer's file stays.
+        _publish_once(self.path(ref), safetensors.numpy.save({_TENSOR_KEY: tensor}))
+        return ref
+
+    def get(self, ref: TensorRef) -> np.ndarray:
+        stored = safetensors.numpy.load(self.path(ref).read_bytes())
+        tensor = stored.get(_TENSOR_KEY) if len(stored) == 1 else None
+        if (
+            tensor is None
+            or tensor.dtype.name != ref.dtype
+            or tensor.shape != ref.shape
+            or tensor_digest(tensor) != ref.digest
+        ):
+            raise ValueError(
+                f"{self.path(ref)} does not hold the {ref.dtype} tensor {ref.digest} of shape {list(ref.shape)}; "
+                "the store was modified"
+            )
+        return tensor
+
+    def contains(self, ref: TensorRef) -> bool:
+        return self.path(ref).is_file()
+
+
 class TrajectoryStore:
     """One versioned JSON file per trajectory under ``root/trajectories/``, beside the :class:`ImageStore` its frames
-    live in (``root/images/``). Writing checks that every frame is stored; rewriting an id with other content raises."""
+    live in (``root/images/``) and the :class:`TensorStore` its sampling traces live in (``root/tensors/``). Writing
+    checks that every frame and tensor is stored; rewriting an id with other content raises."""
 
     def __init__(self, root: str | Path):
         self.root = Path(root)
         self.images = ImageStore(self.root / "images")
+        self.tensors = TensorStore(self.root / "tensors")
 
     def path(self, trajectory_id: str) -> Path:
         if not trajectory_id or "/" in trajectory_id or trajectory_id.startswith("."):
@@ -131,12 +196,17 @@ class TrajectoryStore:
         return self.root / "trajectories" / f"{trajectory_id}.json"
 
     def write(self, trajectory: RobotTrajectory) -> Path:
-        missing = [ref.digest for ref in trajectory.image_refs() if not self.images.contains(ref)]
-        if missing:
-            raise FileNotFoundError(
-                f"trajectory {trajectory.trajectory_id!r} names {len(missing)} frames not in {self.images.root}, "
-                f"first {missing[0]}; put every frame through ImageStore.put before writing the trajectory"
-            )
+        stored = (
+            ("frames", trajectory.image_refs(), self.images),
+            ("tensors", trajectory.tensor_refs(), self.tensors),
+        )
+        for noun, refs, store in stored:
+            missing = [ref.digest for ref in refs if not store.contains(ref)]
+            if missing:
+                raise FileNotFoundError(
+                    f"trajectory {trajectory.trajectory_id!r} names {len(missing)} {noun} not in {store.root}, first "
+                    f"{missing[0]}; put every one through {type(store).__name__}.put before writing the trajectory"
+                )
         destination = self.path(trajectory.trajectory_id)
         _write_bytes_once(destination, canonical_json(to_json_dict(trajectory)))
         return destination

@@ -1,7 +1,8 @@
-"""Cohorts freeze the simulator's identity, its native horizons (an override marked as one), the scene each seed
-resolves to and the decision settings under one digest; a run on another simulator or kitchen, with other settings
-or through mixed embodiment adapters is refused; metrics count each outcome; the report is titled with the cohort and
-carries its simulator and each run's adapter."""
+"""Cohorts freeze the simulator's identity, its native horizons (an override marked as one), the scene and start state
+each seed resolves to and the decision settings under one digest, and a cohort frozen before the start state was
+pinned still reads; a run on another simulator or kitchen, with other settings or through mixed embodiment adapters
+is refused; metrics count each outcome; the report is titled with the cohort and carries its simulator and each run's
+adapter."""
 
 import asyncio
 import dataclasses
@@ -27,7 +28,7 @@ from halo.robotics.rollouts.episode_runner import RolloutSettings
 from halo.robotics.schema import EpisodeSpec, FeedbackEvent, Termination
 from halo.robotics.simulation.client import SimulatorClient
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
-from tests.common.repo import load_script_module
+from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.robocasa_servers import WIRE_FIXTURES, build_fake_launch, running_fake_server
 from tests.common.robot_episodes import CAMERAS, build_policy_rollout
 
@@ -124,8 +125,9 @@ def test_a_task_needs_a_native_horizon_or_an_override_for_itself(tmp_path):
         lambda data: data["settings"]["sampling"].update(temperature=1.0),
         lambda data: data["horizons"]["CloseFridge"].update(source="override"),
         lambda data: data.update(name="representative"),
+        lambda data: data["episodes"][0].update(expected_initial_state_digest="0" * 64),
     ],
-    ids=["simulator", "scene", "executed_steps", "sampling", "horizon_source", "name"],
+    ids=["simulator", "scene", "executed_steps", "sampling", "horizon_source", "name", "start_state"],
 )
 def test_every_frozen_fact_is_under_the_digest(tmp_path, edit):
     path = write_cohort(_frozen(), tmp_path / "cohort.json")
@@ -135,6 +137,40 @@ def test_every_frozen_fact_is_under_the_digest(tmp_path, edit):
     path.write_text(json.dumps(payload))
     with pytest.raises(ValueError, match="was edited"):
         read_cohort(path)
+
+
+def test_a_cohort_pins_the_state_each_seed_starts_from(tmp_path):
+    cohort = _build(tmp_path, ("CloseFridge", "OpenDrawer"))
+
+    async def starts():
+        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=build_fake_launch()) as pool:
+            return await asyncio.gather(
+                *(
+                    pool.run_episode(spec, lambda _client, session: asyncio.sleep(0, session.initial_state_digest))
+                    for spec in cohort.episodes
+                )
+            )
+
+    pinned = [spec.expected_initial_state_digest for spec in cohort.episodes]
+    assert pinned == asyncio.run(starts())
+    assert len(set(pinned[:2])) == 2, "two seeds of one task pinned one start"
+    path = write_cohort(cohort, tmp_path / "cohort.json")
+    assert read_cohort(path) == cohort
+    payload = json.loads(path.read_text())
+    payload["cohort"]["data"]["episodes"][1]["expected_initial_state_digest"] = pinned[0]
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="was edited"):
+        read_cohort(path)
+
+
+def test_a_cohort_frozen_before_the_start_state_was_pinned_reads_and_rewrites_unchanged(tmp_path):
+    """The RoboCasa 1.0.1 diagnostic cohort as build_cohort.py froze it under schema 1.2: its digest covers the
+    re-encoded record, so a field the reader writes for it, even a null one, would refuse it as edited."""
+    frozen = REPO_ROOT / "tests" / "common" / "robocasa_diagnostic_cohort_1_2.json"
+    cohort = read_cohort(frozen)
+    assert cohort.digest == json.loads(frozen.read_text())["digest"]
+    assert len(cohort.episodes) == 10 and {spec.expected_initial_state_digest for spec in cohort.episodes} == {None}
+    assert write_cohort(cohort, tmp_path / "rewritten.json").read_bytes() == frozen.read_bytes()
 
 
 def test_a_cohort_that_froze_nothing_is_refused(tmp_path):

@@ -31,14 +31,23 @@ def decision_context(trajectory: RobotTrajectory, decision: PolicyDecision, hist
 
 
 def sampled_decisions(trajectory: RobotTrajectory) -> list[tuple[PolicyDecision, torch.Tensor]]:
-    """Each decision whose output recorded a likelihood, with that likelihood flattened to fp32. A chat completion that
-    decoded into no action is one of them: it was sampled, and its episode's reward answers for it."""
+    """Each decision whose output recorded a token or Gaussian likelihood (its ``trace_kind``), with that likelihood
+    flattened to fp32; a ``deterministic`` decision is skipped. A chat completion that decoded into no action is one of
+    them: it was sampled, and its episode's reward answers for it. Raises on a ``flow_sde`` decision, whose densities
+    no row builder reads yet."""
     sampled = []
     for decision in trajectory.decisions:
         output = decision.output
-        recorded = output.token_logprobs if output.token_logprobs is not None else output.action_log_probs
-        if recorded is not None:
-            sampled.append((decision, torch.tensor(recorded, dtype=torch.float32).flatten()))
+        if output.trace_kind == "deterministic":
+            continue
+        if output.trace_kind == "flow_sde":
+            raise ValueError(
+                f"{trajectory.trajectory_id} decision {decision.decision_index} recorded a flow_sde trace, whose "
+                "transition densities are tensors in the trajectory store; no flow row builder reads them yet, so "
+                "these checks cannot score a flow policy's decisions"
+            )
+        recorded = output.token_logprobs if output.trace_kind == "categorical" else output.action_log_probs
+        sampled.append((decision, torch.tensor(recorded, dtype=torch.float32).flatten()))
     return sampled
 
 

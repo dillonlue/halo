@@ -19,6 +19,9 @@ from halo.robotics.rollouts.policy_workers import Gem4ModelWorker
 from halo.robotics.schema import PolicyDecision, RobotTrajectory, RobotTransition, Termination
 from tests.common.robocasa_exports import build_export, write_export
 
+# A simulator identity as the rollout loop records it from the server an episode ran on.
+SIMULATOR_IDENTITY = {"robocasa": {"version": "1.0.1"}, "halo-robocasa": {"source_sha256": "0" * 64}}
+
 
 def build_rollout_source(root: Path, *, length: int = 10) -> tuple[TrajectoryStore, RobotTrajectory]:
     """A trajectory store and one synthetic demonstration in it, whose observations the rollouts replay."""
@@ -107,7 +110,7 @@ def record_gem4_rollouts(
                 decisions=tuple(decisions),
                 feedback=(),
                 initial_state_digest=start_digest,
-                provenance={"settings": {"history": 0}},
+                provenance={"settings": {"history": 0}, "simulator": SIMULATOR_IDENTITY, "scene": episode.scene},
             )
             store.write(rollout)
             rollouts.append(rollout)

@@ -1,5 +1,6 @@
 """The robotics records round-trip through their JSON envelope unchanged, refuse versions and fields a reader does not
-know, and raise on construction when an episode contradicts itself."""
+know, and raise on construction when an episode contradicts itself. Records 1.0 to 1.2 wrote read back and write
+the bytes 1.2 wrote, and an output records the trace of one sampling distribution at most."""
 
 import dataclasses
 import json
@@ -7,7 +8,8 @@ import json
 import numpy as np
 import pytest
 
-from halo.robotics.artifacts import ImageStore
+from halo.robotics import schema
+from halo.robotics.artifacts import ImageStore, TensorStore, canonical_json
 from halo.robotics.schema import (
     SCHEMA_VERSION,
     ActionSpec,
@@ -17,22 +19,36 @@ from halo.robotics.schema import (
     PolicyOutput,
     RobotTrajectory,
     RobotTransition,
+    TensorRef,
     Termination,
     from_json_dict,
     to_json_dict,
 )
+from tests.common.repo import REPO_ROOT
 from tests.common.robot_episodes import (
     TEST_ACTION_SPEC,
     build_demonstration,
     build_episode_spec,
+    build_flow_output,
+    build_flow_rollout,
     build_policy_rollout,
     digest_of,
 )
+
+# Written by the schema modules of 7a2532cf (1.0), 2b4428e5 (1.1) and 998aab92 (1.2), each record the same in every
+# version that has its fields. Never regenerate it with a newer schema: it pins what older writers wrote.
+OLD_RECORDS = json.loads((REPO_ROOT / "tests" / "common" / "robot_records_before_1_3.json").read_text())
+CHUNK = ((0.0,) * 4,) * 2
 
 
 @pytest.fixture
 def store(tmp_path):
     return ImageStore(tmp_path / "images")
+
+
+@pytest.fixture
+def tensors(tmp_path):
+    return TensorStore(tmp_path / "tensors")
 
 
 def _through_text(record):
@@ -82,10 +98,72 @@ def test_round_trip_keeps_float_bits(store):
     assert _through_text(rollout).decisions[0].output.token_logprobs == (-0.25, -1.5, -0.125)
 
 
-def test_envelope_names_the_type_and_version():
+def test_envelope_names_the_type_and_the_oldest_version_holding_its_fields():
     payload = to_json_dict(build_episode_spec())
     assert payload["type"] == "EpisodeSpec"
-    assert payload["schema_version"] == f"{SCHEMA_VERSION[0]}.{SCHEMA_VERSION[1]}"
+    assert payload["schema_version"] == "1.2" and "expected_initial_state_digest" not in payload["data"]
+    pinned = dataclasses.replace(build_episode_spec(), expected_initial_state_digest=digest_of("start"))
+    payload = to_json_dict(pinned)
+    assert payload["schema_version"] == f"{SCHEMA_VERSION[0]}.{SCHEMA_VERSION[1]}" == "1.3"
+    assert payload["data"]["expected_initial_state_digest"] == digest_of("start")
+    assert _through_text(pinned) == pinned
+    ref = TensorRef(digest=digest_of("tensor"), dtype="float32", shape=(2,))
+    assert to_json_dict(ref)["schema_version"] == "1.3", "a record type 1.3 added is written at 1.3"
+
+
+def _old_record(name, envelope):
+    return from_json_dict(EpisodeSpec if name == "pinned_episode_spec" else RobotTrajectory, envelope)
+
+
+@pytest.mark.parametrize("version", sorted(OLD_RECORDS))
+def test_a_record_an_older_schema_wrote_reads_back_and_writes_as_1_2_wrote_it(version, subtests):
+    """1.2 writes every field up to 1.2, null ones included, so a record read under a newer schema and written again
+    must give 1.2's bytes: a cohort's digest and a stored trajectory's file depend on them."""
+    for name, envelope in OLD_RECORDS[version].items():
+        with subtests.test(name):
+            record = _old_record(name, envelope)
+            assert record == _old_record(name, OLD_RECORDS["1.2"][name])
+            assert canonical_json(to_json_dict(record)) == canonical_json(OLD_RECORDS["1.2"][name])
+
+
+@pytest.mark.parametrize(
+    ("build", "error"),
+    [
+        (
+            lambda store, tensors: dataclasses.replace(
+                build_episode_spec(), expected_initial_state_digest=digest_of("s")
+            ),
+            "EpisodeSpec: this EpisodeSpec needs schema 1.3, but its record says schema_version 1.2",
+        ),
+        (
+            lambda store, tensors: build_flow_rollout(store, tensors),
+            "decisions\\[0\\].output: this PolicyOutput needs schema 1.3",
+        ),
+        (
+            lambda store, tensors: TensorRef(digest=digest_of("tensor"), dtype="float32", shape=(2,)),
+            "this TensorRef needs schema 1.3",
+        ),
+    ],
+    ids=["field", "nested-field", "record-type"],
+)
+def test_a_record_holding_fields_newer_than_its_envelope_is_refused(store, tensors, build, error):
+    """No 1.2 writer gives a record a 1.3 field, so an envelope that says 1.2 over one was edited; read as is, it
+    would rewrite as 1.3 and a 1.2 reader would name an unknown field instead of asking for a newer Halo."""
+    payload = to_json_dict(build(store, tensors))
+    assert payload["schema_version"] == "1.3"
+    with pytest.raises(ValueError, match=error):
+        from_json_dict(type(build(store, tensors)), {**payload, "schema_version": "1.2"})
+
+
+def test_a_reader_of_an_older_minor_reads_what_sets_no_newer_field(tensors, store, monkeypatch):
+    rollout = build_policy_rollout(store)
+    flow = build_flow_rollout(store, tensors)
+    payloads = to_json_dict(rollout), to_json_dict(flow)
+    assert [payload["schema_version"] for payload in payloads] == ["1.2", "1.3"]
+    monkeypatch.setattr(schema, "SCHEMA_VERSION", (1, 2))
+    assert from_json_dict(RobotTrajectory, payloads[0]) == rollout
+    with pytest.raises(ValueError, match="schema_version 1.3 cannot be read by schema 1.2"):
+        from_json_dict(RobotTrajectory, payloads[1])
 
 
 @pytest.mark.parametrize(
@@ -299,6 +377,173 @@ def test_trajectory_lists_every_frame_it_references(store):
     rollout = build_policy_rollout(store, steps=4)
     assert len(rollout.image_refs()) == 2 * 5
     assert isinstance(rollout, RobotTrajectory)
+
+
+def test_a_trajectory_starts_from_the_state_its_spec_pins(store):
+    rollout = build_policy_rollout(store)
+    pinned = dataclasses.replace(rollout.episode, expected_initial_state_digest=rollout.initial_state_digest)
+    started_there = dataclasses.replace(rollout, episode=pinned)
+    assert _through_text(started_there) == started_there
+    elsewhere = dataclasses.replace(pinned, expected_initial_state_digest=digest_of("elsewhere"))
+    with pytest.raises(ValueError, match="not the [0-9a-f]{64} its episode spec pins"):
+        dataclasses.replace(rollout, episode=elsewhere)
+    with pytest.raises(ValueError, match="started from the state None"):
+        dataclasses.replace(rollout, episode=pinned, initial_state_digest=None)
+    with pytest.raises(ValueError, match="expected_initial_state_digest needs a lowercase sha256"):
+        dataclasses.replace(pinned, expected_initial_state_digest="start")
+
+
+def test_a_flow_path_round_trips_with_its_tensor_refs(store, tensors):
+    rollout = build_flow_rollout(store, tensors)
+    restored = _through_text(rollout)
+    assert restored == rollout
+    trace = restored.decisions[0].output.flow_trace
+    assert (trace.num_steps, trace.latent_shape, trace.action_dim) == (3, (2, 6), 4)
+    assert (trace.states.dtype, trace.states.shape, trace.log_densities.shape) == ("float32", (4, 2, 6), (3,))
+    assert len(restored.tensor_refs()) == 4 * len(restored.decisions)
+    for ref in restored.tensor_refs():
+        assert tensors.get(ref).shape == ref.shape
+    zero = build_flow_rollout(store, tensors, schedule_kind="zero")
+    assert len(zero.tensor_refs()) == 3 * len(zero.decisions) and _through_text(zero) == zero
+
+
+def _token_output():
+    return PolicyOutput("p", 0, CHUNK, {"temperature": 1.0}, token_ids=(5, 6), token_logprobs=(-1.0, -2.0))
+
+
+def _gaussian_output(log_probs=True):
+    densities = ((-0.5,) * 4,) * 2 if log_probs else None
+    return PolicyOutput("p", 0, CHUNK, {"temperature": 1.0}, policy_actions=CHUNK, action_log_probs=densities)
+
+
+@pytest.mark.parametrize(
+    ("build", "kind"),
+    [
+        (lambda tensors: _token_output(), "categorical"),
+        (lambda tensors: _gaussian_output(), "gaussian"),
+        (lambda tensors: _gaussian_output(log_probs=False), "deterministic"),
+        (
+            lambda tensors: dataclasses.replace(
+                _gaussian_output(), fingerprints=build_flow_output(tensors, CHUNK).fingerprints
+            ),
+            "gaussian",
+        ),
+        (lambda tensors: build_flow_output(tensors, CHUNK), "flow_sde"),
+        (lambda tensors: build_flow_output(tensors, CHUNK, schedule_kind="zero"), "deterministic"),
+        (lambda tensors: PolicyOutput("p", 0, CHUNK, {}), "deterministic"),
+    ],
+    ids=[
+        "tokens",
+        "gaussian-sample",
+        "gaussian-mean",
+        "gaussian-with-fingerprints",
+        "flow-sde",
+        "flow-zero-schedule",
+        "nothing",
+    ],
+)
+def test_trace_kind_names_the_likelihood_an_output_carries(tensors, build, kind):
+    assert build(tensors).trace_kind == kind
+
+
+def test_records_an_older_schema_wrote_keep_their_trace_kinds():
+    kinds = {
+        name: {decision.output.trace_kind for decision in _old_record(name, envelope).decisions}
+        for name, envelope in OLD_RECORDS["1.1"].items()
+    }
+    assert kinds == {
+        "demonstration": set(),
+        "gaussian_mean_rollout": {"deterministic"},
+        "gaussian_rollout": {"gaussian"},
+        "gaussian_sample_rollout": {"gaussian"},
+        "token_rollout": {"categorical"},
+    }
+
+
+def test_a_zero_schedule_path_carries_no_likelihood_to_train_on(tensors):
+    """The zero schedule draws no noise, so it has no transition density: its trace records none and its output is no
+    sampled decision, while every other schedule records one density per transition."""
+    zero = build_flow_output(tensors, CHUNK, schedule_kind="zero")
+    sampled = build_flow_output(tensors, CHUNK)
+    assert zero.trace_kind == "deterministic" and zero.flow_trace.log_densities is None
+    with pytest.raises(ValueError, match="the zero schedule draws no noise and records no log_densities"):
+        dataclasses.replace(zero.flow_trace, log_densities=sampled.flow_trace.log_densities)
+    with pytest.raises(ValueError, match="every other schedule records one per transition"):
+        dataclasses.replace(sampled.flow_trace, log_densities=None)
+
+
+def _as_float64(ref):
+    return dataclasses.replace(ref, dtype="float64")
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda t: {"times": t.diffusion}, "transitions take times \\[4\\]"),
+        (lambda t: {"diffusion": t.times}, "got \\{'diffusion': \\[4\\]\\}"),
+        (lambda t: {"log_densities": t.times}, "got \\{'log_densities': \\[4\\]\\}"),
+        (lambda t: {"log_densities": _as_float64(t.log_densities)}, "every tensor of a trace is float32"),
+        (lambda t: {"states": _as_float64(t.states)}, "states are float32 \\[K \\+ 1, chunk, width\\]"),
+        (lambda t: {"states": dataclasses.replace(t.states, shape=(4, 12))}, "states are float32"),
+        (lambda t: {"states": dataclasses.replace(t.states, shape=(1, 2, 6))}, "with K >= 1"),
+        (lambda t: {"action_dim": 0}, "action_dim 0 lies outside the latent width 6"),
+        (lambda t: {"action_dim": 7}, "action_dim 7 lies outside the latent width 6"),
+        (lambda t: {"schedule_fingerprint": "sqrt_tau-3"}, "schedule_fingerprint needs a lowercase sha256"),
+        (lambda t: {"times": _as_float64(t.times)}, "every tensor of a trace is float32, got \\['float64'\\]"),
+    ],
+    ids=[
+        "times",
+        "diffusion",
+        "log-densities-shape",
+        "log-densities-dtype",
+        "states-dtype",
+        "states-rank",
+        "no-transition",
+        "no-action",
+        "action-wider-than-latent",
+        "fingerprint-not-a-digest",
+        "times-dtype",
+    ],
+)
+def test_a_flow_trace_agrees_with_its_shapes_and_dtypes(tensors, change, error):
+    trace = build_flow_output(tensors, CHUNK).flow_trace
+    with pytest.raises(ValueError, match=error):
+        dataclasses.replace(trace, **change(trace))
+
+
+def test_a_flow_output_names_what_it_sampled_with_and_fits_its_latent(tensors):
+    output = build_flow_output(tensors, CHUNK)
+    with pytest.raises(ValueError, match="names the checkpoint, processor and normalization it sampled with"):
+        dataclasses.replace(output, fingerprints=None)
+    with pytest.raises(ValueError, match="3 actions cannot decode from a flow latent of 2 positions"):
+        dataclasses.replace(output, action_chunk=CHUNK + CHUNK[:1])
+    with pytest.raises(ValueError, match="PolicyFingerprints.processor needs a lowercase sha256"):
+        dataclasses.replace(output.fingerprints, processor="tokenizer.json")
+    with pytest.raises(ValueError, match="TensorRef .* has a negative dimension"):
+        TensorRef(digest=digest_of("x"), dtype="float32", shape=(2, -1))
+
+
+@pytest.mark.parametrize(
+    ("base", "taken"),
+    [
+        (_token_output, ("action_log_probs",)),
+        (_token_output, ("flow_trace", "fingerprints")),
+        (_gaussian_output, ("flow_trace", "fingerprints")),
+        (lambda: _gaussian_output(log_probs=False), ("flow_trace", "fingerprints")),
+    ],
+    ids=["tokens-and-gaussian", "tokens-and-flow", "gaussian-sample-and-flow", "gaussian-mean-and-flow"],
+)
+def test_an_output_holding_two_traces_is_refused_on_construction_and_on_read(tensors, base, taken):
+    """Each field is valid alone, so only the trace check stands between the pair and a decision a trainer would
+    score under the wrong distribution."""
+    output = base()
+    other = build_flow_output(tensors, CHUNK) if "flow_trace" in taken else _gaussian_output()
+    with pytest.raises(ValueError, match="holds fields of more than one sampling trace"):
+        dataclasses.replace(output, **{name: getattr(other, name) for name in taken})
+    payload = {**to_json_dict(output), "schema_version": to_json_dict(other)["schema_version"]}
+    payload["data"].update({name: to_json_dict(other)["data"][name] for name in taken})
+    with pytest.raises(ValueError, match="holds fields of more than one sampling trace"):
+        from_json_dict(PolicyOutput, payload)
 
 
 if __name__ == "__main__":

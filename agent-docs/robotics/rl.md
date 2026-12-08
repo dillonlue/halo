@@ -31,8 +31,10 @@ would score another input than the policy acted on. A chat policy must also rend
 recorded: the digest covers the messages, frames and tools, not a processor or chat template changed under the same
 model path.
 
-`sampled_decisions` picks every decision that recorded a likelihood. A chat completion that decoded into no action
-counts: it ended its episode as `invalid_action`, and the `valid_outputs` penalty has to reach its tokens.
+`sampled_decisions` picks every decision whose [`trace_kind`](README.md#sampling-traces) is `categorical` or
+`gaussian` and skips `deterministic` ones. It raises on a `flow_sde` decision, whose densities are tensors in the
+store that no row builder reads yet. A chat completion that decoded into no action counts: it ended its episode as
+`invalid_action`, and the `valid_outputs` penalty has to reach its tokens.
 
 - A chat decision is scored by teacher forcing the sampled token ids after the prompt the inference worker rendered,
   through the same `render_chat_inputs`. Logits are divided by the sampling temperature, the distribution the
@@ -82,8 +84,12 @@ numbers as the old policy, a quarter of the chunks were clipped before any updat
 `advantage_estimator` picks the advantage:
 
 - `group`, GRPO. `group_rollouts` (`rollout_groups.py`) groups the rollouts by episode and refuses groups of unequal
-  size or mixed start states. Each rollout's `episode_reward` goes through Halo's `group_relative_advantages`, and
-  every decision of the rollout takes its advantage. Under `drop_tied_groups`, groups whose rewards all tie are
+  size, a member that recorded no start digest or simulator identity, and members that differ in start digest,
+  episode spec (task and horizon included), first instruction, action spec, simulator identity, realized scene or
+  the reward terms their steps record. The start digest hashes the physical state alone, so a scene that renders
+  another style is caught by the scene comparison.
+  Each rollout's `episode_reward` goes through Halo's `group_relative_advantages`, and every decision of the rollout
+  takes its advantage. Under `drop_tied_groups`, groups whose rewards all tie are
   skipped, as RLinf's `filter_rewards` skips groups that all succeed or all fail; a store whose groups all tie raises.
 - `value`, PPO. The script attaches a value head when the checkpoint has none: an MLP (512, 256, 128) over the action
   head's states pooled over the chunk, with its input detached, as RLinf's pi0 critic is. The last decision of a
@@ -131,8 +137,8 @@ the collection summary. A round starts from fresh optimizer state.
 
 ## One GRPO update
 
-`scripts/robocasa/rl_update_check.py` groups a store's rollouts by episode and refuses a group whose members did not
-share their recorded initial state. It scores the episodes with the `--reward` terms and takes group-relative
+`scripts/robocasa/rl_update_check.py` groups a store's rollouts by episode through `group_rollouts`, with the same
+refusals. It scores the episodes with the `--reward` terms and takes group-relative
 advantages with Halo's own `group_relative_advantages` (group-scaled). Then it applies one AdamW step, on the
 parameters matching `--trainable`, to the clipped surrogate over sampled tokens or action elements, with the
 recorded log-likelihoods as the old policy. It rescores the same decisions afterwards and fails unless the

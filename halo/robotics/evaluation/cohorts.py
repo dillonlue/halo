@@ -1,6 +1,6 @@
 """Evaluation cohorts: the episodes every compared run takes, frozen against one simulator before any of them runs:
-its identity, each task's horizon, the scene every seed resolves to, and the decision settings. A cohort is named by
-the digest of all of it, so a report says exactly which episodes it scored and on which simulator."""
+its identity, each task's horizon, the scene and start state every seed resolves to, and the decision settings. A
+cohort is named by the digest of all of it, so a report says which episodes it scored and on which simulator."""
 
 import asyncio
 import dataclasses
@@ -51,7 +51,8 @@ class EvaluationSettings:
 @dataclass(frozen=True)
 class EvaluationCohort:
     """``simulator`` is the identity the server reported when the cohort was frozen. Every episode runs at its task's
-    horizon in ``horizons`` and pins in ``expected_scene`` the scene its seed resolved to."""
+    horizon in ``horizons`` and pins in ``expected_scene`` the scene its seed resolved to; a cohort frozen by schema
+    1.3 or later also pins in ``expected_initial_state_digest`` the state it started from."""
 
     name: str
     simulator: dict[str, dict[str, str]]
@@ -99,8 +100,8 @@ async def build_cohort(
 ) -> EvaluationCohort:
     """``episodes_per_task`` seeded episodes of every task, seeds ``first_seed`` onward, frozen against the simulator
     the started ``pool`` runs: its identity, each task's native horizon unless ``horizon_overrides`` replaces it, and
-    the ``scene_ids`` entries each seed resolves to, read by starting every episode once. RoboCasa's benchmark
-    scripts run 50 episodes per task from seed 7."""
+    the ``scene_ids`` entries and start digest each seed resolves to, read by starting every episode once. RoboCasa's
+    benchmark scripts run 50 episodes per task from seed 7."""
     server_info = pool.require_server_info()
     overrides = dict(horizon_overrides or {})
     strays = sorted(set(overrides) - set(tasks))
@@ -134,20 +135,21 @@ async def build_cohort(
         for seed in range(first_seed, first_seed + episodes_per_task)
     ]
 
-    async def resolved_scene(_client: SimulatorClient, session: SimulatorSession) -> dict[str, Any]:
+    async def resolved_start(_client: SimulatorClient, session: SimulatorSession) -> tuple[dict[str, Any], str]:
         absent = [key for key in scene_ids if key not in session.scene]
         if absent:
             raise ValueError(f"episode {session.episode.episode_id} resolved a scene without {absent}")
-        return {key: session.scene[key] for key in scene_ids}
+        return {key: session.scene[key] for key in scene_ids}, session.initial_state_digest
 
-    scenes = await asyncio.gather(*(pool.run_episode(spec, resolved_scene) for spec in drawn))
+    starts = await asyncio.gather(*(pool.run_episode(spec, resolved_start) for spec in drawn))
     return EvaluationCohort(
         name=name,
         simulator=server_info["identity"],
         horizons=horizons,
         settings=settings,
         episodes=tuple(
-            dataclasses.replace(spec, expected_scene=scene) for spec, scene in zip(drawn, scenes, strict=True)
+            dataclasses.replace(spec, expected_scene=scene, expected_initial_state_digest=digest)
+            for spec, (scene, digest) in zip(drawn, starts, strict=True)
         ),
     )
 
