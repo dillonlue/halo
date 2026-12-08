@@ -13,6 +13,7 @@ from pathlib import Path
 
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.splits import read_split
+from halo.robotics.evaluation.cohorts import read_cohort
 from halo.robotics.feedback.feedback_workers import (
     FeedbackTrigger,
     ModelFeedbackWorker,
@@ -59,11 +60,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--sim-workers", type=int, default=1, help="simulator servers to launch (default 1)")
     parser.add_argument("--egl-devices", default="", help="comma-separated GPU ids for MuJoCo's EGL rendering")
-    parser.add_argument("--task", required=True, help="RoboCasa task, e.g. CloseFridge")
+    parser.add_argument(
+        "--cohort", type=Path, default=None, help="evaluation cohort to run instead of --task episodes"
+    )
+    parser.add_argument("--task", default=None, help="RoboCasa task, e.g. CloseFridge")
     parser.add_argument("--scene-split", default="target", choices=["pretrain", "target", "all"], help="scene split")
     parser.add_argument("--episodes", type=int, default=1, help="episodes to run (default 1)")
     parser.add_argument("--seed", type=int, default=0, help="seed of the first episode; later ones add 1 (default 0)")
-    parser.add_argument("--horizon", type=int, required=True, help="steps before an episode stops")
+    parser.add_argument("--horizon", type=int, default=None, help="steps before an episode stops (with --task)")
     parser.add_argument("--image-size", type=int, default=256, help="square frame size (default 256, the datasets')")
     parser.add_argument("--executed-steps", type=int, default=None, help="actions run per decision (default: all)")
     parser.add_argument("--temperature", type=float, default=1.0, help="sampling temperature; 0 decodes the mode")
@@ -115,19 +119,24 @@ async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, wor
             num_workers=args.sim_workers,
             egl_devices=tuple(int(d) for d in args.egl_devices.split(",") if d),
         )
-    specs = [
-        EpisodeSpec(
-            episode_id=f"{args.task}-{args.scene_split}-seed{args.seed + i}",
-            task=args.task,
-            scene_split=args.scene_split,
-            seed=args.seed + i,
-            horizon=args.horizon,
-            cameras=ROBOCASA_CAMERAS,
-            image_height=args.image_size,
-            image_width=args.image_size,
-        )
-        for i in range(args.episodes)
-    ]
+    if args.cohort is not None:
+        specs = list(read_cohort(args.cohort).episodes)
+    elif args.task is None or args.horizon is None:
+        raise SystemExit("give --cohort, or --task with --horizon")
+    else:
+        specs = [
+            EpisodeSpec(
+                episode_id=f"{args.task}-{args.scene_split}-seed{args.seed + i}",
+                task=args.task,
+                scene_split=args.scene_split,
+                seed=args.seed + i,
+                horizon=args.horizon,
+                cameras=ROBOCASA_CAMERAS,
+                image_height=args.image_size,
+                image_width=args.image_size,
+            )
+            for i in range(args.episodes)
+        ]
     sampling = {"temperature": args.temperature}
     if args.policy == "chat":
         sampling["max_new_tokens"] = args.max_new_tokens

@@ -1,0 +1,79 @@
+"""Evaluation metrics read from rollouts of one cohort: native task success, success with and without a correction,
+subtask completion where a task records subtasks, action validity, steps to success, feedback use and throughput."""
+
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+
+import numpy as np
+
+from halo.robotics.evaluation.cohorts import EvaluationCohort
+from halo.robotics.schema import RobotTrajectory
+
+
+@dataclass(frozen=True)
+class CohortMetrics:
+    episodes: int
+    success_rate: float
+    successes: int
+    corrected_episodes: int
+    success_rate_after_correction: float | None
+    success_rate_without_correction: float | None
+    subtask_completion: float | None
+    valid_output_rate: float
+    mean_steps_to_success: float | None
+    feedback_events_per_episode: float
+    privileged_feedback_events: int
+    terminations: dict[str, int]
+    env_steps: int
+    decisions: int
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _rate(values: Sequence[bool]) -> float | None:
+    return float(np.mean(values)) if values else None
+
+
+def cohort_metrics(cohort: EvaluationCohort, trajectories: Sequence[RobotTrajectory]) -> CohortMetrics:
+    """Raises unless ``trajectories`` holds exactly one rollout per cohort episode: a missing or extra episode would
+    make two policies' numbers incomparable."""
+    by_episode = {t.episode.episode_id: t for t in trajectories}
+    expected = {spec.episode_id: spec for spec in cohort.episodes}
+    if len(by_episode) != len(trajectories) or set(by_episode) != set(expected):
+        raise ValueError(
+            f"cohort {cohort.name!r} has {len(expected)} episodes; the rollouts cover {len(by_episode)} distinct ones "
+            f"({len(trajectories)} given), missing {sorted(set(expected) - set(by_episode))[:5]}"
+        )
+    mismatched = [eid for eid, t in by_episode.items() if t.episode != expected[eid]]
+    if mismatched:
+        raise ValueError(f"rollouts of {mismatched[:5]} ran other specs than the cohort's")
+    ordered = [by_episode[spec.episode_id] for spec in cohort.episodes]
+    corrected = [bool(t.feedback) for t in ordered]
+    successes = [t.success for t in ordered]
+    outputs = [d.output.valid for t in ordered for d in t.decisions]
+    subtasks = [
+        float(np.mean(t.provenance["subtasks_completed"]))
+        for t in ordered
+        if t.provenance and t.provenance.get("subtasks_completed")
+    ]
+    terminations: dict[str, int] = {}
+    for t in ordered:
+        terminations[t.termination.reason] = terminations.get(t.termination.reason, 0) + 1
+    steps_to_success = [len(t.transitions) for t in ordered if t.success]
+    return CohortMetrics(
+        episodes=len(ordered),
+        success_rate=float(np.mean(successes)),
+        successes=int(sum(successes)),
+        corrected_episodes=int(sum(corrected)),
+        success_rate_after_correction=_rate([s for s, c in zip(successes, corrected, strict=True) if c]),
+        success_rate_without_correction=_rate([s for s, c in zip(successes, corrected, strict=True) if not c]),
+        subtask_completion=float(np.mean(subtasks)) if subtasks else None,
+        valid_output_rate=float(np.mean(outputs)) if outputs else 0.0,
+        mean_steps_to_success=float(np.mean(steps_to_success)) if steps_to_success else None,
+        feedback_events_per_episode=float(np.mean([len(t.feedback) for t in ordered])),
+        privileged_feedback_events=sum(f.privileged for t in ordered for f in t.feedback),
+        terminations=dict(sorted(terminations.items())),
+        env_steps=sum(len(t.transitions) for t in ordered),
+        decisions=sum(len(t.decisions) for t in ordered),
+    )

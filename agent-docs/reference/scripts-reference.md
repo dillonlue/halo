@@ -287,7 +287,9 @@ into place, so a killed run leaves no truncated file.
 
 | Script | Description |
 |--------|-------------|
-| `scripts/robocasa/collect_rollouts.py` | Run closed-loop RoboCasa365 episodes with one policy (`--policy chat` or `gem4`, `--model`) over simulator servers it launches (`--sim-python`) or reaches (`--sim-endpoints`), write them to `--store` as `policy_rollout` trajectories, and print one JSON line per episode and a summary with success and throughput; `--feedback` adds `rule`, `oracle` or `self` corrections ([Corrective feedback](../robotics/feedback.md)): [Closed-loop rollouts](../robotics/rollouts.md) |
+| `scripts/robocasa/build_cohort.py` | Write an evaluation cohort: `--episodes-per-task` seeded episodes of each of `--tasks` from `--first-seed` at the `--horizons` given, named by the digest of its episodes: [RoboCasa evaluation](../robotics/evaluation.md) |
+| `scripts/robocasa/report_evaluation.py` | Score rollout stores (`--run name=store`) over one `--cohort` and write `report.json` and `report.md` into `--out`; a store missing or adding an episode is refused: [RoboCasa evaluation](../robotics/evaluation.md) |
+| `scripts/robocasa/collect_rollouts.py` | Run closed-loop RoboCasa365 episodes with one policy (`--policy chat` or `gem4`, `--model`) over simulator servers it launches (`--sim-python`) or reaches (`--sim-endpoints`), write them to `--store` as `policy_rollout` trajectories, and print one JSON line per episode and a summary with success and throughput; `--cohort` runs an evaluation cohort and `--feedback` adds `rule`, `oracle` or `self` corrections ([Corrective feedback](../robotics/feedback.md)): [Closed-loop rollouts](../robotics/rollouts.md) |
 
 ## Profiling & benchmarks
 
