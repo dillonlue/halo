@@ -17,8 +17,8 @@
 # returning every text layer's keys and values as the conditioning in place of a cache dict; each decoder layer is a
 # module with its own forward; the joint training forward, real-time chunking, image special tokens, prefix padding,
 # the ALOHA adapters and torch.compile are dropped, the time embedding moves to time_embedding.py, and the conditioning
-# also carries the last text layer's hidden states, which a value head pools. RoPE, the masks, the eager attention and
-# every dtype cast are lerobot's.
+# also carries the last text layer's hidden states, which a value head pools, and the grad mode it was encoded in.
+# RoPE, the masks, the eager attention and every dtype cast are lerobot's.
 """SmolVLA's flow policy: a SmolVLM2 prefix over the cameras, the instruction and the state, whose per-layer keys and
 values condition a half-width Llama action expert that predicts the velocity of a noisy action chunk, and whose last
 hidden states a value head reads. The prefix runs once per decision and the expert once per denoising step, both as
@@ -51,12 +51,14 @@ class SmolVLAConditioning(ModelOutput):
     """One decision's prefix per row: ``pad_mask [B, P]`` marks the positions holding tokens, ``prefix_keys`` and
     ``prefix_values`` hold one ``[B, P, kv_heads, head_dim]`` tensor per text layer, keys after RoPE, and
     ``prefix_hidden [B, P, hidden]`` is the last text layer's output, which the value head pools. Encoded with grad
-    enabled, they carry the prefix's gradient into every call that reads them."""
+    enabled, they carry the prefix's gradient into every call that reads them; ``encoded_with_grad`` records that
+    mode."""
 
     pad_mask: torch.Tensor | None = None
     prefix_keys: tuple[torch.Tensor, ...] | None = None
     prefix_values: tuple[torch.Tensor, ...] | None = None
     prefix_hidden: torch.Tensor | None = None
+    encoded_with_grad: bool | None = None
 
 
 @dataclass
@@ -289,11 +291,9 @@ class SmolVLAPolicy(PreTrainedModel):
                 "SmolVLAPolicy.forward was given a conditioning with no noisy actions to score under it and no "
                 "with_values"
             )
-        elif (
-            torch.is_grad_enabled()
-            and not any(key.requires_grad for key in conditioning.prefix_keys)
-            and self._has_trainable_prefix()
-        ):
+        # The recorded grad mode, not the keys' requires_grad: no key reads the last text layer past its input norm
+        # and key projection, and those parameters may be all that trains.
+        elif torch.is_grad_enabled() and not conditioning.encoded_with_grad and self._has_trainable_prefix():
             raise ValueError(
                 "SmolVLAPolicy.forward: a gradient-bearing call was given a conditioning encoded without grad while the "
                 "prefix trains; encode_observation again under grad for every update"
@@ -367,7 +367,11 @@ class SmolVLAPolicy(PreTrainedModel):
             keys.append(key)
             values.append(value)
         return SmolVLAConditioning(
-            pad_mask=pad_mask, prefix_keys=tuple(keys), prefix_values=tuple(values), prefix_hidden=hidden
+            pad_mask=pad_mask,
+            prefix_keys=tuple(keys),
+            prefix_values=tuple(values),
+            prefix_hidden=hidden,
+            encoded_with_grad=torch.is_grad_enabled(),
         )
 
     def _expert_velocity(

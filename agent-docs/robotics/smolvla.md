@@ -42,8 +42,10 @@ unless a layer class declares an fp32 input. The first layer of each stack takes
 A decision encodes its prefix once, and each of its velocity calls reads the same conditioning without changing it.
 The state enters the prefix through `state_proj`, which lerobot trains (`train_state_proj`), so the keys and values
 depend on trainable weights. A grad-enabled velocity call therefore refuses a conditioning encoded without grad while
-any prefix parameter trains: rescoring after an update encodes again under grad. With the whole prefix frozen, a
-sampling-time conditioning stays valid for rescoring.
+any prefix parameter trains: rescoring after an update encodes again under grad. The conditioning records the grad
+mode its prefix ran in (`encoded_with_grad`), and that mode decides, since no key reads the last text layer beyond
+its input norm and key projection: a run training only the rest of that layer encodes keys that need no grad. With the
+whole prefix frozen, a sampling-time conditioning stays valid for rescoring.
 
 The release has no value head. `attach_value_head()` adds the [shared critic](flow-expert.md#state-values), 1.64M
 parameters over the mean of the last text layer's hidden states, in fp32 beside the release's fp32 action head; its

@@ -77,15 +77,19 @@ A backbone's adapter subclasses `ConditioningAdapterBase` (`conditioning.py`). I
 
 - `encode(backbone, observations)` runs the backbone on one decision per row and returns a `FlowConditioning`: the
   hidden states `features [B, S, feature_dim]`, their bool `feature_mask [B, S]` and the normalized
-  `proprio [B, proprio_dim]`. A row whose mask keeps no feature raises, since its attention would be NaN.
+  `proprio [B, proprio_dim]`. A row whose mask keeps no feature raises, since its attention would be NaN. The
+  conditioning records the grad mode it was built in as `encoded_with_grad`, so `encode` builds it in the mode the
+  policy calls it in.
 - `decode_actions(normalized_actions)` undoes the normalization the targets were trained in.
 
 `FlowExpertPolicy(config, backbone, adapter)` holds the backbone under `backbone.`, the expert under `expert.` and
 the [value head](#state-values) under `value_head.`.
 Its forward takes the adapter's observation tensors by keyword. While no backbone parameter trains, the backbone
 runs without grad, and a conditioning encoded at sampling time stays valid for rescoring. While the backbone trains,
-a grad-enabled call refuses a conditioning encoded without grad. The policy's `post_init` draws no weight, so a
-backbone that is a plain module keeps the weights it arrived with.
+a grad-enabled call refuses a conditioning whose `encoded_with_grad` is false. The recorded mode decides, not whether
+the features require grad: a backbone can train only parameters its adapter never reads, such as an action head's,
+and a conditioning encoded under grad then holds features that need none. The policy's `post_init` draws no weight,
+so a backbone that is a plain module keeps the weights it arrived with.
 
 ## Supervised objective
 

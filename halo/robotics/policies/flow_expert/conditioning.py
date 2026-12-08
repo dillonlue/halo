@@ -4,7 +4,7 @@ chunk into the robot's actions."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 from torch import nn
@@ -13,12 +13,14 @@ from torch import nn
 @dataclass(frozen=True, eq=False)
 class FlowConditioning:
     """One decision per row: the backbone's ``features [B, S, feature_dim]``, the bool ``feature_mask [B, S]`` that
-    marks the positions holding a token, and the normalized ``proprio [B, proprio_dim]``. Raises on other shapes and
-    on a row with no feature to attend to, whose attention would be NaN; that check reads the mask to the host."""
+    marks the positions holding a token, and the normalized ``proprio [B, proprio_dim]``. ``encoded_with_grad`` is
+    the grad mode in force when it was built. Raises on other shapes and on a row with no feature to attend to, whose
+    attention would be NaN; that check reads the mask to the host."""
 
     features: torch.Tensor
     feature_mask: torch.Tensor
     proprio: torch.Tensor
+    encoded_with_grad: bool = field(default_factory=torch.is_grad_enabled)
 
     def __post_init__(self):
         batch = self.features.shape[0] if self.features.dim() == 3 else -1
@@ -51,7 +53,8 @@ class ConditioningAdapterBase(ABC):
     @abstractmethod
     def encode(self, backbone: nn.Module, observations: Mapping[str, torch.Tensor]) -> FlowConditioning:
         """Runs ``backbone`` on one decision per row of ``observations`` and returns the features the expert attends
-        to. The policy calls it inside its own forward, so a gradient reaches the backbone when it trains."""
+        to. The policy calls it inside its own forward, so a gradient reaches the backbone when it trains; build the
+        conditioning in the grad mode it was called in, which the conditioning records."""
 
     @abstractmethod
     def decode_actions(self, normalized_actions: torch.Tensor) -> torch.Tensor:

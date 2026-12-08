@@ -2,7 +2,8 @@
 drops padded positions whatever they hold, values that no sampled action, noise or denoising state moves, a detached
 input that keeps the value loss out of the trunk and an undetached one that reaches it, the head found by its
 parameter names, ``evaluate_flow_rows(..., with_values=True)`` on both policies, under Halo's bf16 FSDP2 wrap too, a
-saved head reloading, SmolVLA's velocities untouched by attaching one, and the calls refused."""
+saved head reloading, SmolVLA's velocities untouched by attaching one, a conditioning encoded under grad serving a
+trunk that trains only what its tensors never need, and the calls refused."""
 
 import pytest
 import torch
@@ -227,6 +228,34 @@ def test_a_value_call_refuses_a_conditioning_encoded_without_grad_while_the_trun
         parameter.requires_grad_(not key.startswith(TRUNKS[type(policy)]))
     policy.state_values(stale).sum().backward()
     assert policy.value_head.mlp[-1].weight.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize("name", POLICIES)
+def test_a_trunk_training_only_what_no_conditioning_tensor_needs_takes_a_conditioning_encoded_under_grad(name):
+    """The trunk trains one parameter alone: a log-std beside the expert policy's backbone, which its adapter never
+    reads, or SmolVLA's last value projection, which no prefix key reads. Encoded under grad, the conditioning's
+    features or keys need no grad and it still serves both calls; encoded without grad, it is refused."""
+    policy, observations = _policy(name)
+    rows = _rows(observations)
+    for key, parameter in policy.named_parameters():
+        parameter.requires_grad_(not key.startswith(TRUNKS[type(policy)]))
+    if name == "smolvla":
+        trained = policy.text_layers[-1].self_attn.v_proj.weight.requires_grad_(True)
+    else:
+        trained = torch.nn.Parameter(torch.zeros(policy.config.action_dim))
+        policy.backbone.log_std = trained
+    fresh = policy.encode_observation(observations)
+    assert not any(tensor.requires_grad for tensor in (fresh.prefix_keys if name == "smolvla" else (fresh.features,)))
+    velocity = policy.velocity(_noise(policy, rows, 3), torch.ones(rows), fresh)
+    (velocity.sum() + policy.state_values(fresh).sum()).backward()
+    assert policy.value_head.mlp[-1].weight.grad.abs().sum() > 0
+    assert (trained.grad is not None and trained.grad.abs().sum() > 0) == (name == "smolvla")
+    with torch.no_grad():
+        stale = policy.encode_observation(observations)
+    with pytest.raises(ValueError, match="encoded without grad"):
+        policy.velocity(_noise(policy, rows, 3), torch.ones(rows), stale)
+    with pytest.raises(ValueError, match="encoded without grad"):
+        policy.state_values(stale)
 
 
 def test_smolvlas_padded_tokens_never_reach_its_value():
