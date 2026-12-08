@@ -11,9 +11,10 @@ import uuid
 import numpy as np
 import pytest
 from fake_simulator import FakeSimulator, build_fake_release
-from halo_robocasa.protocol import ProtocolError, decode_array, decode_frame, encode_array
-from halo_robocasa.server import SimulatorServer, build_http_server
-from halo_robocasa.simulation import distribution_source, source_digest
+from halo_robocasa.backend import ROBOCASA_SERVER
+from halo_simulator_server.protocol import ProtocolError, decode_array, decode_frame, encode_array
+from halo_simulator_server.server import SimulatorServer, build_http_server
+from halo_simulator_server.simulation import distribution_source, source_digest
 
 
 def episode(**overrides):
@@ -41,7 +42,11 @@ def step_body(request_id, rows=1, value=0.1, **extra):
 def server():
     FakeSimulator.built = 0
     return SimulatorServer(
-        lambda request: FakeSimulator(request), build_fake_release(), max_sessions=2, idle_timeout_s=60
+        lambda request: FakeSimulator(request),
+        build_fake_release(),
+        backend=ROBOCASA_SERVER,
+        max_sessions=2,
+        idle_timeout_s=60,
     )
 
 
@@ -115,7 +120,9 @@ def test_a_chunk_stops_at_success(server):
 
 
 def test_the_horizon_terminates_an_unsuccessful_episode():
-    server = SimulatorServer(lambda request: FakeSimulator(request, success_at=None), build_fake_release())
+    server = SimulatorServer(
+        lambda request: FakeSimulator(request, success_at=None), build_fake_release(), backend=ROBOCASA_SERVER
+    )
     session = server.create_session(episode(horizon=3))["session_id"]
     response = server.step(session, step_body("r1", rows=5))
     assert len(response["results"]) == 3
@@ -206,7 +213,9 @@ class _LongChunkSimulator(FakeSimulator):
 
 
 def test_a_chunk_running_past_the_idle_timeout_keeps_its_session():
-    server = SimulatorServer(lambda request: _LongChunkSimulator(request), build_fake_release(), idle_timeout_s=60)
+    server = SimulatorServer(
+        lambda request: _LongChunkSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, idle_timeout_s=60
+    )
     session_id = server.create_session(episode())["session_id"]
     session = server._session(session_id)
     reaper_answers, reapers = [], []
@@ -251,7 +260,9 @@ class _FailingSimulator(FakeSimulator):
 
 def test_a_simulator_failure_mid_chunk_closes_the_session_so_a_retry_cannot_run_it_twice(monkeypatch):
     monkeypatch.setattr(_FailingSimulator, "fail_at_step", 2)
-    server = SimulatorServer(lambda request: _FailingSimulator(request), build_fake_release(), max_sessions=1)
+    server = SimulatorServer(
+        lambda request: _FailingSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, max_sessions=1
+    )
     session_id = server.create_session(episode())["session_id"]
     simulator = server._session(session_id).simulator
     with pytest.raises(RuntimeError, match="unstable"):
@@ -272,7 +283,9 @@ def test_a_simulator_failure_mid_chunk_closes_the_session_so_a_retry_cannot_run_
 
 def test_a_failed_video_write_closes_the_simulator_and_frees_the_slot(monkeypatch):
     monkeypatch.setattr(_FailingSimulator, "fail_video", True)
-    server = SimulatorServer(lambda request: _FailingSimulator(request), build_fake_release(), max_sessions=1)
+    server = SimulatorServer(
+        lambda request: _FailingSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, max_sessions=1
+    )
     session_id = server.create_session(episode())["session_id"]
     simulator = server._session(session_id).simulator
     with pytest.raises(OSError, match="no space"):
@@ -284,7 +297,11 @@ def test_a_failed_video_write_closes_the_simulator_and_frees_the_slot(monkeypatc
 def test_the_reaper_keeps_closing_sessions_after_one_close_fails(monkeypatch, caplog):
     monkeypatch.setattr(_FailingSimulator, "fail_video", True)
     server = SimulatorServer(
-        lambda request: _FailingSimulator(request), build_fake_release(), max_sessions=2, idle_timeout_s=0.0
+        lambda request: _FailingSimulator(request),
+        build_fake_release(),
+        backend=ROBOCASA_SERVER,
+        max_sessions=2,
+        idle_timeout_s=0.0,
     )
     session_ids = {server.create_session(episode())["session_id"] for _ in range(2)}
     simulators = [server._session(session_id).simulator for session_id in session_ids]
@@ -391,7 +408,9 @@ def _call(port, method, path, body=None):
 
 
 def test_http_routes_match_the_in_process_answers():
-    server = SimulatorServer(lambda request: FakeSimulator(request), build_fake_release(), max_sessions=1)
+    server = SimulatorServer(
+        lambda request: FakeSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, max_sessions=1
+    )
     http_server = build_http_server(server, "127.0.0.1", 0)
     port = http_server.server_address[1]
     thread = threading.Thread(target=http_server.serve_forever, daemon=True)
@@ -477,3 +496,12 @@ def test_the_source_digest_follows_every_python_file_and_only_those(tmp_path):
     (tmp_path / "sub" / "simulation.py").write_text("y = 2\n")
     (tmp_path / "sub" / "simulation.py").rename(tmp_path / "sub" / "renamed.py")
     assert source_digest(tmp_path) != first
+
+
+def test_a_data_digest_follows_every_file(tmp_path):
+    (tmp_path / "tasks").mkdir()
+    (tmp_path / "tasks" / "open_drawer.bddl").write_text("(define (problem p))\n")
+    first = source_digest(tmp_path, "*")
+    assert source_digest(tmp_path) == source_digest(tmp_path / "missing")
+    (tmp_path / "tasks" / "open_drawer.bddl").write_text("(define (problem q))\n")
+    assert source_digest(tmp_path, "*") != first

@@ -1,8 +1,7 @@
-"""The JSON wire protocol between the simulator server and Halo: request validation, arrays and frames as base64.
+"""The JSON wire protocol between a simulator server and Halo: request validation, arrays and frames as base64.
 
-Halo's client (``halo.robotics.simulation``) is the other side of this contract; the fixtures under
-``tests/fixtures/wire`` are written from this module and read by both test suites, so a change here that the client
-does not follow fails Halo's CPU tier."""
+Halo's client (``halo.robotics.simulation``) is the other side of this contract; each backend package writes wire
+fixtures from it that both test suites read, so a change here that the client does not follow fails Halo's CPU tier."""
 
 import base64
 import io
@@ -15,20 +14,20 @@ import numpy as np
 from PIL import Image
 
 PROTOCOL_VERSION = "1.1"
-SERVER_NAME = "halo-robocasa"
 # dtypes an array may cross the wire in: simulator states and actions are float64, frames are uint8 PNG.
 _WIRE_DTYPES = frozenset({"float64", "float32", "uint8"})
-ROBOCASA_SCENE_SPLITS = ("pretrain", "target", "all")
 # A session id is a URL path segment.
 _SESSION_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")
-# RoboCasa's PandaOmron observation vectors, the 16-D state its LeRobot datasets record, in that order.
-DEFAULT_STATE_KEYS = (
-    "robot0_base_pos",
-    "robot0_base_quat",
-    "robot0_base_to_eef_pos",
-    "robot0_base_to_eef_quat",
-    "robot0_gripper_qpos",
-)
+
+
+@dataclass(frozen=True)
+class ServerBackend:
+    """What the server takes from the backend it serves: the ``name`` ``server_info`` reports, the scene splits a
+    request may name, and the state vectors a request without ``state_keys`` gets."""
+
+    name: str
+    scene_splits: tuple[str, ...]
+    default_state_keys: tuple[str, ...]
 
 
 class ProtocolError(ValueError):
@@ -126,10 +125,9 @@ def _require(body: dict[str, Any], key: str, kind: type | tuple[type, ...], fiel
 
 @dataclass(frozen=True)
 class EpisodeRequest:
-    """``POST /v1/sessions``: what to start. Without ``scene`` the scene is drawn from ``seed``. ``scene`` is a RoboCasa
-    ``ep_meta``; it fixes the kitchen and objects but not where reset places them, so starting a recorded episode
-    exactly also takes its ``initial_state``, the ``[time, qpos, qvel]`` vector RoboCasa datasets record. A recorded
-    episode has no seed: ``seed`` is null only beside a ``scene``."""
+    """``POST /v1/sessions``: what to start. Without ``scene`` the backend draws the scene from ``seed``. A backend's
+    ``scene`` names what a seed alone does not fix (RoboCasa's ``ep_meta``), and ``initial_state`` the exact state a
+    recorded episode starts from. A recorded episode has no seed: ``seed`` is null only beside a ``scene``."""
 
     episode_id: str
     task: str
@@ -168,15 +166,15 @@ _EPISODE_KEYS = frozenset(
 )
 
 
-def parse_episode_request(body: Any) -> EpisodeRequest:
+def parse_episode_request(body: Any, backend: ServerBackend) -> EpisodeRequest:
     if not isinstance(body, dict):
         raise ProtocolError("the session request body is a JSON object")
     unknown = sorted(set(body) - _EPISODE_KEYS)
     if unknown:
         raise ProtocolError(f"session request: unknown keys {unknown}")
     split = _require(body, "scene_split", str, "session")
-    if split not in ROBOCASA_SCENE_SPLITS:
-        raise ProtocolError(f"session.scene_split: {split!r} is not one of {list(ROBOCASA_SCENE_SPLITS)}")
+    if split not in backend.scene_splits:
+        raise ProtocolError(f"session.scene_split: {split!r} is not one of {list(backend.scene_splits)}")
     cameras = tuple(_require(body, "cameras", list, "session"))
     if not cameras or len(set(cameras)) != len(cameras) or not all(isinstance(c, str) for c in cameras):
         raise ProtocolError(f"session.cameras: a non-empty list of distinct names, got {list(cameras)}")
@@ -186,7 +184,7 @@ def parse_episode_request(body: Any) -> EpisodeRequest:
         raise ProtocolError("session: horizon, image_height and image_width must be positive")
     scene = body.get("scene")
     if scene is not None and not isinstance(scene, dict):
-        raise ProtocolError("session.scene: a RoboCasa ep_meta object or null")
+        raise ProtocolError("session.scene: an object or null")
     if "seed" in body and body["seed"] is None:
         if scene is None:
             raise ProtocolError("session.seed: null only beside the scene to rebuild; a drawn scene needs its seed")
@@ -200,7 +198,7 @@ def parse_episode_request(body: Any) -> EpisodeRequest:
             f"session.episode_id: {episode_id!r} names the video file under the server's video directory, so a "
             "session that records video needs a plain file name"
         )
-    state_keys = tuple(body.get("state_keys", DEFAULT_STATE_KEYS))
+    state_keys = tuple(body.get("state_keys", backend.default_state_keys))
     initial_state = body.get("initial_state")
     if initial_state is not None:
         if scene is None:
@@ -224,7 +222,7 @@ def parse_episode_request(body: Any) -> EpisodeRequest:
     )
 
 
-def parse_session_request(body: Any) -> tuple[str, EpisodeRequest]:
+def parse_session_request(body: Any, backend: ServerBackend) -> tuple[str, EpisodeRequest]:
     """``POST /v1/sessions``: the ``session_id`` the client names the session by, and the episode to start. The client
     picks the id so it can close a session whose creation answer never reached it."""
     if not isinstance(body, dict):
@@ -232,7 +230,9 @@ def parse_session_request(body: Any) -> tuple[str, EpisodeRequest]:
     session_id = _require(body, "session_id", str, "session")
     if not _SESSION_ID.fullmatch(session_id):
         raise ProtocolError(f"session.session_id: 1 to 64 letters, digits, '_' or '-', got {session_id!r}")
-    return session_id, parse_episode_request({key: value for key, value in body.items() if key != "session_id"})
+    return session_id, parse_episode_request(
+        {key: value for key, value in body.items() if key != "session_id"}, backend
+    )
 
 
 @dataclass(frozen=True)

@@ -29,7 +29,7 @@ from halo.robotics.policies.gem4.processing import FrameOrientation
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA, Gem4RobotPolicy
 from halo.robotics.policies.policy_base import RobotPolicyBase
-from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS, verify_simulator_action_space
+from halo.robotics.robocasa import ROBOCASA_BACKEND, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, reject_unread_feedback
 from halo.robotics.rollouts.policy_loading import (
     GEM4_BOUNDS_FILE,
@@ -90,7 +90,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--cohort", type=Path, default=None, help="frozen evaluation cohort to run instead of --task episodes"
     )
     parser.add_argument("--task", default=None, help="RoboCasa task, e.g. CloseFridge")
-    parser.add_argument("--scene-split", default="target", choices=["pretrain", "target", "all"], help="scene split")
+    parser.add_argument("--scene-split", default="target", choices=ROBOCASA_BACKEND.scene_splits, help="scene split")
     parser.add_argument("--episodes", type=int, default=1, help="episodes to run (default 1)")
     parser.add_argument(
         "--group-size",
@@ -314,6 +314,7 @@ def _simulator_pool(
     """The servers the flags name, held to the simulator a cohort was frozen against."""
     return build_simulator_pool(
         images,
+        backend=ROBOCASA_BACKEND,
         sim_python=args.sim_python,
         endpoints=[url for url in args.sim_endpoints.split(",") if url],
         num_workers=args.sim_workers,
@@ -354,9 +355,6 @@ async def _collect(
     specs: list[EpisodeSpec],
     settings: RolloutSettings,
 ) -> tuple[list, float]:
-    async def checked(client, session):
-        verify_simulator_action_space(session.action_space)
-
     trigger = FeedbackTrigger(every_decisions=args.feedback_every, max_events=args.feedback_max)
     feedback_worker = None
     if args.feedback == "rule":
@@ -370,7 +368,6 @@ async def _collect(
         )
     hook = None if feedback_worker is None else build_feedback_hook(feedback_worker, trigger)
     async with _simulator_pool(args, store.images, cohort) as pool:
-        await pool.run_episode(specs[0], checked)
         started = time.monotonic()
         try:
             rollouts = await collect_rollouts(pool, specs, policy, worker, settings, feedback_hook=hook)

@@ -14,7 +14,7 @@ import pytest
 
 from halo.robotics.artifacts import ImageStore, TrajectoryStore
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
-from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
+from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_BACKEND
 from halo.robotics.rollouts.episode_runner import RolloutSettings, StalePolicyError, collect_rollouts
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import EpisodeSpec, PolicyOutput
@@ -64,7 +64,9 @@ def _run(tmp_path, specs, policy, worker, settings, success_at=3, **kwargs):
     launch = build_fake_launch("--success-at", str(success_at), num_workers=2)
 
     async def main():
-        async with SimulatorWorkerPool(ImageStore(tmp_path / "images"), launch=launch) as pool:
+        async with SimulatorWorkerPool(
+            ImageStore(tmp_path / "images"), backend=ROBOCASA_BACKEND, launch=launch
+        ) as pool:
             try:
                 return await collect_rollouts(pool, specs, policy, worker, settings, **kwargs)
             finally:

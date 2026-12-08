@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 
 from fake_simulator import FakeSimulator, build_fake_release
-from halo_robocasa.server import SimulatorServer, build_http_server
+from halo_robocasa.backend import ROBOCASA_SERVER
+from halo_simulator_server.server import SimulatorServer, build_http_server
 
 
 class _ScriptedSimulator(FakeSimulator):
@@ -50,6 +51,7 @@ def main() -> int:
             request, success_at, args.layout_shift, args.hang_once, args.stdout_bytes_per_step
         ),
         build_fake_release(args.robocasa_commit),
+        backend=ROBOCASA_SERVER,
         max_sessions=args.max_sessions,
     )
     http_server = build_http_server(server, args.host, args.port)

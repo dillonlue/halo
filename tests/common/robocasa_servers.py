@@ -14,7 +14,7 @@ from tests.common.repo import REPO_ROOT
 PACKAGE = REPO_ROOT / "packages" / "halo-robocasa"
 WIRE_FIXTURES = PACKAGE / "tests" / "fixtures" / "wire"
 _SERVE_FAKE = PACKAGE / "tests" / "serve_fake.py"
-_IMPORT_PATH = f"{PACKAGE / 'src'}:{PACKAGE / 'tests'}"
+_IMPORT_PATH = f"{REPO_ROOT / 'packages' / 'halo-simulator-server' / 'src'}:{PACKAGE / 'src'}:{PACKAGE / 'tests'}"
 
 
 def build_fake_launch(*flags: str, num_workers: int = 1) -> SimulatorLaunch:

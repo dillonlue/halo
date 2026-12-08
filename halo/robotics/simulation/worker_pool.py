@@ -16,6 +16,7 @@ import aiohttp
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.schema import EpisodeSpec
+from halo.robotics.simulation.backend import SimulatorBackend, verify_action_space
 from halo.robotics.simulation.client import SessionLost, SimulatorClient, SimulatorError, SimulatorSession
 
 logger = logging.getLogger(__name__)
@@ -57,14 +58,16 @@ class EpisodeFailed(RuntimeError):
 
 class SimulatorWorkerPool:
     """Use as ``async with SimulatorWorkerPool(...) as pool``. Give ``endpoints`` for servers someone else runs, or
-    ``launch`` for workers the pool starts, restarts and stops. Every worker, a restarted one included, must report
-    one simulator identity, ``simulator_identity`` when given; :meth:`require_server_info` returns what the first
-    reported."""
+    ``launch`` for workers the pool starts, restarts and stops. Every worker, a restarted one included, must be a
+    ``backend`` server and report one simulator identity, ``simulator_identity`` when given;
+    :meth:`require_server_info` returns what the first reported. Every start asks for ``backend.state_keys``, and every
+    started session must execute ``backend``'s action space."""
 
     def __init__(
         self,
         images: ImageStore,
         *,
+        backend: SimulatorBackend,
         endpoints: Sequence[str] = (),
         sessions_per_endpoint: int = 1,
         launch: SimulatorLaunch | None = None,
@@ -77,6 +80,7 @@ class SimulatorWorkerPool:
         if max_episode_attempts < 1:
             raise ValueError("max_episode_attempts must be at least 1")
         self.images = images
+        self.backend = backend
         self._endpoints = tuple(endpoints)
         self._sessions_per_endpoint = sessions_per_endpoint
         self._launch = launch
@@ -141,7 +145,13 @@ class SimulatorWorkerPool:
 
     def _client(self, base_url: str) -> SimulatorClient:
         assert self._http is not None
-        return SimulatorClient(base_url, self._http, self.images, request_timeout_s=self._request_timeout_s)
+        return SimulatorClient(
+            base_url,
+            self._http,
+            self.images,
+            server_name=self.backend.server_name,
+            request_timeout_s=self._request_timeout_s,
+        )
 
     async def _spawn(self, index: int) -> _Worker:
         launch = self._launch
@@ -250,7 +260,10 @@ class SimulatorWorkerPool:
             session_id = uuid.uuid4().hex
             try:
                 try:
-                    session = await worker.client.start(spec, session_id=session_id, **start_kwargs)
+                    session = await worker.client.start(
+                        spec, session_id=session_id, state_keys=self.backend.state_keys, **start_kwargs
+                    )
+                    verify_action_space(self.backend, session.action_space)
                     if first_digest is None:
                         first_digest = session.initial_state_digest
                     elif session.initial_state_digest != first_digest:
@@ -294,14 +307,16 @@ class SimulatorWorkerPool:
 def build_simulator_pool(
     images: ImageStore,
     *,
+    backend: SimulatorBackend,
     sim_python: str | None,
     endpoints: Sequence[str],
     num_workers: int = 1,
     egl_devices: tuple[int, ...] = (),
     simulator_identity: Mapping[str, Any] | None = None,
 ) -> SimulatorWorkerPool:
-    """A pool over running servers at ``endpoints``, or over ``num_workers`` ``halo-robocasa`` servers launched with
-    ``sim_python``, the simulator environment's interpreter; exactly one of the two is given."""
+    """A pool of ``backend`` servers: running ones at ``endpoints``, or ``num_workers`` launched as
+    ``sim_python -m backend.serve_module``, the simulator environment's interpreter; exactly one of the two is
+    given."""
     if bool(endpoints) == (sim_python is not None):
         raise ValueError(
             "give the simulator environment's interpreter to launch servers or the URLs of running ones, one of the two"
@@ -309,6 +324,8 @@ def build_simulator_pool(
     launch = None
     if sim_python is not None:
         launch = SimulatorLaunch(
-            command=(sim_python, "-m", "halo_robocasa.serve"), num_workers=num_workers, egl_devices=egl_devices
+            command=(sim_python, "-m", backend.serve_module), num_workers=num_workers, egl_devices=egl_devices
         )
-    return SimulatorWorkerPool(images, endpoints=endpoints, launch=launch, simulator_identity=simulator_identity)
+    return SimulatorWorkerPool(
+        images, backend=backend, endpoints=endpoints, launch=launch, simulator_identity=simulator_identity
+    )

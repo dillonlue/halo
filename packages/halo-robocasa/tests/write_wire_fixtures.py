@@ -5,14 +5,17 @@ from pathlib import Path
 
 import numpy as np
 from fake_simulator import FakeSimulator, build_fake_release
-from halo_robocasa.protocol import encode_array
-from halo_robocasa.server import SimulatorServer
+from halo_robocasa.backend import ROBOCASA_SERVER
+from halo_simulator_server.protocol import encode_array
+from halo_simulator_server.server import SimulatorServer
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "wire"
 
 
 def build_fixtures() -> dict[str, dict]:
-    server = SimulatorServer(lambda request: FakeSimulator(request), build_fake_release(), max_sessions=1)
+    server = SimulatorServer(
+        lambda request: FakeSimulator(request), build_fake_release(), backend=ROBOCASA_SERVER, max_sessions=1
+    )
     episode = {
         "session_id": "fixture-session",
         "episode_id": "fixture-episode",

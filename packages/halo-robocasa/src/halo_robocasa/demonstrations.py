@@ -15,9 +15,9 @@ from typing import Any
 import imageio.v2 as imageio
 import numpy as np
 import pyarrow.parquet as pq
+from halo_simulator_server.protocol import EpisodeRequest
 from robocasa.utils.dataset_registry_utils import get_task_horizon
 
-from halo_robocasa.protocol import EpisodeRequest
 from halo_robocasa.robocasa_simulator import RoboCasaSimulator
 
 logger = logging.getLogger(__name__)

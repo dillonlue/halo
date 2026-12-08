@@ -10,8 +10,8 @@ A cohort is frozen against a running [simulator server](robocasa-simulator.md) b
 `build_cohort` (`halo/robotics/evaluation/cohorts.py`) starts every seeded episode once and records:
 
 - the simulator's identity from `server_info`: the robocasa, robosuite and MuJoCo versions, each with its revision
-  (the commit of a git install, the sha256 of an editable checkout's Python sources), and the sha256 of the
-  `halo_robocasa` sources the server runs;
+  (the commit of a git install, the sha256 of an editable checkout's Python sources), and the sha256s of the
+  `halo_robocasa` and `halo_simulator_server` sources the server runs;
 - each task's horizon, RoboCasa's own from its registry (`get_task_horizon`, which reads `ATOMIC_TASK_DATASETS`
   and `COMPOSITE_TASK_DATASETS`). An override is recorded as `override` beside the native horizon it replaced, and a
   task the registry lacks needs one;

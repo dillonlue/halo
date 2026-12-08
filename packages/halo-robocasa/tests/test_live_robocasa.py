@@ -10,12 +10,14 @@ import os
 import tomllib
 from pathlib import Path
 
+import halo_simulator_server
 import numpy as np
 import pyarrow.parquet as pq
 import pytest
-from halo_robocasa.protocol import EpisodeRequest, decode_frame
 from halo_robocasa.robocasa_simulator import RoboCasaSimulator, build_robocasa_release
-from halo_robocasa.server import state_digest
+from halo_simulator_server.protocol import EpisodeRequest, decode_frame
+from halo_simulator_server.server import state_digest
+from halo_simulator_server.simulation import source_digest
 
 pytestmark = pytest.mark.live
 logger = logging.getLogger(__name__)
@@ -62,6 +64,8 @@ def test_the_release_names_the_locked_simulator_and_its_registry_horizons():
     assert release.identity["robosuite"] == {"version": "1.5.2", "commit": sources["robosuite"]["rev"]}
     assert release.identity["mujoco"] == {"version": "3.3.1"}
     assert len(release.identity["halo-robocasa"]["source_sha256"]) == 64
+    server_source = source_digest(Path(halo_simulator_server.__file__).parent)
+    assert release.identity["halo-simulator-server"] == {"source_sha256": server_source}
     horizons = {
         "PickPlaceCounterToCabinet": 750,
         "PickPlaceCounterToSink": 600,

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.evaluation.cohorts import EvaluationCohort, EvaluationSettings, build_cohort, write_cohort
-from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_SCENE_IDS
+from halo.robotics.robocasa import ROBOCASA_BACKEND
 from halo.robotics.simulation.worker_pool import build_simulator_pool
 
 
@@ -29,7 +29,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--horizons", default=None, help="JSON object of task -> horizon overriding the native ones, inline or a path"
     )
-    parser.add_argument("--scene-split", default="target", choices=["pretrain", "target", "all"], help="scene split")
+    parser.add_argument("--scene-split", default="target", choices=ROBOCASA_BACKEND.scene_splits, help="scene split")
     parser.add_argument("--episodes-per-task", type=int, default=50, help="episodes per task (default 50)")
     parser.add_argument("--first-seed", type=int, default=7, help="seed of each task's first episode (default 7)")
     parser.add_argument("--image-size", type=int, default=256, help="square frame size (default 256)")
@@ -51,6 +51,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 async def _freeze(args: argparse.Namespace, images: ImageStore) -> EvaluationCohort:
     pool = build_simulator_pool(
         images,
+        backend=ROBOCASA_BACKEND,
         sim_python=args.sim_python,
         endpoints=[url for url in args.sim_endpoints.split(",") if url],
         num_workers=args.sim_workers,
@@ -64,12 +65,12 @@ async def _freeze(args: argparse.Namespace, images: ImageStore) -> EvaluationCoh
             scene_split=args.scene_split,
             episodes_per_task=args.episodes_per_task,
             first_seed=args.first_seed,
-            cameras=ROBOCASA_CAMERAS,
+            cameras=ROBOCASA_BACKEND.default_cameras,
             image_size=args.image_size,
             settings=EvaluationSettings(
                 executed_steps=args.executed_steps, sampling={"temperature": args.temperature}
             ),
-            scene_ids=ROBOCASA_SCENE_IDS,
+            scene_ids=ROBOCASA_BACKEND.scene_ids,
             horizon_overrides=None if args.horizons is None else _horizons(args.horizons),
         )
 

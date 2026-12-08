@@ -12,6 +12,7 @@ license-files = ["../../LICENSE", "../../APACHE-2.0.txt"]
 # RoboCasa asserts these exact versions at import (robocasa/__init__.py); robosuite and robocasa come from git at the
 # commits below because RoboCasa's install docs require robosuite's master branch.
 dependencies = [
+    "halo-simulator-server",
     "robosuite",
     "robocasa",
     "numpy==2.2.5",
@@ -39,6 +40,7 @@ halo-robocasa-export-demonstrations = "halo_robocasa.demonstrations:main"
 dev = ["pytest>=9.0.0,<10.0.0"]
 
 [tool.uv.sources]
+halo-simulator-server = { path = "../halo-simulator-server", editable = true }
 robosuite = { git = "https://github.com/ARISE-Initiative/robosuite", rev = "5ce6643f3092639d08f7b0f90ed1c6a84f50552c" }
 robocasa = { git = "https://github.com/robocasa/robocasa", rev = "8471065f52d088a0070d310c0d6ed599d099089e" }
 

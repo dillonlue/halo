@@ -1,4 +1,4 @@
-"""Async HTTP client for one ``halo-robocasa`` server: identity check, sessions, idempotent steps, snapshots, replay.
+"""Async HTTP client for one simulator server: identity check, sessions, idempotent steps, snapshots, replay.
 
 Observations arrive as PNG frames and float64 state; the client stores each frame in an :class:`ImageStore` and returns
 :class:`RobotObservation` records. A timed-out step is retried with the same request id, which the server answers
@@ -18,10 +18,10 @@ from PIL import Image
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.schema import EpisodeSpec, RobotObservation, Termination
+from halo.robotics.simulation.backend import SimulatorActionSpace
 
 logger = logging.getLogger(__name__)
 
-SIMULATOR_SERVER_NAME = "halo-robocasa"
 SIMULATOR_PROTOCOL_VERSION = "1.1"
 
 
@@ -51,18 +51,9 @@ _ERRORS_BY_STATUS: dict[int, type[SimulatorError]] = {503: SimulatorBusy, 404: S
 
 
 @dataclass(frozen=True)
-class SimulatorActionSpace:
-    dim: int
-    low: tuple[float, ...]
-    high: tuple[float, ...]
-    parts: tuple[str, ...]
-    control_frequency_hz: float
-
-
-@dataclass(frozen=True)
 class SimulatorSession:
-    """An open episode: its id on the server, the observation before step 0, the realized scene (RoboCasa
-    ``ep_meta``) and the digest of the state it started from."""
+    """An open episode: its id on the server, the observation before step 0, the realized scene (RoboCasa's
+    ``ep_meta``, LIBERO's suite, task and init state) and the digest of the state it started from."""
 
     session_id: str
     episode: EpisodeSpec
@@ -161,8 +152,8 @@ def episode_request_body(
 
 
 class SimulatorClient:
-    """One server at ``base_url``. Every call raises a :class:`SimulatorError` subclass on an error answer, and
-    :class:`SessionLost` when the server cannot be reached."""
+    """One server at ``base_url`` that must report ``server_name``. Every call raises a :class:`SimulatorError`
+    subclass on an error answer, and :class:`SessionLost` when the server cannot be reached."""
 
     def __init__(
         self,
@@ -170,6 +161,7 @@ class SimulatorClient:
         http: aiohttp.ClientSession,
         images: ImageStore,
         *,
+        server_name: str,
         request_timeout_s: float = 300.0,
         step_attempts: int = 3,
         busy_attempts: int = 6,
@@ -180,6 +172,7 @@ class SimulatorClient:
         if step_attempts < 1 or busy_attempts < 1:
             raise ValueError("step_attempts and busy_attempts must be at least 1")
         self.base_url = base_url.rstrip("/")
+        self.server_name = server_name
         self._http = http
         self.images = images
         self.request_timeout_s = request_timeout_s
@@ -226,21 +219,21 @@ class SimulatorClient:
         return await self._call("GET", "server_info")
 
     async def verify_identity(self, simulator_identity: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        """Raises unless the server is ``halo-robocasa`` speaking this client's protocol version and, when
+        """Raises unless the server is :attr:`server_name` speaking this client's protocol version and, when
         ``simulator_identity`` is given, runs exactly that simulator (packages, versions and revisions); returns its
         info."""
         info = await self.server_info()
-        if info.get("name") != SIMULATOR_SERVER_NAME or info.get("protocol_version") != SIMULATOR_PROTOCOL_VERSION:
+        if info.get("name") != self.server_name or info.get("protocol_version") != SIMULATOR_PROTOCOL_VERSION:
             raise RuntimeError(
                 f"{self.base_url} is {info.get('name')!r} speaking protocol {info.get('protocol_version')!r}; this "
-                f"client needs {SIMULATOR_SERVER_NAME!r} protocol {SIMULATOR_PROTOCOL_VERSION}. Install the "
-                "halo-robocasa package from the same Halo commit as the trainer."
+                f"client needs {self.server_name!r} protocol {SIMULATOR_PROTOCOL_VERSION}. Install the "
+                f"{self.server_name} package from the same Halo commit as the trainer."
             )
         if simulator_identity is not None and info["identity"] != simulator_identity:
             raise RuntimeError(
                 f"{self.base_url} runs the simulator {info['identity']}, not the {dict(simulator_identity)} this run "
                 "requires; serve the simulator environment the cohort was frozen against, or freeze a new cohort "
-                "against this one with scripts/robocasa/build_cohort.py"
+                "against this one"
             )
         return info
 
@@ -290,7 +283,7 @@ class SimulatorClient:
             await self.close(session_id)
             raise RuntimeError(
                 f"episode {spec.episode_id} resolved the scene {resolved}, not the {expected} its spec expects: the "
-                "seed draws another kitchen on this simulator than on the one the spec was frozen against"
+                "seed draws another scene on this simulator than on the one the spec was frozen against"
             )
         return session
 

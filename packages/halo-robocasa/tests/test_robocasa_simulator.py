@@ -1,8 +1,8 @@
 """RoboCasaSimulator's request checks that run before RoboCasa does anything, so they need no kitchen assets."""
 
 import pytest
-from halo_robocasa.protocol import EpisodeRequest, ProtocolError
 from halo_robocasa.robocasa_simulator import RoboCasaSimulator
+from halo_simulator_server.protocol import EpisodeRequest, ProtocolError
 
 
 def test_a_video_request_is_refused_by_a_server_started_without_a_video_dir():

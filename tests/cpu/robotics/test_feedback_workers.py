@@ -35,7 +35,7 @@ from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.rl.recorded_likelihoods import prepare_recorded
-from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
+from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_BACKEND
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, run_policy_episode
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import EpisodeSpec, FeedbackEvent, PolicyDecision, PolicyOutput, RobotObservation
@@ -283,7 +283,7 @@ def _run_episode(images, policy, worker, hook):
     spec = EpisodeSpec("ep", "CloseFridge", "pretrain", 0, 12, CAMERAS, 2, 3)
 
     async def run():
-        async with SimulatorWorkerPool(images, launch=launch) as pool:
+        async with SimulatorWorkerPool(images, backend=ROBOCASA_BACKEND, launch=launch) as pool:
             try:
                 kwargs = {"feedback_hook": hook} if hook else {}
                 return (await collect_rollouts(pool, [spec], policy, worker, RolloutSettings(), **kwargs))[0]

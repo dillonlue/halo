@@ -23,7 +23,7 @@ from halo.robotics.evaluation.cohorts import (
 )
 from halo.robotics.evaluation.metrics import cohort_metrics
 from halo.robotics.evaluation.report import write_report
-from halo.robotics.robocasa import ROBOCASA_SCENE_IDS
+from halo.robotics.robocasa import ROBOCASA_BACKEND, ROBOCASA_SCENE_IDS
 from halo.robotics.rollouts.episode_runner import RolloutSettings
 from halo.robotics.schema import EpisodeSpec, FeedbackEvent, Termination
 from halo.robotics.simulation.client import SimulatorClient
@@ -79,7 +79,9 @@ def _build_kwargs(**overrides):
 
 def _build(tmp_path, tasks=("CloseFridge",), **overrides) -> EvaluationCohort:
     async def run():
-        async with SimulatorWorkerPool(ImageStore(tmp_path / "frames"), launch=build_fake_launch()) as pool:
+        async with SimulatorWorkerPool(
+            ImageStore(tmp_path / "frames"), backend=ROBOCASA_BACKEND, launch=build_fake_launch()
+        ) as pool:
             return await build_cohort(pool, "eval", tasks, **_build_kwargs(**overrides))
 
     return asyncio.run(run())
@@ -103,7 +105,9 @@ def test_a_cohort_freezes_the_simulator_its_horizons_scenes_and_settings(tmp_pat
 
 def test_a_task_needs_a_native_horizon_or_an_override_for_itself(tmp_path):
     async def run():
-        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=build_fake_launch()) as pool:
+        async with SimulatorWorkerPool(
+            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=build_fake_launch()
+        ) as pool:
             with pytest.raises(ValueError, match="no native horizon for \\['TurnOnStove'\\]"):
                 await build_cohort(pool, "eval", ["CloseFridge", "TurnOnStove"], **_build_kwargs())
             with pytest.raises(ValueError, match="\\['OpenDrawer'\\] that the cohort does not run"):
@@ -143,7 +147,9 @@ def test_a_cohort_pins_the_state_each_seed_starts_from(tmp_path):
     cohort = _build(tmp_path, ("CloseFridge", "OpenDrawer"))
 
     async def starts():
-        async with SimulatorWorkerPool(ImageStore(tmp_path), launch=build_fake_launch()) as pool:
+        async with SimulatorWorkerPool(
+            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=build_fake_launch()
+        ) as pool:
             return await asyncio.gather(
                 *(
                     pool.run_episode(spec, lambda _client, session: asyncio.sleep(0, session.initial_state_digest))
@@ -195,7 +201,9 @@ def test_a_run_refuses_another_simulator_and_another_kitchen(tmp_path):
     cohort = _build(tmp_path)
 
     async def first_scene(launch):
-        pool = SimulatorWorkerPool(ImageStore(tmp_path), launch=launch, simulator_identity=cohort.simulator)
+        pool = SimulatorWorkerPool(
+            ImageStore(tmp_path), backend=ROBOCASA_BACKEND, launch=launch, simulator_identity=cohort.simulator
+        )
         async with pool:
             return await pool.run_episode(cohort.episodes[0], lambda _client, session: asyncio.sleep(0, session.scene))
 
@@ -205,7 +213,7 @@ def test_a_run_refuses_another_simulator_and_another_kitchen(tmp_path):
 
     async def start_elsewhere(url):
         async with aiohttp.ClientSession() as http:
-            client = SimulatorClient(url, http, ImageStore(tmp_path))
+            client = SimulatorClient(url, http, ImageStore(tmp_path), server_name=ROBOCASA_BACKEND.server_name)
             with pytest.raises(RuntimeError, match="resolved the scene \\{'layout_id': 19, 'style_id': 30\\}"):
                 await client.start(cohort.episodes[0], session_id="refused")
             return await client.health()

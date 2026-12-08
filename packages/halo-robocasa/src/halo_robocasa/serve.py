@@ -11,8 +11,10 @@ import signal
 import sys
 import threading
 
+from halo_simulator_server.server import SimulatorServer, build_http_server
+
+from halo_robocasa.backend import ROBOCASA_SERVER
 from halo_robocasa.robocasa_simulator import RoboCasaSimulator, build_robocasa_release
-from halo_robocasa.server import SimulatorServer, build_http_server
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -34,6 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     server = SimulatorServer(
         lambda request: RoboCasaSimulator(request, args.video_dir),
         build_robocasa_release(),
+        backend=ROBOCASA_SERVER,
         max_sessions=args.max_sessions,
         idle_timeout_s=args.idle_timeout,
     )

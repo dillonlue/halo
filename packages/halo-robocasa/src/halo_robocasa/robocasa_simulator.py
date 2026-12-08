@@ -8,19 +8,19 @@ from typing import Any
 import imageio.v2 as imageio
 import mujoco
 import numpy as np
-from robocasa.utils.dataset_registry import ATOMIC_TASK_DATASETS, COMPOSITE_TASK_DATASETS
-from robocasa.utils.dataset_registry_utils import get_task_horizon
-from robocasa.utils.env_utils import create_env
-
-from halo_robocasa.protocol import EpisodeRequest, ProtocolError, observation_payload
-from halo_robocasa.simulation import (
+from halo_simulator_server.protocol import EpisodeRequest, ProtocolError, observation_payload
+from halo_simulator_server.simulation import (
     SimulatorBase,
     SimulatorRelease,
     StartResult,
     StepOutcome,
     distribution_source,
+    server_identity,
     source_digest,
 )
+from robocasa.utils.dataset_registry import ATOMIC_TASK_DATASETS, COMPOSITE_TASK_DATASETS
+from robocasa.utils.dataset_registry_utils import get_task_horizon
+from robocasa.utils.env_utils import create_env
 
 # PandaOmron's composite controller order inside RoboCasa kitchens, plus the trailing base/arm mode dimension.
 _EXPECTED_PARTS = ("right", "right_gripper", "base", "torso")
@@ -30,13 +30,15 @@ _SNAPSHOT_STATE = mujoco.mjtState.mjSTATE_INTEGRATION
 
 
 def build_robocasa_release() -> SimulatorRelease:
-    """The robocasa and robosuite versions with their git commits, MuJoCo's version, the digest of this package's
-    source, and the horizon RoboCasa's registry gives every atomic and composite task (``get_task_horizon``)."""
+    """The robocasa and robosuite versions with their git commits, MuJoCo's version, the digests of this package's
+    and the server's sources, and the horizon RoboCasa's registry gives every atomic and composite task
+    (``get_task_horizon``)."""
     tasks = sorted({*ATOMIC_TASK_DATASETS, *COMPOSITE_TASK_DATASETS})
     return SimulatorRelease(
         identity={
             **{name: distribution_source(name) for name in ("robocasa", "robosuite", "mujoco")},
             "halo-robocasa": {"source_sha256": source_digest(Path(__file__).parent)},
+            **server_identity(),
         },
         native_horizons={task: int(get_task_horizon(task)) for task in tasks},
     )

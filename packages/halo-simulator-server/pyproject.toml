@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "halo-simulator-server"
+version = "0.1.0"
+description = "The HTTP simulator server Halo's simulator backends share: sessions, idempotent steps and the JSON protocol."
+requires-python = ">=3.11"
+license = "LicenseRef-Halo"
+license-files = ["../../LICENSE", "../../APACHE-2.0.txt"]
+# Each backend environment resolves these against its own simulator's pins.
+dependencies = ["numpy>=1.26", "pillow>=10"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/halo_simulator_server"]

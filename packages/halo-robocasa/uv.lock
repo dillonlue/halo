@@ -462,6 +462,7 @@ source = { editable = "." }
 dependencies = [
     { name = "gymnasium" },
     { name = "h5py" },
+    { name = "halo-simulator-server" },
     { name = "imageio", extra = ["ffmpeg"] },
     { name = "lxml" },
     { name = "mujoco" },
@@ -488,6 +489,7 @@ dev = [
 requires-dist = [
     { name = "gymnasium", specifier = ">=1.0,<2" },
     { name = "h5py", specifier = ">=3.11,<4" },
+    { name = "halo-simulator-server", editable = "../halo-simulator-server" },
     { name = "imageio", extras = ["ffmpeg"], specifier = ">=2.35,<3" },
     { name = "lxml", specifier = ">=5,<7" },
     { name = "mujoco", specifier = "==3.3.1" },
@@ -507,6 +509,21 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=9.0.0,<10.0.0" }]
+
+[[package]]
+name = "halo-simulator-server"
+version = "0.1.0"
+source = { editable = "../halo-simulator-server" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pillow" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "pillow", specifier = ">=10" },
+]
 
 [[package]]
 name = "hf-transfer"

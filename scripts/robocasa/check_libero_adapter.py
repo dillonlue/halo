@@ -16,7 +16,7 @@ import torch
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.policies.gem4.libero import libero_to_panda_omron
-from halo.robotics.robocasa import verify_simulator_action_space
+from halo.robotics.robocasa import ROBOCASA_BACKEND
 from halo.robotics.schema import EpisodeSpec
 from halo.robotics.simulation.worker_pool import build_simulator_pool
 
@@ -49,7 +49,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     simulators.add_argument("--sim-endpoints", default="", help="comma-separated URLs of running servers")
     parser.add_argument("--egl-devices", default="", help="comma-separated GPU ids for MuJoCo's EGL rendering")
     parser.add_argument("--task", default="CloseCabinet", help="RoboCasa task whose kitchen the arm moves in")
-    parser.add_argument("--scene-split", default="target", choices=["pretrain", "target", "all"], help="scene split")
+    parser.add_argument("--scene-split", default="target", choices=ROBOCASA_BACKEND.scene_splits, help="scene split")
     parser.add_argument("--seed", type=int, default=0, help="episode seed (default 0)")
     return parser.parse_args(argv)
 
@@ -123,7 +123,6 @@ async def _check(args: argparse.Namespace, images: ImageStore) -> dict:
     )
 
     async def play(client, session) -> dict:
-        verify_simulator_action_space(session.action_space)
         start = session.observation.state
         before, phases, states = start, {}, [start]
         for name, action, steps in PHASES:
@@ -149,6 +148,7 @@ async def _check(args: argparse.Namespace, images: ImageStore) -> dict:
 
     pool = build_simulator_pool(
         images,
+        backend=ROBOCASA_BACKEND,
         sim_python=args.sim_python,
         endpoints=[url for url in args.sim_endpoints.split(",") if url],
         egl_devices=tuple(int(d) for d in args.egl_devices.split(",") if d),

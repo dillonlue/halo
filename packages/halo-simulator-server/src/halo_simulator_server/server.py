@@ -19,11 +19,11 @@ from typing import Any
 
 import numpy as np
 
-from halo_robocasa.protocol import (
+from halo_simulator_server.protocol import (
     PROTOCOL_VERSION,
-    SERVER_NAME,
     EpisodeRequest,
     ProtocolError,
+    ServerBackend,
     decode_array,
     encode_array,
     error_payload,
@@ -31,7 +31,7 @@ from halo_robocasa.protocol import (
     parse_session_request,
     parse_step_request,
 )
-from halo_robocasa.simulation import SimulatorBase, SimulatorRelease
+from halo_simulator_server.simulation import SimulatorBase, SimulatorRelease
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +62,15 @@ class _Session:
 
 class SimulatorServer:
     """Session bookkeeping behind the HTTP routes; usable without HTTP, which is how the tests drive it. ``release``
-    is what ``server_info`` reports: the simulator's identity and its tasks' native horizons."""
+    is what ``server_info`` reports beside ``backend.name``: the simulator's identity and its tasks' native
+    horizons."""
 
     def __init__(
         self,
         simulator_factory: SimulatorFactory,
         release: SimulatorRelease,
         *,
+        backend: ServerBackend,
         max_sessions: int = 1,
         idle_timeout_s: float = 600.0,
         max_idle_simulators: int | None = None,
@@ -78,6 +80,7 @@ class SimulatorServer:
             raise ValueError("max_sessions must be at least 1")
         self._factory = simulator_factory
         self.release = release
+        self.backend = backend
         self.max_sessions = max_sessions
         self.idle_timeout_s = idle_timeout_s
         self.max_idle_simulators = max_sessions if max_idle_simulators is None else max_idle_simulators
@@ -92,7 +95,7 @@ class SimulatorServer:
 
     def server_info(self) -> dict[str, Any]:
         return {
-            "name": SERVER_NAME,
+            "name": self.backend.name,
             "protocol_version": PROTOCOL_VERSION,
             "python": platform.python_version(),
             "identity": self.release.identity,
@@ -167,7 +170,7 @@ class SimulatorServer:
     def create_session(self, body: Any) -> dict[str, Any]:
         """Starts the episode under the client's ``session_id``; an id already open gets 409 ``session_exists``, and an
         id whose close arrived before it opened, even while this call was starting it, gets 409 ``session_closed``."""
-        session_id, request = parse_session_request(body)
+        session_id, request = parse_session_request(body, self.backend)
         if request.seed is None and request.initial_state is None:
             raise ProtocolError(
                 "session: without a seed an episode starts from its scene's initial_state; nothing else fixes where "
@@ -350,7 +353,7 @@ class SimulatorServer:
         expected = {"episode", "model_xml", "scene", "states", "actions", "tolerance"}
         if set(body) != expected:
             raise ProtocolError(f"replay: the body has exactly the keys {sorted(expected)}")
-        request = parse_episode_request(body["episode"])
+        request = parse_episode_request(body["episode"], self.backend)
         states = decode_array(body["states"], field="replay.states")
         actions = decode_array(body["actions"], field="replay.actions")
         if states.ndim != 2 or actions.ndim != 2 or len(states) == 0:

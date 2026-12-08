@@ -18,10 +18,10 @@ from halo.robotics.datasets.robocasa_demonstrations import (
 from halo.robotics.robocasa import (
     PANDA_OMRON_ACTION_SPEC,
     ROBOCASA_ACTION_PARTS,
+    ROBOCASA_BACKEND,
     ROBOCASA_STATE_KEYS,
-    verify_simulator_action_space,
 )
-from halo.robotics.simulation.client import SimulatorActionSpace
+from halo.robotics.simulation.backend import SimulatorActionSpace, verify_action_space
 from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.robocasa_exports import CAMERAS, build_export, write_export
 
@@ -182,28 +182,43 @@ def test_env_slices_agree_with_the_action_spec():
             assert (component.start, component.stop) == (start, stop)
 
 
-def test_halo_and_the_server_default_to_the_same_state_keys():
-    """The trainer never imports halo_robocasa, so the server's default is read from its source."""
-    protocol = REPO_ROOT / "packages" / "halo-robocasa" / "src" / "halo_robocasa" / "protocol.py"
-    server_default = next(
+def _server_constant(name: str):
+    """A literal of the RoboCasa server's backend module, read from its source: the trainer never imports
+    halo_robocasa."""
+    backend = REPO_ROOT / "packages" / "halo-robocasa" / "src" / "halo_robocasa" / "backend.py"
+    return next(
         ast.literal_eval(node.value)
-        for node in ast.parse(protocol.read_text()).body
-        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["DEFAULT_STATE_KEYS"]
+        for node in ast.parse(backend.read_text()).body
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == [name]
     )
-    assert server_default == ROBOCASA_STATE_KEYS
+
+
+def test_halo_and_the_server_default_to_the_same_state_keys_and_splits():
+    assert _server_constant("DEFAULT_STATE_KEYS") == ROBOCASA_STATE_KEYS == ROBOCASA_BACKEND.state_keys
+    assert _server_constant("ROBOCASA_SCENE_SPLITS") == ROBOCASA_BACKEND.scene_splits
 
 
 def test_simulator_action_space_check():
-    live = SimulatorActionSpace(
-        dim=12, low=(-1.0,) * 12, high=(1.0,) * 12, parts=ROBOCASA_ACTION_PARTS, control_frequency_hz=20.0
-    )
-    verify_simulator_action_space(live)
-    with pytest.raises(RuntimeError, match="executes actions as"):
-        verify_simulator_action_space(
-            SimulatorActionSpace(
-                dim=12, low=(-1.0,) * 12, high=(1.0,) * 12, parts=ROBOCASA_ACTION_PARTS, control_frequency_hz=10.0
-            )
-        )
+    def check(**overrides):
+        fields = {
+            "dim": 12,
+            "low": (-1.0,) * 12,
+            "high": (1.0,) * 12,
+            "parts": ROBOCASA_ACTION_PARTS,
+            "control_frequency_hz": 20.0,
+        }
+        live = SimulatorActionSpace(**{**fields, **overrides})
+        verify_action_space(ROBOCASA_BACKEND, live)
+
+    check()
+    for overrides in (
+        {"control_frequency_hz": 10.0},
+        {"dim": 7, "low": (-1.0,) * 7, "high": (1.0,) * 7},
+        {"high": (1.0,) * 11 + (2.0,)},
+        {"parts": tuple(reversed(ROBOCASA_ACTION_PARTS))},
+    ):
+        with pytest.raises(RuntimeError, match="executes actions as"):
+            check(**overrides)
 
 
 if __name__ == "__main__":

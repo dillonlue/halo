@@ -5,8 +5,8 @@ commit."""
 from typing import Any
 
 import numpy as np
-from halo_robocasa.protocol import EpisodeRequest, observation_payload
-from halo_robocasa.simulation import SimulatorBase, SimulatorRelease, StartResult, StepOutcome
+from halo_simulator_server.protocol import EpisodeRequest, observation_payload
+from halo_simulator_server.simulation import SimulatorBase, SimulatorRelease, StartResult, StepOutcome
 
 
 def build_fake_release(robocasa_commit: str = "0" * 40) -> SimulatorRelease:

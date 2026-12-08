@@ -5,6 +5,12 @@ trainer reaches it over HTTP and JSON. RoboCasa asserts numpy 2.2.5 and MuJoCo 3
 training image pins numpy 2.4.6, so the two never share an interpreter. This is the same split Halo keeps
 with vLLM and SGLang.
 
+The HTTP server, its session rules and the wire protocol live in `packages/halo-simulator-server/`
+(`halo_simulator_server`, numpy and Pillow only), which every simulator backend depends on by path. A backend
+package supplies the simulator class, its release identity and a `ServerBackend` (`halo_robocasa.backend`): the
+name `server_info` reports, the scene splits a request may name and the state vectors a request without
+`state_keys` gets.
+
 ## Install
 
 The package pins Python 3.11, robocasa `8471065f` (1.0.1), robosuite `5ce6643f` (1.5.2), MuJoCo 3.3.1 and
@@ -24,10 +30,10 @@ land inside the installed `robocasa` package, so put the environment on a large 
 from `uv run --frozen python -m robocasa.scripts.download_datasets --tasks <Task> --split {pretrain,target}
 --source human`.
 
-The server's identity names the `halo_robocasa` sources it imports by their sha256, so a cohort frozen against
-one checkout's server refuses a server that imports another's. An environment shared between worktrees imports the
-checkout its editable install points at; put that worktree's `packages/halo-robocasa/src` first on `PYTHONPATH` to
-serve another.
+The server's identity names the `halo_robocasa` and `halo_simulator_server` sources it imports by their sha256, so
+a cohort frozen against one checkout's server refuses a server that imports another's. An environment shared between
+worktrees imports the checkout its editable installs point at; put that worktree's `packages/halo-robocasa/src` and
+`packages/halo-simulator-server/src` first on `PYTHONPATH` to serve another.
 
 ## Run
 
@@ -53,7 +59,7 @@ route, and Halo's client tests decode those files.
 | Method and route | Does |
 |---|---|
 | `GET health` | session count, capacity, idle simulators, uptime |
-| `GET server_info` | name `halo-robocasa`, protocol version, Python, the simulator identity (robocasa, robosuite and MuJoCo versions with their revisions, a git commit or an editable checkout's source sha256, and the sha256 of the `halo_robocasa` sources) and every task's native horizon from RoboCasa's registry |
+| `GET server_info` | name `halo-robocasa`, protocol version, Python, the simulator identity (robocasa, robosuite and MuJoCo versions with their revisions, a git commit or an editable checkout's source sha256, and the sha256s of the `halo_robocasa` and `halo_simulator_server` sources) and every task's native horizon from RoboCasa's registry |
 | `POST sessions` | starts an episode under the `session_id` the client names, from task, scene split (`pretrain`, `target`, `all`), seed, horizon, cameras and frame size; a recorded episode gives its scene and `initial_state` with a null seed instead. Returns the first observation, the realized scene (`ep_meta`), the initial-state digest and the action space |
 | `POST sessions/{id}/step` | executes a chunk of 12-D actions in env order and stops at native success or the horizon; returns every step's executed action, success, native reward and observation (`return_observations: last` keeps only the final one) |
 | `GET sessions/{id}/state` | MuJoCo's integration state (`mjSTATE_INTEGRATION`) and its digest |
@@ -88,8 +94,17 @@ The server enforces these rules:
 
 ## Client and worker pool
 
-`halo/robotics/simulation/` is the trainer's side. `SimulatorClient` checks a server's name and protocol
-version before use and refuses a mismatch, and refuses a server whose identity differs from one the run requires.
+`halo/robotics/simulation/` is the trainer's side. A `SimulatorBackend` (`simulation/backend.py`) holds what Halo
+knows about a backend before any server answers: the name its server reports, the module its environment serves with
+`python -m`, the action spec and controller parts a live server must report, the default cameras, the state keys,
+the scene splits and the scene entries that name a started scene. RoboCasa's is `ROBOCASA_BACKEND`
+(`halo/robotics/robocasa.py`), and every CLI passes it explicitly: the pool and the client have no default backend.
+The pool checks every session it starts with `verify_action_space(backend, live)`, which raises when the server's
+action size, bounds, part order or control frequency differ from the backend's; the pool closes that session and the
+episode fails with the error.
+
+`SimulatorClient` checks a server's name against the backend's and its protocol version before use and refuses a
+mismatch, and refuses a server whose identity differs from one the run requires.
 A start that resolves another scene than the spec's `expected_scene` is closed and refused. The client stores
 every frame it receives in an `ImageStore` and returns `RobotObservation` records. A step that times out, loses
 its connection or gets an answer cut off mid-body is sent again with the same request id, so the server answers it
@@ -98,8 +113,10 @@ answer within `request_timeout_s`) and `InvalidAction` (422). A `start` or `repl
 after a backoff that doubles from `busy_backoff_s`, up to `busy_attempts` sends, before `SimulatorBusy` reaches the
 caller. A demonstration's `EpisodeSpec` has no seed, so it starts from the `initial_state` passed to `start`.
 
-`SimulatorWorkerPool` runs episodes over servers it launches (`SimulatorLaunch`: the command, the worker count,
-sessions per worker, and the EGL devices spread over the workers) or over endpoints someone else runs. When one
+`SimulatorWorkerPool` runs episodes of one backend over servers it launches (`SimulatorLaunch`: the command, the
+worker count, sessions per worker, and the EGL devices spread over the workers) or over endpoints someone else runs;
+`build_simulator_pool` launches `<sim-python> -m <serve_module>`. Every start asks for the backend's state keys, so
+no episode depends on a server's default. When one
 launched worker fails to start, the pool stops the ones already up before it raises. Every worker, a restarted one
 included, must report the identity the first one reported, or the one the pool was given (`simulator_identity`);
 `require_server_info()` returns the first report. After a worker's ready line the pool keeps reading its stdout into
@@ -123,9 +140,9 @@ gripper at 6, -1 open and +1 close; base velocity forward, side and yaw at 7 to 
 (`base_motion`, `control_mode`, `end_effector_position`, `end_effector_rotation`, `gripper_close`, per the
 dataset's `meta/modality.json`), so a demonstration's actions are reordered before they reach the server.
 
-Frames are flipped from MuJoCo's bottom-up row order and sent as lossless PNG. State vectors are float64 and
-default to the 16-D state RoboCasa's datasets record: `robot0_base_pos`, `robot0_base_quat`,
-`robot0_base_to_eef_pos`, `robot0_base_to_eef_quat` (quaternions xyzw), `robot0_gripper_qpos`.
+Frames are flipped from MuJoCo's bottom-up row order and sent as lossless PNG. State vectors are float64. The
+trainer asks for the 16-D state RoboCasa's datasets record, which is also the server's default: `robot0_base_pos`,
+`robot0_base_quat`, `robot0_base_to_eef_pos`, `robot0_base_to_eef_quat` (quaternions xyzw), `robot0_gripper_qpos`.
 
 ## Reproducibility
 

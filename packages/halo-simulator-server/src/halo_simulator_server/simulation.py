@@ -1,5 +1,5 @@
-"""The simulator interface the server drives and the release it reports, independent of RoboCasa so the server's
-session logic is testable alone."""
+"""The simulator interface the server drives and the release it reports, independent of any one simulator so the
+server's session logic is testable alone, and the source digests a release names its code by."""
 
 import hashlib
 import importlib.metadata
@@ -12,14 +12,15 @@ from typing import Any
 
 import numpy as np
 
-from halo_robocasa.protocol import EpisodeRequest
+from halo_simulator_server.protocol import EpisodeRequest
 
 
-def source_digest(root: Path) -> str:
-    """sha256 over the Python files under ``root``, each one's relative path, length and bytes in path order: the
-    revision of the code that runs, whether it was installed editable or from a wheel."""
+def source_digest(root: Path, pattern: str = "*.py") -> str:
+    """sha256 over the files under ``root`` matching ``pattern``, each one's relative path, length and bytes in path
+    order. Over Python files, the default, it is the revision of the code that runs, whether it was installed editable
+    or from a wheel; over ``*``, the revision of a data tree."""
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*.py")):
+    for path in sorted(p for p in root.rglob(pattern) if p.is_file()):
         data = path.read_bytes()
         digest.update(f"{path.relative_to(root).as_posix()}\0{len(data)}\0".encode() + data)
     return digest.hexdigest()
@@ -43,6 +44,11 @@ def distribution_source(name: str) -> dict[str, str]:
             )
         source["source_sha256"] = source_digest(Path(package.origin).parent)
     return source
+
+
+def server_identity() -> dict[str, dict[str, str]]:
+    """This package's entry in a backend's release identity: the :func:`source_digest` of the server code it runs."""
+    return {"halo-simulator-server": {"source_sha256": source_digest(Path(__file__).parent)}}
 
 
 @dataclass(frozen=True)

@@ -1,8 +1,8 @@
 """RoboCasa365's fixed facts on Halo's side: the PandaOmron action vector, the default cameras and state vectors, the
-scene entries that name a kitchen, and the check that a simulator server executes exactly that action vector."""
+scene entries that name a kitchen, and the simulator backend that serves them."""
 
 from halo.robotics.schema import ActionComponent, ActionSpec
-from halo.robotics.simulation.client import SimulatorActionSpace
+from halo.robotics.simulation.backend import SimulatorBackend
 
 ROBOCASA_CAMERAS = ("robot0_agentview_left", "robot0_agentview_right", "robot0_eye_in_hand")
 # The 16-D state RoboCasa's datasets record: each vector and its size, in order; quaternions are xyzw.
@@ -40,25 +40,13 @@ PANDA_OMRON_ACTION_SPEC = ActionSpec(
 )
 
 
-def verify_simulator_action_space(action_space: SimulatorActionSpace) -> None:
-    """Raises when a server's live action space differs from :data:`PANDA_OMRON_ACTION_SPEC` in size, bounds, part
-    order or control frequency, which would make every recorded action mean something else."""
-    expected = (
-        PANDA_OMRON_ACTION_SPEC.dim,
-        PANDA_OMRON_ACTION_SPEC.low,
-        PANDA_OMRON_ACTION_SPEC.high,
-        ROBOCASA_ACTION_PARTS,
-        PANDA_OMRON_ACTION_SPEC.control_frequency_hz,
-    )
-    live = (
-        action_space.dim,
-        tuple(action_space.low),
-        tuple(action_space.high),
-        tuple(action_space.parts),
-        action_space.control_frequency_hz,
-    )
-    if live != expected:
-        raise RuntimeError(
-            f"the simulator executes actions as (dim, low, high, parts, Hz) {live}, but Halo records them as "
-            f"{expected}; rebuild the halo-robocasa environment from this commit's packages/halo-robocasa/uv.lock"
-        )
+ROBOCASA_BACKEND = SimulatorBackend(
+    server_name="halo-robocasa",
+    serve_module="halo_robocasa.serve",
+    action_spec=PANDA_OMRON_ACTION_SPEC,
+    action_parts=ROBOCASA_ACTION_PARTS,
+    default_cameras=ROBOCASA_CAMERAS,
+    state_keys=ROBOCASA_STATE_KEYS,
+    scene_ids=ROBOCASA_SCENE_IDS,
+    scene_splits=("pretrain", "target", "all"),
+)
