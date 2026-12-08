@@ -287,7 +287,7 @@ into place, so a killed run leaves no truncated file.
 
 | Script | Description |
 |--------|-------------|
-| `scripts/robocasa/collect_rollouts.py` | Run closed-loop RoboCasa365 episodes with one policy (`--policy chat` or `gem4`, `--model`) over simulator servers it launches (`--sim-python`) or reaches (`--sim-endpoints`), write them to `--store` as `policy_rollout` trajectories, and print one JSON line per episode and a summary with success and throughput: [Closed-loop rollouts](../robotics/rollouts.md) |
+| `scripts/robocasa/collect_rollouts.py` | Run closed-loop RoboCasa365 episodes with one policy (`--policy chat` or `gem4`, `--model`) over simulator servers it launches (`--sim-python`) or reaches (`--sim-endpoints`), write them to `--store` as `policy_rollout` trajectories, and print one JSON line per episode and a summary with success and throughput; `--feedback` adds `rule`, `oracle` or `self` corrections ([Corrective feedback](../robotics/feedback.md)): [Closed-loop rollouts](../robotics/rollouts.md) |
 
 ## Profiling & benchmarks
 

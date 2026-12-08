@@ -13,6 +13,13 @@ from pathlib import Path
 
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.splits import read_split
+from halo.robotics.feedback.feedback_workers import (
+    FeedbackTrigger,
+    ModelFeedbackWorker,
+    OracleFeedbackWorker,
+    RuleFeedbackWorker,
+    build_feedback_hook,
+)
 from halo.robotics.policies.chat_policy import ChatPromptFormat
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS, verify_simulator_action_space
@@ -68,6 +75,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--device", default="cuda", help="device of the policy (default cuda)")
     parser.add_argument("--store", type=Path, required=True, help="trajectory store to write the rollouts into")
+    parser.add_argument(
+        "--feedback",
+        default="none",
+        choices=["none", "rule", "oracle", "self"],
+        help="corrective feedback mode (none)",
+    )
+    parser.add_argument("--feedback-every", type=int, default=1, help="ask the feedback worker every N decisions (1)")
+    parser.add_argument("--feedback-max", type=int, default=3, help="corrections per episode at most (3)")
     return parser.parse_args(argv)
 
 
@@ -121,11 +136,26 @@ async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, wor
     async def checked(client, session):
         verify_simulator_action_space(session.action_space)
 
+    trigger = FeedbackTrigger(every_decisions=args.feedback_every, max_events=args.feedback_max)
+    if args.feedback == "self" and args.policy != "chat":
+        raise SystemExit("--feedback self needs a chat policy, which can write a critique")
+    feedback_worker = None
+    if args.feedback == "rule":
+        feedback_worker = RuleFeedbackWorker()
+    elif args.feedback == "oracle":
+        feedback_worker = OracleFeedbackWorker()
+    elif args.feedback == "self":
+        # The policy's own weights critique its frames, through the same inference worker.
+        feedback_worker = ModelFeedbackWorker(
+            worker, policy.policy_id, store.images, mode="self", cameras=ROBOCASA_CAMERAS
+        )
+    hook = None if feedback_worker is None else build_feedback_hook(feedback_worker, trigger)
     async with SimulatorWorkerPool(store.images, endpoints=endpoints, launch=launch) as pool:
         await pool.run_episode(specs[0], checked)
         started = time.monotonic()
         try:
-            return await collect_rollouts(pool, specs, policy, worker, settings), time.monotonic() - started
+            rollouts = await collect_rollouts(pool, specs, policy, worker, settings, feedback_hook=hook)
+            return rollouts, time.monotonic() - started
         finally:
             await worker.close()
 
@@ -167,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
         "steps_per_second": round(steps / elapsed, 3),
         "decisions_per_second": round(decisions / elapsed, 3),
         "worker_batches": worker.batches_run,
+        "feedback": args.feedback,
+        "feedback_events": sum(len(t.feedback) for t in trajectories),
     }
     print(json.dumps(summary), flush=True)
     return 0

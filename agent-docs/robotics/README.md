@@ -6,7 +6,8 @@ record, so a trajectory collected for evaluation can train a policy without conv
 its own environment behind an HTTP server: [RoboCasa simulator server](robocasa-simulator.md). Demonstrations
 arrive through an export and an ingestion step: [RoboCasa demonstrations](demonstrations.md). Qwen3.5 and Ministral 3
 act as [chat policies](chat-policies.md). They train with Halo's SFT path: [RoboCasa SFT](robocasa-sft.md). Every
-policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.md).
+policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.md). Corrections reach a policy as
+[feedback](feedback.md).
 
 ## Episode records
 
