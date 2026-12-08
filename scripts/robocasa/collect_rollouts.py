@@ -88,6 +88,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="chat policies: completion budget (8 actions of 12 bins take ~290)",
     )
     parser.add_argument("--device", default="cuda", help="device of the policy (default cuda)")
+    parser.add_argument(
+        "--policy-version",
+        type=int,
+        default=0,
+        help="version recorded with every output, the policy update a round's weights came from (default 0)",
+    )
     parser.add_argument("--store", type=Path, required=True, help="trajectory store to write the rollouts into")
     parser.add_argument(
         "--feedback",
@@ -103,7 +109,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def _policy(args: argparse.Namespace, store: TrajectoryStore):
     if args.policy == "chat":
         prompt = ChatPromptFormat(args.action_format, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS)
-        return load_chat_policy(args.model, args.revision, prompt, store.images, device=args.device)
+        return load_chat_policy(
+            args.model, args.revision, prompt, store.images, device=args.device, policy_version=args.policy_version
+        )
     if (args.bounds_store is None) != (args.bounds_manifest is None):
         raise SystemExit("--bounds-store and --bounds-manifest go together")
     action_bounds = proprio_bounds = None
@@ -124,6 +132,7 @@ def _policy(args: argparse.Namespace, store: TrajectoryStore):
         action_bounds=action_bounds,
         proprio_bounds=proprio_bounds,
         device=args.device,
+        policy_version=args.policy_version,
     )
     bounds = (policy.action_bounds, policy.proprio_bounds)
     recorded = args.store / GEM4_BOUNDS_FILE

@@ -1,0 +1,125 @@
+"""GEM-4 rollouts recorded from the tiny RoboCasa policy over a synthetic demonstration's observations: real samples,
+log-densities and input digests, so a policy update can rescore what the worker drew."""
+
+import dataclasses
+import hashlib
+from pathlib import Path
+
+import numpy as np
+
+from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.datasets.robocasa_demonstrations import build_demonstration
+from halo.robotics.policies.gem4.checkpoints import load_gem4_tokenizer
+from halo.robotics.policies.gem4.model import Gem4Policy
+from halo.robotics.policies.gem4.robocasa import robocasa_bounds
+from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.policy_base import DecisionContext
+from halo.robotics.rollouts.policy_loading import demonstration_arrays, write_gem4_bounds
+from halo.robotics.rollouts.policy_workers import Gem4ModelWorker
+from halo.robotics.schema import PolicyDecision, RobotTrajectory, RobotTransition, Termination
+from tests.common.robocasa_exports import build_export, write_export
+
+
+def build_rollout_source(root: Path, *, length: int = 10) -> tuple[TrajectoryStore, RobotTrajectory]:
+    """A trajectory store and one synthetic demonstration in it, whose observations the rollouts replay."""
+    store = TrajectoryStore(root / "store")
+    payload, frames = build_export(length=length)
+    demonstration = build_demonstration(
+        write_export(root / "exports", payload, frames), store.images, scene_split="target"
+    )
+    return store, demonstration
+
+
+def build_rollout_policy(store: TrajectoryStore, demonstration: RobotTrajectory, policy_id: str) -> Gem4RobotPolicy:
+    action_bounds, proprio_bounds = robocasa_bounds(*demonstration_arrays([demonstration]))
+    return Gem4RobotPolicy(policy_id, store.images, action_bounds=action_bounds, proprio_bounds=proprio_bounds)
+
+
+def record_gem4_rollouts(
+    store: TrajectoryStore,
+    demonstration: RobotTrajectory,
+    policy: Gem4RobotPolicy,
+    worker: Gem4ModelWorker,
+    *,
+    groups: int,
+    group_size: int,
+    seed: int = 0,
+) -> list[RobotTrajectory]:
+    """``groups`` episodes of ``group_size`` rollouts each, written to ``store``. Every member replays the
+    demonstration's observations with its own sampled chunks; even members succeed and odd ones run out the horizon, so
+    every group's rewards differ."""
+    chunk = worker.model.config.action_chunk_len
+    steps = len(demonstration.transitions)
+    spec = demonstration.action_spec
+    rollouts = []
+    for group in range(groups):
+        episode = dataclasses.replace(demonstration.episode, episode_id=f"{demonstration.episode.episode_id}-g{group}")
+        start_digest = hashlib.sha256(episode.episode_id.encode()).hexdigest()
+        for member in range(group_size):
+            success = member % 2 == 0
+            decisions: list[PolicyDecision] = []
+            transitions: list[RobotTransition] = []
+            for index, start in enumerate(range(0, steps, chunk)):
+                observation = demonstration.transitions[start].observation
+                context = DecisionContext(
+                    instruction=observation.instruction,
+                    observations=(observation,),
+                    previous_outputs=tuple(d.output for d in decisions),
+                    previous_action=transitions[-1].executed_action if transitions else None,
+                )
+                prepared = policy.prepare(context)
+                sampling = {"temperature": 1.0, "seed": seed + 1000 * group + 100 * member + index}
+                raw = worker.act_batch([prepared.payload], sampling)[0]
+                output = policy.interpret(prepared, raw, policy_version=worker.policy_version, sampling=sampling)
+                executed = min(chunk, steps - start)
+                decisions.append(
+                    PolicyDecision(
+                        decision_index=index,
+                        step_index=start,
+                        conditioning_digest=prepared.digest,
+                        output=output,
+                        executed_steps=executed,
+                    )
+                )
+                for offset in range(executed):
+                    step = start + offset
+                    last = step == steps - 1
+                    transitions.append(
+                        RobotTransition(
+                            step_index=step,
+                            observation=demonstration.transitions[step].observation,
+                            executed_action=tuple(np.clip(output.action_chunk[offset], spec.low, spec.high).tolist()),
+                            success=success and last,
+                            reward_terms={"task_success": float(success and last)},
+                            decision_index=index,
+                            chunk_offset=offset,
+                        )
+                    )
+            rollout = RobotTrajectory(
+                trajectory_id=f"{episode.episode_id}-m{member}",
+                source="policy_rollout",
+                episode=episode,
+                action_spec=spec,
+                transitions=tuple(transitions),
+                final_observation=demonstration.final_observation,
+                termination=Termination(reason="success" if success else "horizon", step_index=steps - 1),
+                success=success,
+                decisions=tuple(decisions),
+                feedback=(),
+                initial_state_digest=start_digest,
+                provenance={"settings": {"history": 0}},
+            )
+            store.write(rollout)
+            rollouts.append(rollout)
+    return rollouts
+
+
+def write_recorded_rollouts(root: Path, model: str) -> Path:
+    """A store at ``root/store`` of grouped rollouts the checkpoint at ``model`` recorded under that path, with the
+    bounds it sampled with: what a GEM-4 RL run from ``model`` reads."""
+    store, demonstration = build_rollout_source(root)
+    policy = build_rollout_policy(store, demonstration, f"gem4:{model}")
+    worker = Gem4ModelWorker(Gem4Policy.from_pretrained(model), load_gem4_tokenizer(model), policy_version=0)
+    record_gem4_rollouts(store, demonstration, policy, worker, groups=2, group_size=2)
+    write_gem4_bounds(store.root, policy.action_bounds, policy.proprio_bounds)
+    return store.root

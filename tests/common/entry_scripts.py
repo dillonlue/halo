@@ -20,6 +20,7 @@ from halo.cli import TRAINING_ROOT, training_methods
 from halo.robotics.policies.gem4.model import Gem4Policy
 from tests.common.checkpoint_io import loading_problems
 from tests.common.gem4_policy import build_tiny_robocasa_gem4
+from tests.common.gem4_rollouts import write_recorded_rollouts
 from tests.common.models import QWEN3_0_6B
 from tests.common.repo import REPO_ROOT
 from tests.common.robocasa_exports import write_demonstration_split
@@ -148,13 +149,17 @@ def _demonstration_fields(data_dir: str) -> dict[str, str]:
     return {"dataset": f"{data_dir}/manifests/train.json", "demonstration_store": f"{data_dir}/store"}
 
 
+def _rollout_fields(data_dir: str) -> dict[str, str]:
+    return {"rollout_store": f"{data_dir}/store"}
+
+
 @dataclass(frozen=True)
 class EntryScriptCase:
     """How one method's run is fed and its export read back. ``frozen_models`` counts models a launch loads beside the
     policy (DPO/KTO reference, distillation teacher). ``server_fields`` names a live-engine method's URL and port
-    fields. A run reads a dataset of ``rows``, or what ``write_data`` writes into the data directory; ``data_fields``
-    names the config fields that point into it. ``build_model`` replaces the tiny family's checkpoint, and ``base``
-    loads the starting weights the export is compared against."""
+    fields. A run reads a dataset of ``rows``, or what ``write_data`` writes into the data directory from the run's
+    starting model; ``data_fields`` names the config fields that point into it. ``build_model`` replaces the tiny
+    family's checkpoint, and ``base`` loads the starting weights the export is compared against."""
 
     rows: Callable[[], DatasetDict] | None
     export: type = AutoModelForCausalLM
@@ -162,13 +167,13 @@ class EntryScriptCase:
     server_fields: tuple[str, str] | None = None
     frozen_models: int = 0
     data_fields: Callable[[str], dict[str, str]] = _dataset_field
-    write_data: Callable[[Path], object] | None = None
+    write_data: Callable[[Path, str], object] | None = None
     build_model: Callable[[Path], Path] | None = None
     base: type = AutoModelForCausalLM
 
-    def save_data(self, data_dir: Path) -> None:
+    def save_data(self, data_dir: Path, model: str) -> None:
         if self.write_data is not None:
-            self.write_data(data_dir)
+            self.write_data(data_dir, model)
         else:
             self.rows().save_to_disk(str(data_dir))
 
@@ -189,11 +194,19 @@ CASES: dict[str, EntryScriptCase] = {
     "preference/kto": EntryScriptCase(_unpaired_preferences, frozen_models=1),
     "preference/smpo": EntryScriptCase(_preference_pairs),
     "reward/reward-model": EntryScriptCase(_preference_pairs, export=AutoModelForSequenceClassification),
+    "robocasa-gem4-rl": EntryScriptCase(
+        None,
+        export=Gem4Policy,
+        data_fields=_rollout_fields,
+        write_data=write_recorded_rollouts,
+        build_model=build_tiny_robocasa_gem4,
+        base=Gem4Policy,
+    ),
     "robocasa-gem4-sft": EntryScriptCase(
         None,
         export=Gem4Policy,
         data_fields=_demonstration_fields,
-        write_data=write_demonstration_split,
+        write_data=lambda data_dir, _model: write_demonstration_split(data_dir),
         build_model=build_tiny_robocasa_gem4,
         base=Gem4Policy,
     ),

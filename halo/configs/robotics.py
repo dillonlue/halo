@@ -1,4 +1,5 @@
-"""Script arguments of the robot-policy SFT entry point that reads RoboCasa demonstrations from a trajectory store."""
+"""Script arguments of the robot-policy entry points over a trajectory store: SFT on RoboCasa demonstrations, and a
+policy update on recorded RoboCasa rollouts."""
 
 from dataclasses import dataclass, field
 from typing import ClassVar
@@ -32,3 +33,31 @@ class Gem4SFTScriptArguments(CommonScriptArguments):
         owner = type(self).__name__
         require_int(owner, ge=1, decision_stride=self.decision_stride)
         require_int(owner, ge=0, growth_seed=self.growth_seed)
+
+
+@dataclass
+class Gem4RLScriptArguments(CommonScriptArguments):
+    """``model_name_or_path`` must be the checkpoint the rollouts in ``rollout_store`` were sampled from, under the same
+    path: every decision's rebuilt input is checked against the digest the rollout recorded."""
+
+    PROJECT_NAME: ClassVar[str] = "robocasa-gem4-rl"
+
+    rollout_store: str = field(
+        default="/path/to/rollouts", metadata={"help": "Trajectory store of the rollouts collect_rollouts.py wrote."}
+    )
+    policy_version: int = field(
+        default=0,
+        metadata={
+            "help": "Version the rollouts were sampled at (collect_rollouts.py --policy-version); others raise."
+        },
+    )
+    reward_weights: dict[str, float] = field(
+        default_factory=lambda: {"task_success": 1.0},
+        metadata={"help": "Episode reward as term: weight, over episode_reward's terms (YAML only)."},
+    )
+
+    def _validate_fields(self) -> None:
+        super()._validate_fields()
+        require_int(type(self).__name__, ge=0, policy_version=self.policy_version)
+        if not self.reward_weights:
+            raise ValueError("Gem4RLScriptArguments.reward_weights names no reward term; give at least one")

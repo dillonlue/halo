@@ -220,6 +220,7 @@ changes.
 | `halo/robotics/feedback/` | `agent-docs/robotics/feedback.md` |
 | `halo/robotics/evaluation/` | `agent-docs/robotics/evaluation.md` |
 | `halo/robotics/rl/` | `agent-docs/robotics/rl.md` |
+| `halo/trainers/continuous_policy/`, `halo/configs/continuous_policy.py`, `scripts/training/robocasa_gem4_rl.py`, `scripts/robocasa/rl_rounds.py` | `agent-docs/robotics/rl.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/robotics/datasets/`, `halo/robotics/robocasa.py`, `packages/halo-robocasa/src/halo_robocasa/demonstrations.py` | `agent-docs/robotics/demonstrations.md` |
 | `halo/environments/{environment_base,registry}.py`, `halo/environments/episodes/{messages,episode_keys,turn_recovery,reasoning_effort}.py`, `halo/environments/tools/accounting.py`, `halo/environments/rollouts/episode_loop.py` | `agent-docs/training-methods/async-grpo/environments/{README,custom}.md`, `agent-docs/training-methods/async-grpo/{episodes,reasoning}.md` |
 | `halo/environments/episodes/episode_scoring.py` | `agent-docs/training-methods/grpo/rewards/README.md`, `agent-docs/training-methods/async-grpo/environments/custom.md` |

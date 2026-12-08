@@ -1,6 +1,6 @@
 """What GEM-4-VLA reads besides its weights: the instruction as a fixed-length Gemma prompt, and camera frames through
-SigLIP's resize, crop and normalization. A LIBERO frame is rotated 180 degrees by the caller first, as the release's
-training data was."""
+SigLIP's resize, crop and normalization, batched from prepared payloads. A LIBERO frame is rotated 180 degrees by the
+caller first, as the release's training data was."""
 
 import logging
 from typing import Any
@@ -103,3 +103,19 @@ def build_gem4_batch(
         "proprio": torch.tensor([payload["proprio"] for payload in payloads], dtype=torch.float32),
         "domain_id": torch.tensor([payload["domain_id"] for payload in payloads]),
     }
+
+
+class Gem4Rows(torch.utils.data.Dataset):
+    """Training rows in memory, each a prepared payload plus its targets: a row names its frame files, so it stays
+    small."""
+
+    def __init__(self, rows: list[dict[str, Any]]):
+        if not rows:
+            raise ValueError("Gem4Rows needs at least one row; the source held no decision to train on")
+        self.rows = rows
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return self.rows[index]

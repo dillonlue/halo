@@ -33,12 +33,9 @@ from halo.robotics.policies.gem4.checkpoints import (
     resolve_gem4_revision,
 )
 from halo.robotics.policies.gem4.config import Gem4Config
-from halo.robotics.policies.gem4.demonstration_chunks import (
-    Gem4ChunkCollator,
-    Gem4DemonstrationChunks,
-    gem4_training_rows,
-)
+from halo.robotics.policies.gem4.demonstration_chunks import Gem4ChunkCollator, gem4_training_rows
 from halo.robotics.policies.gem4.model import Gem4Policy
+from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.rollouts.policy_loading import demonstration_arrays
@@ -85,7 +82,7 @@ def _chunks(store: TrajectoryStore, manifest: str, policy: Gem4RobotPolicy, mode
         for trajectory in read_split(store, manifest)
         for row in gem4_training_rows(trajectory, policy, chunk_len=model.config.action_chunk_len, stride=stride)
     ]
-    return Gem4DemonstrationChunks(rows)
+    return Gem4Rows(rows)
 
 
 def main():

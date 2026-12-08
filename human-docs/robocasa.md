@@ -120,8 +120,21 @@ halo run robocasa/rl-update-check --policy chat --model <checkpoint> --store rol
 Both read rollouts sampled at a temperature above 0, collected with `--group-size`. The first command reports how
 far the trainer's log-likelihoods are from the inference worker's. The second takes one GRPO update and fails unless
 it moves the policy toward its advantages. For GEM-4, train `--trainable "action_distribution|action_decoder"` with
-`--reward action_smoothness=1 --reward task_success=1`. Training through Halo's GRPO trainer is
-not wired up for robot rollouts yet.
+`--reward action_smoothness=1 --reward task_success=1`.
+
+## 8. Train GEM-4-VLA with GRPO or PPO
+
+```bash
+halo run robocasa/rl-rounds --config examples/rl/robocasa/gem4-grpo.yaml --model <gem4-checkpoint> \
+    --out rl/closefridge --rounds 4 --task CloseFridge --episodes 8 --group-size 8 --horizon 900 \
+    --collect-args "--sim-python <halo-robocasa-env>/bin/python --sim-workers 8 --executed-steps 8"
+```
+
+Each round samples 8 rollouts from each of 8 start states with the newest checkpoint, updates it, and starts the next
+round from the update. A group whose rollouts all earn the same reward teaches nothing and is skipped. If every
+group ties, as when no rollout succeeds, the round stops with an error; add a shaping term such as
+`action_smoothness` to `reward_weights`. `gem4-ppo.yaml` trains a value head instead of comparing within groups.
+Chat policies have no RL training path yet.
 
 ## Known limits
 

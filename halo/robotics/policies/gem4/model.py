@@ -21,18 +21,30 @@ from halo.robotics.policies.gem4.projectors import DomainAwareLinear, DomainAwar
 # Upstream's train-time noise on the action head's all-zero input, which breaks the symmetry of the action positions.
 HEAD_INPUT_NOISE_STD = 0.02
 SOFT_PROMPT_INIT_STD = 0.02
+# RLinf's pi0 critic: an MLP over the pooled action-expert states (rlinf/models/embodiment/modules/value_head.py).
+VALUE_HEAD_WIDTHS = (512, 256, 128)
 
 
 @dataclass
 class Gem4PolicyOutput(ModelOutput):
     """``mean_actions`` is the regressed chunk ``[B, T, total_action_dim]`` in normalized units. ``loss`` is the
     masked L1 against ``actions`` when given; ``log_probs`` are per-element log-densities of ``actions``, or of
-    ``sampled_actions`` when the forward sampled."""
+    ``sampled_actions`` when the forward sampled. ``state_values`` is the value head's fp32 ``[B]`` estimate when the
+    policy has one."""
 
     loss: torch.Tensor | None = None
     mean_actions: torch.Tensor | None = None
     sampled_actions: torch.Tensor | None = None
     log_probs: torch.Tensor | None = None
+    state_values: torch.Tensor | None = None
+
+
+def _build_value_head(hidden: int) -> nn.Sequential:
+    layers: list[nn.Module] = []
+    for width in VALUE_HEAD_WIDTHS:
+        layers += [nn.Linear(hidden, width), nn.ReLU()]
+        hidden = width
+    return nn.Sequential(*layers, nn.Linear(hidden, 1))
 
 
 @dataclass(frozen=True)
@@ -83,7 +95,8 @@ class Gem4Policy(PreTrainedModel):
             if config.extra_action_dim
             else None
         )
-        self.action_distribution = StateIndependentGaussian(config.total_action_dim)
+        self.action_distribution = StateIndependentGaussian(config.total_action_dim, config.action_std_bounds)
+        self.value_head = _build_value_head(hidden) if config.value_head else None
         self.post_init()
 
     def forward(
@@ -99,13 +112,15 @@ class Gem4Policy(PreTrainedModel):
         action_mask: torch.Tensor | None = None,
         sample: bool = False,
         generator: torch.Generator | None = None,
+        perturb_head_input: bool = True,
         use_cache: bool = False,
     ) -> Gem4PolicyOutput:
         """Images are SigLIP-normalized ``[B, 3, H, W]``; the prompt ``input_ids`` and its ``attention_mask`` are
         ``[B, prompt_max_len]``, right-padded; ``proprio`` is ``[B, proprio_dim]`` and ``actions``
         ``[B, T, total_action_dim]``, both normalized; ``wrist_mask`` (default all True) zeroes a missing wrist view and
         ``action_mask`` ``[B, T]`` (default all True) drops steps from the loss. ``sample`` draws actions from the
-        Gaussian; the mean is returned either way."""
+        Gaussian; the mean is returned either way. ``perturb_head_input=False`` drops the train-time noise on the
+        action head's input, so a training forward scores a recorded sample as the inference forward drew it."""
         config = self.config
         batch = domain_id.shape[0]
         if input_ids.shape != (batch, config.prompt_max_len):
@@ -168,7 +183,7 @@ class Gem4Policy(PreTrainedModel):
             dtype=layers[0].dtype,
             device=input_ids.device,
         )
-        if self.training:
+        if self.training and perturb_head_input:
             head_input = head_input + HEAD_INPUT_NOISE_STD * torch.randn_like(head_input)
         head_out = self.action_head(
             head_input,
@@ -185,7 +200,10 @@ class Gem4Policy(PreTrainedModel):
             mean = torch.cat([mean, self.extra_action_decoder(head_out)], dim=-1)
 
         # Built once every field is known: ModelOutput maps only the fields set at construction.
-        loss = sampled = log_probs = None
+        loss = sampled = log_probs = state_values = None
+        if self.value_head is not None:
+            # Detached, as RLinf's critic input is: the value loss trains the head alone, not the policy it scores.
+            state_values = self.value_head(head_out.mean(dim=1).detach()).squeeze(-1).float()
         if actions is not None:
             if actions.shape != mean.shape:
                 raise ValueError(f"Gem4Policy actions {tuple(actions.shape)} must match the chunk {tuple(mean.shape)}")
@@ -195,7 +213,9 @@ class Gem4Policy(PreTrainedModel):
             log_probs = self.action_distribution.log_prob(mean, actions)
         elif sample:
             sampled, log_probs = self.action_distribution.sample(mean, generator)
-        return Gem4PolicyOutput(loss=loss, mean_actions=mean, sampled_actions=sampled, log_probs=log_probs)
+        return Gem4PolicyOutput(
+            loss=loss, mean_actions=mean, sampled_actions=sampled, log_probs=log_probs, state_values=state_values
+        )
 
     @torch.no_grad()
     def resize_domains(self, num_domains: int) -> None:
@@ -209,6 +229,30 @@ class Gem4Policy(PreTrainedModel):
             projector.append_domains(count)
         append_embedding_rows(self.soft_prompts, count).normal_(std=SOFT_PROMPT_INIT_STD)
         self.config.num_domains = num_domains
+
+    @torch.no_grad()
+    def attach_value_head(self) -> None:
+        """Add a state-value head whose output layer starts at zero, so every state's estimate starts at 0. Run before
+        sharding or building an optimizer."""
+        if self.value_head is not None:
+            raise ValueError("Gem4Policy already has a value head")
+        anchor = self.action_queries
+        self.value_head = _build_value_head(self.config.hidden_size).to(device=anchor.device, dtype=anchor.dtype)
+        self._init_value_head(self.value_head)
+        self.config.value_head = True
+
+    def apply_action_std_bounds(self, bounds: tuple[float, float] | None) -> None:
+        """Hold the Gaussian's standard deviation inside ``bounds`` from now on, in this model and its config."""
+        self.config.action_std_bounds = None if bounds is None else (float(bounds[0]), float(bounds[1]))
+        self.action_distribution.std_bounds = self.config.action_std_bounds
+
+    @staticmethod
+    def _init_value_head(value_head: nn.Sequential) -> None:
+        for layer in value_head:
+            if isinstance(layer, nn.Linear):
+                layer.reset_parameters()
+        nn.init.zeros_(value_head[-1].weight)
+        nn.init.zeros_(value_head[-1].bias)
 
     def _image_features(self, pixel_values: torch.Tensor) -> torch.Tensor:
         layer = self.config.vision_feature_layer
@@ -274,3 +318,6 @@ class Gem4Policy(PreTrainedModel):
                 if isinstance(layer, nn.Linear):
                     init.normal_(layer.weight, std=layer.in_features**-0.5)
                     init.zeros_(layer.bias)
+            if module.value_head is not None:
+                init.zeros_(module.value_head[-1].weight)
+                init.zeros_(module.value_head[-1].bias)

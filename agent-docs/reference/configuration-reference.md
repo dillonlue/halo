@@ -205,6 +205,7 @@ Each trainer combines a **trainer config** (hyperparameters) with **script argum
 | `DistributedTeacherDistillationTrainer` | [TeacherDistillationConfig](#teacherdistillationconfig) | [TeacherDistillScriptArguments](#teacherdistillscriptarguments) | `distillation/teacher_distill.py` |
 | `DistributedSelfDistillationTrainer` (offline SDPG) | [SFTConfig](#trl-trainer-configs) (TRL) | [SelfDistillScriptArguments](#selfdistillscriptarguments) | `distillation/self_distill.py` |
 | `EmbeddingTrainer` | [EmbeddingConfig](#embeddingconfig) (extends `SentenceTransformerTrainingArguments`) | [EmbeddingScriptArguments](#other-script-arguments) | `embedding.py` |
+| `ContinuousPolicyTrainer` | [ContinuousPolicyConfig](#continuouspolicyconfig) | [Gem4RLScriptArguments](#gem4rlscriptarguments) | `robocasa_gem4_rl.py` |
 
 All distributed trainers parse the [ParallelismConfig](#parallelismconfig) parameters, in the YAML or on the CLI. A trainer refuses, before any model loads, what it does not support: a `context_parallel_size` or `pipeline_parallel_size` above 1 where its class does not declare that axis, the `lowp_*` knobs outside SFT and teacher distillation, and `init_from_scratch` outside SFT.
 
@@ -456,6 +457,27 @@ The class also overrides four `TrainingArguments` defaults: `learning_rate=1e-6`
 | `compute_per_class_metrics` | `bool` | `False` | Log per-class precision/recall/F1. Single-label only — refused on a multi-label dataset. |
 | `compute_auc_roc` | `bool` | `False` | Compute AUC-ROC (multiclass = one-vs-rest macro). |
 | `compute_mcc` | `bool` | `True` | Compute Matthews Correlation Coefficient. Single-label only — ignored on a multi-label dataset. |
+
+## ContinuousPolicyConfig
+
+`ContinuousPolicyTrainer` ([RL on RoboCasa rollouts](../robotics/rl.md#the-policy-update)). **Source:**
+`halo/configs/continuous_policy.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `advantage_estimator` | `"group" \| "value"` | `"group"` | `group`: GRPO, each rollout's reward normalized within its group of rollouts from one start state. `value`: PPO, GAE over the rollout's decisions with a value head the value loss trains. |
+| `logprob_level` | `"chunk" \| "action" \| "element"` | `"chunk"` | What one ratio covers: a decision's executed steps and action dimensions summed, one step's dimensions, or each element. |
+| `clip_epsilon_low` | `float` | `0.2` | The ratio's lower clip, `1 - epsilon`; in `(0, 1)`. |
+| `clip_epsilon_high` | `float` | `0.2` | The ratio's upper clip, `1 + epsilon`; `> 0`. |
+| `scale_rewards` | `"group" \| "batch" \| "none"` | `"group"` | Divisor of the group advantages. Refused off its default under `value`. |
+| `drop_tied_groups` | `bool` | `True` | Train only on groups whose rewards differ; a run whose groups all tie raises. Refused off its default under `value`. |
+| `discount` | `float` | `0.99` | GAE's per-decision gamma, in `(0, 1]`. Refused off its default under `group`. |
+| `gae_lambda` | `float` | `0.95` | GAE's lambda, in `[0, 1]`. Refused off its default under `group`. |
+| `value_loss_coef` | `float` | `1.0` | Weight of the value loss, `> 0`. Refused off its default under `group`. |
+| `value_clip` | `float` | `0.2` | How far a value estimate may move from its pre-update value in the loss, `> 0`. Refused off its default under `group`. |
+| `value_huber_delta` | `float` | `10.0` | Huber threshold of the value loss, `> 0`. Refused off its default under `group`. |
+| `action_std_bounds` | `list[float] \| None` | `None` | `[low, high]` the Gaussian's standard deviation is held in, saved with the policy; unset leaves it free. |
+| `remove_unused_columns` | `bool` | `False` | Must stay False: the collator reads the rows' frame paths and instruction. |
 
 ## EmbeddingConfig
 
@@ -722,6 +744,18 @@ fields below ([RoboCasa SFT → GEM-4-VLA](../robotics/robocasa-sft.md#gem-4-vla
 | `eval_manifest` | `str \| None` | `None` | Validation split manifest scored at each evaluation; unset = no evaluation rows. |
 | `decision_stride` | `int` | `1` | Demonstration steps between training chunks, `>= 1`; 1 trains on every step. |
 | `growth_seed` | `int` | `0` | Seed of the RoboCasa row grown onto a release checkpoint, `>= 0`; unused on a fine-tuned one. |
+
+### Gem4RLScriptArguments
+
+The fields of [CommonScriptArguments](#commonscriptarguments), whose `dataset` the script refuses off its default, plus
+the fields below ([RL on RoboCasa rollouts](../robotics/rl.md#the-policy-update)). `model_name_or_path` must be the
+checkpoint the rollouts were sampled from, by the same path. **Source:** `halo/configs/robotics.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `rollout_store` | `str` | `"/path/to/rollouts"` | Trajectory store of the rollouts `collect_rollouts.py` wrote. |
+| `policy_version` | `int` | `0` | Version the rollouts were sampled at (`collect_rollouts.py --policy-version`), `>= 0`; a decision of another version raises. |
+| `reward_weights` | `dict[str, float]` | `{"task_success": 1.0}` | The episode reward as `term: weight` over `episode_reward`'s terms; YAML only, and at least one term. |
 
 ### Other script arguments
 

@@ -47,6 +47,7 @@ Which parallelism axes each trainer takes: [Trainer compatibility](trainer-archi
 |--------|--------|
 | `scripts/training/sft.py` | [SFT](../training-methods/sft.md), text or VLM (auto-detected); `init_from_scratch` for [pre-training](../training-methods/pretraining.md) |
 | `scripts/training/robocasa_gem4_sft.py` | [GEM-4-VLA SFT](../robotics/robocasa-sft.md#gem-4-vla) on RoboCasa365 demonstrations from a trajectory store |
+| `scripts/training/robocasa_gem4_rl.py` | [GEM-4-VLA GRPO or PPO](../robotics/rl.md#the-policy-update) on the rollouts its own checkpoint recorded |
 | `scripts/training/preference/dpo.py` | [DPO](../training-methods/preference/dpo.md), text or VLM; TRL `loss_type` variants |
 | `scripts/training/preference/kto.py` | [KTO](../training-methods/preference/kto.md), text or VLM; unpaired binary feedback |
 | `scripts/training/preference/smpo.py` | [SMPO](../training-methods/preference/smpo.md), text or VLM; reference-free |
@@ -292,6 +293,7 @@ into place, so a killed run leaves no truncated file.
 | `scripts/robocasa/report_evaluation.py` | Score rollout stores (`--run name=store`) over one `--cohort` and write `report.json` and `report.md` into `--out`; a store missing or adding an episode is refused: [RoboCasa evaluation](../robotics/evaluation.md) |
 | `scripts/robocasa/check_likelihood_parity.py` | Rescore every sampled decision of a rollout store through the policy's training forward (the rebuilt input must hash to the recorded digest) and report the gap to the log-likelihoods the inference worker recorded; fails above `--tolerance`: [RL on RoboCasa rollouts](../robotics/rl.md) |
 | `scripts/robocasa/rl_update_check.py` | Take one GRPO update on grouped rollouts (`--reward` terms, `--trainable` parameters, group-relative advantages, clipped surrogate) and fail unless the advantage-weighted log-likelihood change is positive; prints the receipt as JSON: [RL on RoboCasa rollouts](../robotics/rl.md#one-grpo-update) |
+| `scripts/robocasa/rl_rounds.py` | Run synchronous GEM-4 RL rounds: collect grouped rollouts from the newest checkpoint (`--task`, `--episodes`, `--group-size`, `--horizon`; `--collect-args` passes the rest to `collect_rollouts.py`), update it with `robocasa_gem4_rl.py` under `--config` on `--nproc` GPUs, and reload the update; `<out>/rounds.jsonl` logs each round: [RL on RoboCasa rollouts](../robotics/rl.md#synchronous-rounds) |
 | `scripts/robocasa/collect_rollouts.py` | Run closed-loop RoboCasa365 episodes with one policy (`--policy chat` or `gem4`, `--model`) over simulator servers it launches (`--sim-python`) or reaches (`--sim-endpoints`), write them to `--store` as `policy_rollout` trajectories, and print one JSON line per episode and a summary with success and throughput; `--cohort` runs an evaluation cohort, `--group-size` repeats each episode as a GRPO group, and `--feedback` adds `rule`, `oracle` or `self` corrections ([Corrective feedback](../robotics/feedback.md)): [Closed-loop rollouts](../robotics/rollouts.md) |
 
 ## Profiling & benchmarks

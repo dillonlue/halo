@@ -12,7 +12,9 @@ class Gem4Config(PreTrainedConfig):
     (PandaOmron's base motion, torso and control mode). ``head_layer_indices`` names the Gemma hidden state each head
     block reads, by hidden-state index (0 is the embedding output). Placeholder ids are Gemma-4 ``<unused>`` tokens:
     the per-layer embeddings read them even where a projected embedding replaces the token. ``robocasa_bounds`` holds
-    the ``action`` and ``proprio`` q01/q99 blocks a RoboCasa fine-tune normalized with, so its checkpoints carry them."""
+    the ``action`` and ``proprio`` q01/q99 blocks a RoboCasa fine-tune normalized with, so its checkpoints carry them.
+    ``value_head`` adds the state-value head a value-baseline policy update trains beside the policy, and
+    ``action_std_bounds`` holds the Gaussian's standard deviation inside ``[low, high]``."""
 
     model_type = "gem4_vla"
     sub_configs_defaults = {"text_config": Gemma4TextConfig, "vision_config": SiglipVisionConfig}
@@ -40,10 +42,17 @@ class Gem4Config(PreTrainedConfig):
     soft_prompt_token_start: int = 259462
     wrist_token_start: int = 259494
     robocasa_bounds: dict | None = None
+    value_head: bool = False
+    action_std_bounds: tuple[float, float] | list[float] | None = None
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
         self.head_layer_indices = tuple(int(index) for index in self.head_layer_indices)
+        if self.action_std_bounds is not None:
+            low, high = (float(bound) for bound in self.action_std_bounds)
+            if not 0 < low <= high:
+                raise ValueError(f"Gem4Config.action_std_bounds {self.action_std_bounds} must satisfy 0 < low <= high")
+            self.action_std_bounds = (low, high)
         layers = self.text_config.num_hidden_layers
         if any(not 1 <= index <= layers for index in self.head_layer_indices):
             raise ValueError(f"Gem4Config.head_layer_indices {self.head_layer_indices} must lie in [1, {layers}]")

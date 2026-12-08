@@ -11,7 +11,6 @@ This is a check of the objective and the likelihoods, single-process; training r
 import argparse
 import json
 import re
-from collections import defaultdict
 from pathlib import Path
 from typing import get_args
 
@@ -26,6 +25,7 @@ from halo.robotics.rl.recorded_likelihoods import (
     prepare_recorded,
     sampled_decisions,
 )
+from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_loading import (
     GEM4_BOUNDS_FILE,
@@ -58,21 +58,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _groups(store: TrajectoryStore) -> list[list]:
-    by_episode = defaultdict(list)
-    for trajectory in store:
-        by_episode[trajectory.episode.episode_id].append(trajectory)
-    sizes = {len(members) for members in by_episode.values()}
-    if len(sizes) != 1 or min(sizes) < 2:
-        raise SystemExit(f"GRPO needs equal groups of at least 2 rollouts per episode, got sizes {sorted(sizes)}")
-    for episode_id, members in by_episode.items():
-        if len({m.initial_state_digest for m in members}) != 1:
-            raise SystemExit(
-                f"the rollouts of {episode_id} started from different states; a group must share its start"
-            )
-    return [sorted(members, key=lambda t: t.trajectory_id) for _, members in sorted(by_episode.items())]
-
-
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     store = TrajectoryStore(args.store)
@@ -103,7 +88,10 @@ def main(argv: list[str] | None = None) -> int:
     if not trainable:
         raise SystemExit(f"--trainable {args.trainable!r} matches no parameter")
 
-    groups = _groups(store)
+    try:
+        groups = group_rollouts(store)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
     rewards = torch.tensor([episode_reward(t, weights) for members in groups for t in members])
     advantages = group_relative_advantages(rewards, len(groups[0]), scale_rewards="group")
     if not advantages.abs().gt(0).any():

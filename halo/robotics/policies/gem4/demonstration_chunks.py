@@ -32,21 +32,6 @@ def gem4_training_rows(
         }
 
 
-class Gem4DemonstrationChunks(torch.utils.data.Dataset):
-    """Rows of :func:`gem4_training_rows` in memory: a row names its frame files, so it stays small."""
-
-    def __init__(self, rows: list[dict[str, Any]]):
-        if not rows:
-            raise ValueError("Gem4DemonstrationChunks needs at least one row; the split holds no demonstration steps")
-        self.rows = rows
-
-    def __len__(self) -> int:
-        return len(self.rows)
-
-    def __getitem__(self, index: int) -> dict[str, Any]:
-        return self.rows[index]
-
-
 @dataclass(frozen=True)
 class Gem4ChunkCollator:
     """Stacks rows into GEM-4's forward inputs through :func:`build_gem4_batch`, the builder the inference worker uses,

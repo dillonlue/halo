@@ -24,13 +24,10 @@ from halo.robotics.policies.gem4.checkpoints import (
     load_robocasa_gem4,
     resolve_gem4_revision,
 )
-from halo.robotics.policies.gem4.demonstration_chunks import (
-    Gem4ChunkCollator,
-    Gem4DemonstrationChunks,
-    gem4_training_rows,
-)
+from halo.robotics.policies.gem4.demonstration_chunks import Gem4ChunkCollator, gem4_training_rows
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import normalize
+from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.rollouts.policy_loading import demonstration_arrays, load_gem4_policy
@@ -74,7 +71,7 @@ def test_one_sft_step_trains_the_policy_and_its_checkpoint_carries_the_bounds(de
     torch.manual_seed(0)
     model = Gem4Policy(robocasa_tiny_gem4_config())
     model.config.robocasa_bounds = gem4_bounds_blocks(policy.action_bounds, policy.proprio_bounds)
-    rows = Gem4DemonstrationChunks(list(gem4_training_rows(trajectory, policy, chunk_len=CHUNK, stride=1)))
+    rows = Gem4Rows(list(gem4_training_rows(trajectory, policy, chunk_len=CHUNK, stride=1)))
     tokenizer = word_level_tokenizer(PROMPT_WORDS)
     before = {name: parameter.detach().clone() for name, parameter in model.named_parameters()}
     args = SFTConfig(

@@ -458,10 +458,10 @@ _TOKENIZER_SEAMS = (
     "configure_run_tokenizer",
 )
 
-# SentenceTransformers owns its tokenizer pipeline, so embedding.py resolves the length against the ST module, and
-# robocasa_gem4_sft.py pads GEM-4's prompt to the policy's fixed prompt_max_len, which no length knob moves. Listed and
-# not skipped, so a script that stops calling a seam cannot hide here.
-_NO_TOKENIZER_SEAM = frozenset({"embedding.py", "robocasa_gem4_sft.py"})
+# SentenceTransformers owns its tokenizer pipeline, so embedding.py resolves the length against the ST module, and the
+# two GEM-4 scripts pad its prompt to the policy's fixed prompt_max_len, which no length knob moves. Listed and not
+# skipped, so a script that stops calling a seam cannot hide here.
+_NO_TOKENIZER_SEAM = frozenset({"embedding.py", "robocasa_gem4_rl.py", "robocasa_gem4_sft.py"})
 
 
 def _assigned_targets(tree: ast.AST, call: ast.Call) -> list[ast.expr] | None:

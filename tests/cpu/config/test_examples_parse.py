@@ -25,6 +25,7 @@ TRAINING_ROOT = REPO_ROOT / "scripts" / "training"
 _SCRIPT_RULES = (
     ("examples/sft", "", "sft.py"),
     ("examples/sft/robocasa", "gem4-", "robocasa_gem4_sft.py"),
+    ("examples/rl/robocasa", "gem4-", "robocasa_gem4_rl.py"),
     ("examples/classification", "", "classification.py"),
     ("examples/embedding", "", "embedding.py"),
     ("examples/reward", "", "reward/reward_model.py"),
@@ -47,6 +48,9 @@ _INTENT_KEYS = frozenset(
     {
         "environment_type",
         "rewards",
+        "reward_weights",
+        "advantage_estimator",
+        "logprob_level",
         "use_peft",
         "expert_parallel_size",
         "fsdp_reshard_after_forward",

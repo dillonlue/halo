@@ -96,7 +96,7 @@ def run(ctx):
     else:
         model = str(build_tiny_model(scratch / "model", ARGS.family))
     dataset_dir = scratch / "data"
-    case.save_data(dataset_dir)
+    case.save_data(dataset_dir, model)
     config = write_run_config(
         ARGS.method,
         scratch,

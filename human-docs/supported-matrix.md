@@ -90,6 +90,7 @@ export are verified.
 | Async GRPO with environments | `scripts/training/grpo/environmental.py` | No | No | needs Ray and a vLLM or SGLang server |
 | Distillation | `scripts/training/distillation/` | No | No | teacher and self distillation |
 | Embedding | `scripts/training/embedding.py` | No | No | SentenceTransformer trainer |
+| Robot policy RL (GEM-4-VLA GRPO or PPO) | `scripts/training/robocasa_gem4_rl.py` | No | No | trains on RoboCasa rollouts its own checkpoint recorded; `scripts/robocasa/rl_rounds.py` runs the rounds |
 
 ### Rollout engines
 

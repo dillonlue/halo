@@ -1,0 +1,98 @@
+"""Config of the continuous-action policy update: PPO's clipped surrogate over a policy's sampled action chunks, with
+group-relative advantages (GRPO) or GAE over a learned value head (PPO), after RLinf's embodied PPO and GRPO."""
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from transformers import TrainingArguments
+
+from halo.config_validation import ValidatedConfig, reject_non_default_args, require_finite
+
+AdvantageEstimator = Literal["group", "value"]
+LogprobLevel = Literal["chunk", "action", "element"]
+
+_GROUP_ONLY = ("scale_rewards", "drop_tied_groups")
+_VALUE_ONLY = ("discount", "gae_lambda", "value_loss_coef", "value_clip", "value_huber_delta")
+
+
+@dataclass
+class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
+    """One estimator per run. ``group`` reads each rollout's reward against its group's; ``value`` runs GAE over the
+    rollout's decisions with the value head's estimates from before the update."""
+
+    advantage_estimator: AdvantageEstimator = field(
+        default="group",
+        metadata={
+            "help": "'group': GRPO, the rollout's reward normalized within its group of rollouts from one start "
+            "state. 'value': PPO, GAE over the decisions with a value head the value loss trains."
+        },
+    )
+    logprob_level: LogprobLevel = field(
+        default="chunk",
+        metadata={
+            "help": "What one ratio covers: 'chunk' sums the log-densities over a decision's executed steps and action "
+            "dimensions, 'action' over one step's dimensions, 'element' keeps each element (RLinf's logprob_type)."
+        },
+    )
+    clip_epsilon_low: float = field(default=0.2, metadata={"help": "The ratio's lower clip: 1 - epsilon."})
+    clip_epsilon_high: float = field(default=0.2, metadata={"help": "The ratio's upper clip: 1 + epsilon."})
+    scale_rewards: Literal["group", "batch", "none"] = field(
+        default="group",
+        metadata={
+            "help": "Divisor of the group advantages: the group's std, the whole batch's, or none. 'group' only."
+        },
+    )
+    drop_tied_groups: bool = field(
+        default=True,
+        metadata={
+            "help": "Train only on groups whose rewards differ; a tied group carries no advantage. 'group' only."
+        },
+    )
+    discount: float = field(default=0.99, metadata={"help": "GAE's per-decision discount gamma. 'value' only."})
+    gae_lambda: float = field(default=0.95, metadata={"help": "GAE's lambda. 'value' only."})
+    value_loss_coef: float = field(default=1.0, metadata={"help": "Weight of the value loss. 'value' only."})
+    value_clip: float = field(
+        default=0.2,
+        metadata={"help": "How far a value estimate may move from its pre-update value in the loss. 'value' only."},
+    )
+    value_huber_delta: float = field(
+        default=10.0, metadata={"help": "Huber threshold of the value loss. 'value' only."}
+    )
+    action_std_bounds: list[float] | None = field(
+        default=None,
+        metadata={
+            "help": "[low, high] the Gaussian's standard deviation is held in, saved with the policy so its rollouts "
+            "sample inside them too; unset leaves it free."
+        },
+    )
+    remove_unused_columns: bool = field(
+        default=False,
+        metadata={
+            "help": "Kept False: the collator reads the rows' frame paths and instruction, no forward argument."
+        },
+    )
+
+    def _validate_fields(self) -> None:
+        super()._validate_fields()
+        owner = type(self).__name__
+        require_finite(owner, gt=0, lt=1, clip_epsilon_low=self.clip_epsilon_low)
+        require_finite(owner, gt=0, clip_epsilon_high=self.clip_epsilon_high)
+        require_finite(owner, gt=0, le=1, discount=self.discount)
+        require_finite(owner, ge=0, le=1, gae_lambda=self.gae_lambda)
+        require_finite(
+            owner,
+            gt=0,
+            value_loss_coef=self.value_loss_coef,
+            value_clip=self.value_clip,
+            value_huber_delta=self.value_huber_delta,
+        )
+        reject_non_default_args(owner, self, *(_VALUE_ONLY if self.advantage_estimator == "group" else _GROUP_ONLY))
+        if self.action_std_bounds is not None:
+            low, high = self.action_std_bounds if len(self.action_std_bounds) == 2 else (0, -1)
+            if not 0 < low <= high:
+                raise ValueError(f"{owner}.action_std_bounds must be [low, high] with 0 < low <= high")
+        if self.remove_unused_columns:
+            raise ValueError(
+                f"{owner}.remove_unused_columns would drop the frame paths and instruction the collator reads; "
+                "leave it False"
+            )
