@@ -1,0 +1,106 @@
+"""The trainer-side log-likelihood of what a rollout recorded, through the policy's training forward: the sampled
+tokens of a chat decision under teacher forcing, or the sampled action chunk of GEM-4 under its Gaussian. The
+decision's context is rebuilt from the trajectory and must hash to the digest and render the prompt ids the rollout
+recorded, so the trainer scores exactly the input the policy acted on."""
+
+import torch
+
+from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
+from halo.robotics.rollouts.policy_workers import gem4_inputs, render_chat_inputs
+from halo.robotics.schema import PolicyDecision, RobotTrajectory
+
+
+def decision_context(trajectory: RobotTrajectory, decision: PolicyDecision, history: int) -> DecisionContext:
+    """The context the policy saw at ``decision``: the observations up to its step (``history`` earlier ones), the
+    outputs of the decisions before it, the feedback it listed and the action executed just before its step."""
+    observations = [t.observation for t in trajectory.transitions[: decision.step_index]]
+    current = (
+        trajectory.transitions[decision.step_index].observation
+        if decision.step_index < len(trajectory.transitions)
+        else trajectory.final_observation
+    )
+    observations.append(current)
+    previous_action = trajectory.transitions[decision.step_index - 1].executed_action if decision.step_index else None
+    return DecisionContext(
+        instruction=current.instruction,
+        observations=tuple(observations[-(history + 1) :]),
+        previous_outputs=tuple(d.output for d in trajectory.decisions[: decision.decision_index]),
+        feedback=tuple(trajectory.feedback[i] for i in decision.feedback_indices),
+        previous_action=previous_action,
+    )
+
+
+def sampled_decisions(trajectory: RobotTrajectory) -> list[tuple[PolicyDecision, torch.Tensor]]:
+    """Each decision whose output recorded a likelihood, with that likelihood flattened to fp32. A chat completion that
+    decoded into no action is one of them: it was sampled, and its episode's reward answers for it."""
+    sampled = []
+    for decision in trajectory.decisions:
+        output = decision.output
+        recorded = output.token_logprobs if output.token_logprobs is not None else output.action_log_probs
+        if recorded is not None:
+            sampled.append((decision, torch.tensor(recorded, dtype=torch.float32).flatten()))
+    return sampled
+
+
+def prepare_recorded(
+    policy: RobotPolicyBase, trajectory: RobotTrajectory, decision: PolicyDecision
+) -> PreparedDecision:
+    """The decision's input rebuilt from the trajectory; raises when it no longer hashes to what the rollout saw, or
+    when the policy renders it to other prompt ids than the rollout recorded."""
+    history = (trajectory.provenance or {}).get("settings", {}).get("history", 0)
+    prepared = policy.prepare(decision_context(trajectory, decision, history))
+    where = f"{trajectory.trajectory_id} decision {decision.decision_index}"
+    if prepared.digest != decision.conditioning_digest:
+        raise ValueError(
+            f"{where}: the rebuilt input hashes to {prepared.digest}, the rollout recorded "
+            f"{decision.conditioning_digest}; the trainer would score another input than the policy acted on"
+        )
+    # The digest covers the messages, frames and tools but not their rendering, which a processor or chat template
+    # changed under the same model path would alter.
+    if prepared.prompt_token_ids is not None and prepared.prompt_token_ids != decision.prompt_token_ids:
+        raise ValueError(
+            f"{where}: the policy's processor renders other prompt ids than the rollout recorded; score with the "
+            "processor and chat template the rollout was collected with"
+        )
+    return prepared
+
+
+def chat_token_logprobs(
+    model, processor, prepared: PreparedDecision, token_ids: tuple[int, ...], sampling: dict
+) -> torch.Tensor:
+    """Per-token log-probabilities of ``token_ids`` after the decision's prompt under teacher forcing (fp32), from the
+    distribution the worker sampled: logits divided by the sampling temperature. Top-p truncation reshapes that
+    distribution per token, so a decision sampled with ``top_p < 1`` raises, as does a prompt rendered to other ids
+    than ``prepared.prompt_token_ids``."""
+    if sampling.get("top_p", 1.0) < 1.0:
+        raise ValueError(f"top_p={sampling['top_p']} truncates the sampling distribution; score top_p=1 rollouts")
+    temperature = float(sampling.get("temperature", 1.0))
+    if temperature <= 0:
+        raise ValueError("a greedy decision has no sampling distribution to score")
+    inputs = render_chat_inputs(processor, prepared.payload).to(model.device)
+    if inputs["input_ids"][0].tolist() != list(prepared.prompt_token_ids or ()):
+        raise ValueError("the processor renders other prompt ids than the decision was prepared with")
+    completion = torch.tensor([token_ids], device=model.device)
+    input_ids = torch.cat([inputs["input_ids"], completion], dim=1)
+    attention_mask = torch.ones_like(input_ids)
+    prompt_length = inputs["input_ids"].shape[1]
+    extra = {}
+    for key, value in inputs.items():
+        if key in ("input_ids", "attention_mask"):
+            continue
+        # Per-token tensors the processor emits for the prompt (Qwen3.5's mm_token_type_ids) mark the completion as
+        # text: zeros.
+        if value.dim() == 2 and value.shape == (1, prompt_length) and not value.is_floating_point():
+            value = torch.cat([value, torch.zeros_like(completion)], dim=1)
+        extra[key] = value
+    logits = model(input_ids=input_ids, attention_mask=attention_mask, **extra).logits
+    scored = (logits[0, prompt_length - 1 : -1].float() / temperature).log_softmax(dim=-1)
+    return scored.gather(-1, completion[0].unsqueeze(-1)).squeeze(-1)
+
+
+def gem4_action_logprobs(model, tokenizer, prepared: PreparedDecision, policy_actions) -> torch.Tensor:
+    """Per-element log-densities of a recorded GEM-4 chunk, as sampled in the policy's normalized action space
+    (``PolicyOutput.policy_actions``), under the policy's Gaussian."""
+    actions = torch.tensor(policy_actions, dtype=torch.float32).unsqueeze(0)
+    output = model(**gem4_inputs(model, tokenizer, [prepared.payload]), actions=actions.to(model.device))
+    return output.log_probs[0]

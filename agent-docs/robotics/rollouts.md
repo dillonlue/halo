@@ -34,17 +34,21 @@ sampling setting. An episode cancelled while its decision waits drops only its o
 
 - `ChatModelWorker` samples with transformers `generate` and records the sampled token ids, their
   log-probabilities under the distribution they were drawn from (after temperature and top-p), and the prompt ids
-  it rendered.
+  it rendered. It turns top-k off, which `generate` otherwise takes from the checkpoint or sets to 50. At
+  `top_p=1` a sampled step must score as the logits over the temperature, or it raises: a logits processor the
+  checkpoint's `generation_config` switches on (`repetition_penalty`, `min_p`, ...) would leave the trainer
+  rescoring another distribution.
 - `Gem4ModelWorker` runs GEM-4-VLA's forward over the batch: the mean chunk at temperature 0, else a draw from its
   Gaussian with per-element log-densities.
 
 `halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id or a
 checkpoint. GEM-4's release is grown by RoboCasa's domain row on load, and its q01/q99 bounds come from a split
-of ingested demonstrations (`robocasa_bounds.json` beside the rollouts). The grown parts start from `growth_seed`:
-unseeded, two processes built different policies from the same release and acted differently on the same cohort. Each
-policy loads in bf16 as it trains: a chat policy's parameters take the run-dtype cast, and a GEM-4 fine-tune loads
-through `load_saved_policy`, at the RoPE frequencies it trained with
-([GEM-4-VLA → Loading the release](README.md#loading-the-release)).
+of ingested demonstrations (`--bounds-store` and `--bounds-manifest`) or a bounds file (`--gem4-bounds`). The bounds
+in use are written beside the rollouts (`robocasa_bounds.json`), where the [RL checks](rl.md) read them, and a store
+that holds other bounds is refused. The grown parts start from `growth_seed`: unseeded, two processes built different
+policies from the same release and acted differently on the same cohort. Each policy loads in bf16 as it trains: a
+chat policy's parameters take the run-dtype cast, and a GEM-4 fine-tune loads through `load_saved_policy`, at the RoPE
+frequencies it trained with ([GEM-4-VLA → Loading the release](README.md#loading-the-release)).
 
 Two runs of one cohort start from identical simulator states. NVIDIA EGL on two A100 nodes rendered a few pixels
 of some frames one intensity level apart (about 0.01% of a 256×256 frame), so a policy can see slightly different

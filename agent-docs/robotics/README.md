@@ -7,7 +7,8 @@ its own environment behind an HTTP server: [RoboCasa simulator server](robocasa-
 arrive through an export and an ingestion step: [RoboCasa demonstrations](demonstrations.md). Qwen3.5 and Ministral 3
 act as [chat policies](chat-policies.md). They train with Halo's SFT path: [RoboCasa SFT](robocasa-sft.md). Every
 policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.md). Corrections reach a policy as
-[feedback](feedback.md). Policies are compared over matched [evaluation](evaluation.md) cohorts.
+[feedback](feedback.md). Policies are compared over matched [evaluation](evaluation.md) cohorts. Rollouts feed
+[RL](rl.md).
 
 ## Episode records
 

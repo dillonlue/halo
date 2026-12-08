@@ -53,11 +53,13 @@ def compute_bounds_q99(values: np.ndarray | torch.Tensor, mask: tuple[bool, ...]
     return BoundsQ99(q01=tuple(q01.tolist()), q99=tuple(q99.tolist()), mask=mask)
 
 
-def normalize(values: torch.Tensor, bounds: BoundsQ99) -> torch.Tensor:
-    """``2 (x - q01) / (q99 - q01) - 1``, clipped to [-1, 1], on the masked dimensions of ``values`` ``[..., D]``."""
+def normalize(values: torch.Tensor, bounds: BoundsQ99, *, clip: bool = True) -> torch.Tensor:
+    """``2 (x - q01) / (q99 - q01) - 1`` on the masked dimensions of ``values`` ``[..., D]``, clipped to [-1, 1] unless
+    ``clip`` is False; unclipped, it inverts :func:`denormalize` everywhere, which recovering a Gaussian sample that
+    left [-1, 1] needs."""
     q01, q99, mask = bounds._tensors(values)
-    scaled = (2.0 * (values - q01) / (q99 - q01).clamp_min(_MIN_SPAN) - 1.0).clamp(-1.0, 1.0)
-    return torch.where(mask, scaled, values)
+    scaled = 2.0 * (values - q01) / (q99 - q01).clamp_min(_MIN_SPAN) - 1.0
+    return torch.where(mask, scaled.clamp(-1.0, 1.0) if clip else scaled, values)
 
 
 def denormalize(values: torch.Tensor, bounds: BoundsQ99) -> torch.Tensor:

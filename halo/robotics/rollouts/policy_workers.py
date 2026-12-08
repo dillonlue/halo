@@ -87,7 +87,7 @@ def _decode_data_uri(url: str) -> Image.Image:
     return Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).convert("RGB")
 
 
-def _processor_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def processor_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Engine-form messages (``image_url`` data URIs) back in the form a processor's chat template renders."""
     converted = []
     for message in messages:
@@ -103,10 +103,24 @@ def _processor_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return converted
 
 
+def render_chat_inputs(processor, payload: dict[str, Any]):
+    """The processor's tensors for a chat payload's prompt, rendered as the inference worker renders it."""
+    return processor.apply_chat_template(
+        processor_messages(payload["messages"]),
+        tools=payload.get("tools"),
+        add_generation_prompt=True,
+        tokenize=True,
+        return_dict=True,
+        return_tensors="pt",
+        enable_thinking=False,
+    )
+
+
 class ChatModelWorker(PolicyWorkerBase):
     """A transformers chat VLM sampling one completion per decision with ``generate``. ``token_logprobs`` are the
     log-probabilities of the sampled tokens under the distribution they were sampled from (after temperature and
-    top-p), which is what an importance ratio against the trainer needs."""
+    top-p), which is what an importance ratio against the trainer needs. Top-k stays off, and a sampled ``top_p=1``
+    step whose scores another logits processor reshaped raises: the trainer rescores the temperature-scaled softmax."""
 
     def __init__(self, model, processor, *, policy_version: int, max_new_tokens: int = 512, **batching):
         super().__init__(policy_version=policy_version, max_batch=1, **batching)
@@ -116,34 +130,39 @@ class ChatModelWorker(PolicyWorkerBase):
 
     @torch.no_grad()
     def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
+        temperature, top_p = sampling.get("temperature", 1.0), sampling.get("top_p", 1.0)
+        rescorable = temperature > 0 and top_p >= 1.0
         results = []
         for payload in payloads:
-            inputs = self.processor.apply_chat_template(
-                _processor_messages(payload["messages"]),
-                tools=payload.get("tools"),
-                add_generation_prompt=True,
-                tokenize=True,
-                return_dict=True,
-                return_tensors="pt",
-                enable_thinking=False,
-            ).to(self.model.device)
+            inputs = render_chat_inputs(self.processor, payload).to(self.model.device)
             if sampling.get("seed") is not None:
                 torch.manual_seed(int(sampling["seed"]))
             generated = self.model.generate(
                 **inputs,
-                do_sample=sampling.get("temperature", 1.0) > 0,
-                temperature=sampling.get("temperature", 1.0) or None,
-                top_p=sampling.get("top_p", 1.0),
+                do_sample=temperature > 0,
+                temperature=temperature or None,
+                top_p=top_p,
+                # A top_k left unset inherits the checkpoint's or transformers' 50 and truncates the draw.
+                top_k=0,
                 max_new_tokens=sampling.get("max_new_tokens", self.max_new_tokens),
                 output_scores=True,
+                output_logits=True,
                 return_dict_in_generate=True,
             )
             prompt_length = inputs["input_ids"].shape[1]
             tokens = generated.sequences[0, prompt_length:]
-            logprobs = [
-                float(torch.log_softmax(score[0].float(), dim=-1)[token])
-                for score, token in zip(generated.scores, tokens, strict=True)
-            ]
+            logprobs = []
+            for score, logit, token in zip(generated.scores, generated.logits, tokens, strict=True):
+                drawn = torch.log_softmax(score[0].float(), dim=-1)
+                if rescorable and not torch.allclose(
+                    drawn, torch.log_softmax(logit[0].float() / temperature, dim=-1), rtol=0, atol=1e-5
+                ):
+                    raise ValueError(
+                        "generate sampled from more than the temperature-scaled softmax: the model's "
+                        "generation_config switches on a logits processor (repetition_penalty, min_p, typical_p, "
+                        "...) that the trainer does not rescore; set it to its neutral value before collecting"
+                    )
+                logprobs.append(float(drawn[token]))
             results.append(
                 {
                     "text": self.processor.tokenizer.decode(tokens, skip_special_tokens=False),
@@ -153,6 +172,27 @@ class ChatModelWorker(PolicyWorkerBase):
                 }
             )
         return results
+
+
+def gem4_inputs(model, tokenizer, payloads: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+    """GEM-4's forward inputs for a batch of prepared payloads, on the model's device and dtype."""
+    device, dtype = model.device, model.dtype
+
+    def frames(key: str) -> torch.Tensor:
+        stack = np.stack([np.asarray(Image.open(p[key]).convert("RGB")) for p in payloads])
+        return preprocess_frames(torch.from_numpy(stack)).to(device=device, dtype=dtype)
+
+    prompt_ids, prompt_mask = tokenize_instructions(
+        tokenizer, [p["instruction"] for p in payloads], model.config.prompt_max_len
+    )
+    return {
+        "scene_image": frames("scene_image"),
+        "wrist_image": frames("wrist_image"),
+        "prompt_input_ids": prompt_ids.to(device),
+        "prompt_attention_mask": prompt_mask.to(device),
+        "proprio": torch.tensor([p["proprio"] for p in payloads], device=device),
+        "domain_id": torch.tensor([p["domain_id"] for p in payloads], device=device),
+    }
 
 
 class Gem4ModelWorker(PolicyWorkerBase):
@@ -166,25 +206,12 @@ class Gem4ModelWorker(PolicyWorkerBase):
 
     @torch.no_grad()
     def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
-        device, dtype = self.model.device, self.model.dtype
-
-        def frames(key: str) -> torch.Tensor:
-            stack = np.stack([np.asarray(Image.open(p[key]).convert("RGB")) for p in payloads])
-            return preprocess_frames(torch.from_numpy(stack)).to(device=device, dtype=dtype)
-
-        prompt_ids, prompt_mask = tokenize_instructions(
-            self.tokenizer, [p["instruction"] for p in payloads], self.model.config.prompt_max_len
-        )
+        device = self.model.device
         generator = None
         if sampling.get("seed") is not None:
             generator = torch.Generator(device=device).manual_seed(int(sampling["seed"]))
         output = self.model(
-            scene_image=frames("scene_image"),
-            wrist_image=frames("wrist_image"),
-            prompt_input_ids=prompt_ids.to(device),
-            prompt_attention_mask=prompt_mask.to(device),
-            proprio=torch.tensor([p["proprio"] for p in payloads], device=device),
-            domain_id=torch.tensor([p["domain_id"] for p in payloads], device=device),
+            **gem4_inputs(self.model, self.tokenizer, payloads),
             sample=sampling.get("temperature", 0.0) > 0,
             generator=generator,
         )

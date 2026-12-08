@@ -26,6 +26,7 @@ from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS, verify_simulator_action_space
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_loading import (
+    GEM4_BOUNDS_FILE,
     demonstration_arrays,
     load_chat_policy,
     load_gem4_policy,
@@ -66,6 +67,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--task", default=None, help="RoboCasa task, e.g. CloseFridge")
     parser.add_argument("--scene-split", default="target", choices=["pretrain", "target", "all"], help="scene split")
     parser.add_argument("--episodes", type=int, default=1, help="episodes to run (default 1)")
+    parser.add_argument(
+        "--group-size",
+        type=int,
+        default=1,
+        help="rollouts per episode spec: a GRPO group sharing its start (default 1)",
+    )
     parser.add_argument("--seed", type=int, default=0, help="seed of the first episode; later ones add 1 (default 0)")
     parser.add_argument("--horizon", type=int, default=None, help="steps before an episode stops (with --task)")
     parser.add_argument("--image-size", type=int, default=256, help="square frame size (default 256, the datasets')")
@@ -100,12 +107,17 @@ def _policy(args: argparse.Namespace, store: TrajectoryStore):
         action_bounds, proprio_bounds = robocasa_bounds(
             *demonstration_arrays(read_split(TrajectoryStore(args.bounds_store), args.bounds_manifest))
         )
-        write_gem4_bounds(args.store, action_bounds, proprio_bounds)
     else:
         raise SystemExit("GEM-4 needs --gem4-bounds, or --bounds-store with --bounds-manifest")
-    return load_gem4_policy(
+    policy, worker = load_gem4_policy(
         args.model, store.images, action_bounds=action_bounds, proprio_bounds=proprio_bounds, device=args.device
     )
+    bounds = (policy.action_bounds, policy.proprio_bounds)
+    recorded = args.store / GEM4_BOUNDS_FILE
+    if recorded.is_file() and read_gem4_bounds(recorded) != bounds:
+        raise SystemExit(f"{args.store} holds rollouts normalized with other bounds; collect into another --store")
+    write_gem4_bounds(args.store, *bounds)
+    return policy, worker
 
 
 async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, worker) -> tuple[list, float]:
@@ -137,6 +149,7 @@ async def _collect(args: argparse.Namespace, store: TrajectoryStore, policy, wor
             )
             for i in range(args.episodes)
         ]
+    specs = [spec for spec in specs for _ in range(args.group_size)]
     sampling = {"temperature": args.temperature}
     if args.policy == "chat":
         sampling["max_new_tokens"] = args.max_new_tokens
