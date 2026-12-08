@@ -8,7 +8,7 @@ loads it yet.
 
 ## Velocity interface
 
-`SmolVLAPolicy` exposes the three calls every flow policy shares:
+`SmolVLAPolicy` exposes the three calls of the [`FlowPolicy` interface](flow-expert.md#the-flowpolicy-interface):
 
 | Call | Takes | Returns |
 |---|---|---|
@@ -119,8 +119,8 @@ conditioning, reproduces its log-densities bit for bit, without grad and with le
 ## Limits
 
 - No rollout worker or simulator adapter loads the policy yet.
-- No flow-matching loss: lerobot's joint training forward is not ported. A loss computes on `encode_observation` and
-  `velocity`.
+- No flow-matching loss: lerobot's joint training forward is not ported. `flow_matching_loss`
+  ([Supervised objective](flow-expert.md#supervised-objective)) computes one on `velocity`.
 - Real-time chunking, gradient checkpointing and every lerobot setting the loader refuses are not ported.
 - Halo's FSDP2 wrap shards per decoder layer only through a list named `layers`, `h` or `layer`, so it shards the
   policy's `text_layers` and `expert_layers` as one group with the root. Its mixed-precision policy computes every

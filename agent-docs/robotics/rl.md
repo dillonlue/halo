@@ -157,8 +157,9 @@ gives the `trajectory_index` and `rewards` GAE reads.
 `evaluate_flow_rows(policy, batch, *, schedule, fingerprints, with_values=False)` (`flow_evaluation.py`) rescores
 the recorded transitions with `rescore_flow_trace`, never on a resampled path. It returns `log_probs [N, K]` and the
 rows' `rollout_log_probs` as the behavior log-densities. Every transition of a real decision counts, and every
-padding decision is masked. The policy is the module a wrap such as FSDP2 shards in place. Each of its methods runs
-as exactly one call of the module itself, `self(...)`, so the wrap's hooks unshard what it reads:
+padding decision is masked. The policy is a [`FlowPolicy`](flow-expert.md#the-flowpolicy-interface), the module a
+wrap such as FSDP2 shards in place. Each of its methods runs as exactly one call of the module itself, `self(...)`,
+so the wrap's hooks unshard what it reads:
 
 - `encode_observation(observations)` runs once per batch and returns the conditioning;
 - `state_values(conditioning)`, under `with_values`, values the pre-action state from the conditioning alone,

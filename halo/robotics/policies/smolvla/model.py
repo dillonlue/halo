@@ -16,8 +16,8 @@
 # smolvlm_with_expert.py. Changes: the prefix and the action expert run as separate forwards of one module, the prefix
 # returning every text layer's keys and values as the conditioning in place of a cache dict; each decoder layer is a
 # module with its own forward; the joint training forward, real-time chunking, image special tokens, prefix padding,
-# the ALOHA adapters and torch.compile are dropped. RoPE, the masks, the eager attention, the time embedding and every
-# dtype cast are lerobot's.
+# the ALOHA adapters and torch.compile are dropped, and the time embedding moves to time_embedding.py. RoPE, the masks,
+# the eager attention and every dtype cast are lerobot's.
 """SmolVLA's flow policy: a SmolVLM2 prefix over the cameras, the instruction and the state, whose per-layer keys and
 values condition a half-width Llama action expert that predicts the velocity of a noisy action chunk. The prefix runs
 once per decision and the expert once per denoising step, both as calls of this module."""
@@ -37,6 +37,7 @@ from transformers.utils import ModelOutput
 
 from halo.robotics.policies.smolvla.config import SmolVLAConfig
 from halo.robotics.policies.smolvla.normalization import unnormalize_mean_std
+from halo.robotics.policies.time_embedding import sinusoidal_time_embedding
 
 # lerobot's apply_rope default: SmolVLA never reads the text config's rope_theta.
 ROPE_MAX_WAVELENGTH = 10_000
@@ -94,17 +95,6 @@ def build_attention_mask(pad_mask: torch.Tensor, block_starts: torch.Tensor) -> 
     most its own (big_vision's prefix-LM mask)."""
     blocks = torch.cumsum(block_starts, dim=1)
     return (blocks[:, None, :] <= blocks[:, :, None]) & (pad_mask[:, None, :] * pad_mask[:, :, None])
-
-
-def sinusoidal_time_embedding(
-    time: torch.Tensor, dimension: int, min_period: float, max_period: float
-) -> torch.Tensor:
-    """``[sin, cos]`` of each row's time ``[B]`` at periods spread geometrically from ``min_period`` to ``max_period``,
-    in float64: ``[B, dimension]``."""
-    fraction = torch.linspace(0.0, 1.0, dimension // 2, dtype=torch.float64, device=time.device)
-    period = min_period * (max_period / min_period) ** fraction
-    angles = (1.0 / period * 2 * math.pi)[None, :] * time[:, None]
-    return torch.cat([torch.sin(angles), torch.cos(angles)], dim=1)
 
 
 def eager_attention(
@@ -203,10 +193,10 @@ class SmolVLADecoderLayer(nn.Module):
 
 
 class SmolVLAPolicy(PreTrainedModel):
-    """SmolVLA's velocity network behind the universal flow interface: :meth:`encode_observation` builds a decision's
-    conditioning, :meth:`velocity` predicts the flow velocity under it and :meth:`decode_actions` maps a denoised chunk
-    to the robot's actions. Time runs from noise at τ=1 to the action at τ=0, with ``x_τ = τ·ε + (1-τ)·a`` and
-    velocity ``ε - a``, SmolVLA's own convention."""
+    """SmolVLA's velocity network behind the :class:`~halo.robotics.policies.flow_policy.FlowPolicy` interface:
+    :meth:`encode_observation` builds a decision's conditioning, :meth:`velocity` predicts the flow velocity under it
+    and :meth:`decode_actions` maps a denoised chunk to the robot's actions. Time runs from noise at τ=1 to the action
+    at τ=0, with ``x_τ = τ·ε + (1-τ)·a`` and velocity ``ε - a``, SmolVLA's own convention."""
 
     config: SmolVLAConfig
     config_class = SmolVLAConfig

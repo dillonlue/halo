@@ -102,14 +102,16 @@ def evaluate_flow_rows(
     a real decision unmasked and every padding decision masked, and under ``with_values`` the critic's value of each
     pre-action state. ``fingerprints`` names the files the policy being trained was loaded from.
 
-    ``policy`` is the module a wrap such as FSDP2 shards in place, and runs each of its methods as exactly one call of
-    itself, so the wrap's hooks unshard what it reads: ``encode_observation(observations)``, once per batch, returns the
-    conditioning; ``state_values(conditioning)`` returns fp32 ``[N]``; ``velocity(noisy_actions, timesteps,
-    conditioning)``, once per step, passes the fp32 ``noisy_actions [N, *latent]`` and ``timesteps [N]`` to that call
-    by keyword and leaves the conditioning unchanged. The values are taken before any velocity call, so they never see
-    a sampled action. Raises when a method runs other than one forward, when the velocity's forward receives either
-    input in another dtype than fp32 or not by keyword, and on a row sampled under another schedule, on another grid or
-    with another checkpoint, processor or normalization than ``fingerprints`` names."""
+    ``policy`` is the module a wrap such as FSDP2 shards in place: a
+    :class:`~halo.robotics.policies.flow_policy.FlowPolicy`, with ``state_values`` beside it under ``with_values``,
+    that runs each of these methods as exactly one call of itself, so the wrap's hooks unshard what it reads:
+    ``encode_observation(observations)``, once per batch, returns the conditioning; ``state_values(conditioning)``
+    returns fp32 ``[N]``; ``velocity(noisy_actions, timesteps, conditioning)``, once per step, passes the fp32
+    ``noisy_actions [N, *latent]`` and ``timesteps [N]`` to that call by keyword and leaves the conditioning
+    unchanged. The values are taken before any velocity call, so they never see a sampled action. Raises when a method
+    runs other than one forward, when the velocity's forward receives either input in another dtype than fp32 or not by
+    keyword, and on a row sampled under another schedule, on another grid or with another checkpoint, processor or
+    normalization than ``fingerprints`` names."""
     _verify_sampled_with(batch, schedule, fingerprints)
     trace = FlowSdeTrace(
         states=batch["flow_states"],

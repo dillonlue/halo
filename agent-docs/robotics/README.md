@@ -9,7 +9,8 @@ act as [chat policies](chat-policies.md). They train with Halo's SFT path: [Robo
 policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.md). Corrections reach a policy as
 [feedback](feedback.md). Policies are compared over matched [evaluation](evaluation.md) cohorts. Rollouts feed
 [RL](rl.md). A flow policy's noisy denoising steps and their densities are the
-[Flow-SDE action distributions](flow-sde.md), and SmolVLA is their reference [flow policy](smolvla.md).
+[Flow-SDE action distributions](flow-sde.md), and SmolVLA is their reference [flow policy](smolvla.md). Backbones
+with no flow head of their own share one [flow-matching action expert](flow-expert.md).
 
 ## Episode records
 
