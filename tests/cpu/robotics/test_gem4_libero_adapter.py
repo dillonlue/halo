@@ -24,11 +24,11 @@ from halo.robotics.policies.gem4.libero import (
     libero_proprio,
     libero_to_panda_omron,
 )
-from halo.robotics.policies.gem4.normalization import BoundsQ99, denormalize
 from halo.robotics.policies.gem4.processing import build_gem4_batch, preprocess_frames
 from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_ACTION_NORMALIZED, panda_omron_proprio, quat_to_axis_angle
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.normalization import BoundsQ99, denormalize
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_loading import load_gem4_libero_policy, write_gem4_bounds

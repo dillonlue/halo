@@ -17,8 +17,8 @@ from halo.model_loading.finalization import finalize_loaded_model
 from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_BACKEND
 from halo.robotics.policies.gem4.config import Gem4Config
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.libero_policy import LIBERO_POLICY_STATE_DIM
+from halo.robotics.policies.normalization import BoundsQ99
 
 RELEASE_REPO = "takaki99/GEM-4-FT-libero-object"
 RELEASE_REVISION = "2514a287c0d46bef65b86c6b3559294b7bdde310"

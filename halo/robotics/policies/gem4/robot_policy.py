@@ -9,8 +9,8 @@ from typing import Any
 import torch
 
 from halo.robotics.artifacts import ImageStore, canonical_json
-from halo.robotics.policies.gem4.normalization import BoundsQ99, denormalize, normalize
 from halo.robotics.policies.gem4.robocasa import ROBOCASA_DOMAIN_ID, panda_omron_proprio
+from halo.robotics.policies.normalization import BoundsQ99, denormalize, normalize
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_STATE_KEYS
 from halo.robotics.schema import PolicyFingerprints, PolicyOutput

@@ -10,9 +10,9 @@ from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from halo.config_validation import differs_from_default
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.release import GEMMA_REPO, GEMMA_REVISION, load_release, load_saved_policy
 from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_EXTRA_ACTION_DIM, ROBOCASA_NUM_DOMAINS
+from halo.robotics.policies.normalization import BoundsQ99
 
 
 def is_gem4_release(checkpoint: str) -> bool:

@@ -22,11 +22,11 @@ from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_CAMERAS, LIBERO_SCEN
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, build_gem4_libero_batch
-from halo.robotics.policies.gem4.normalization import BoundsQ99, normalize
 from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.normalization import BoundsQ99, normalize
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.smolvla.libero import SmolVLALiberoPolicy
 from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator

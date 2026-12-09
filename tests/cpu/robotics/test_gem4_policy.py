@@ -13,11 +13,11 @@ from halo.model_loading.finalization import finalize_loaded_model
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.policies.gem4.action_distribution import StateIndependentGaussian, gaussian_log_density
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.projectors import DomainAwareLinear
 from halo.robotics.policies.gem4.release import load_saved_policy
 from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_ACTION_NORMALIZED
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import PreparedDecision
 from halo.robotics.schema import PolicyOutput, from_json_dict, to_json_dict
 from tests.common.gem4_policy import tiny_gem4_actions, tiny_gem4_config, tiny_gem4_inputs

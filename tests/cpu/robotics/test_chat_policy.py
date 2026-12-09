@@ -29,14 +29,9 @@ from halo.robotics.policies.robot_tools import RobotToolCodec, RobotToolState
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_loading import CHAT_PROMPT_RECORD_FILE, resolve_chat_prompt_version
 from halo.robotics.schema import FeedbackEvent, PolicyOutput, RobotObservation
-from tests.common.models import MINISTRAL_3_3B, QWEN3_5_VLM_4B
+from tests.common.models import MINISTRAL_3_3B, PINNED_REVISIONS, QWEN3_5_VLM_4B
 from tests.common.tokenizers import load_cached_processor
 
-# The revisions the robotics recipes pin.
-REVISIONS = {
-    QWEN3_5_VLM_4B: "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
-    MINISTRAL_3_3B: "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
-}
 TOOL_SYNTAX = {QWEN3_5_VLM_4B: "qwen_xml", MINISTRAL_3_3B: "mistral"}
 CAMERAS = ("robot0_agentview_left", "robot0_eye_in_hand")
 
@@ -81,7 +76,7 @@ def test_messages_place_one_placeholder_per_frame_and_fixed_state_text(tmp_path)
 
 @pytest.fixture(params=[QWEN3_5_VLM_4B, MINISTRAL_3_3B])
 def processor(request):
-    return request.param, load_cached_processor(request.param, revision=REVISIONS[request.param])
+    return request.param, load_cached_processor(request.param, revision=PINNED_REVISIONS[request.param])
 
 
 # One decision's user turn as each family's template renders it under prompt version 2: the task, every label and the

@@ -24,10 +24,10 @@ from halo.optimizers.muon import build_muon_optimizer
 from halo.optimizers.param_groups import split_param_groups
 from halo.robotics.policies.gem4.action_distribution import gaussian_kl, gaussian_log_density
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.processing import Gem4Rows, build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA
+from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator, _terms, policy_forward_inputs

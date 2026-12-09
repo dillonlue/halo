@@ -140,7 +140,9 @@ gate logs the largest gap per element and per ratio unit. Under `behavior`, or w
   copies of its last row that execute no step. At one batch shape a row's result does not depend on the others.
 - Every sampled output records `PolicyFingerprints` of the weights rounded to bf16, so the dtype they load in stays a
   numerics setting (a value head left out: it samples nothing), of the tokenizer with GEM-4's prompt template and
-  frame transform, and of the bounds (`halo/robotics/policies/gem4/provenance.py`). The rollout's provenance records
+  frame transform, and of the bounds (`halo/robotics/policies/gem4/provenance.py`). The weights and tokenizer
+  fingerprints live in `halo/robotics/policies/fingerprints.py`, which the
+  [VLM flow expert's checkpoints](vlm-conditioning.md#saving-and-loading) share. The rollout's provenance records
   the worker's numerics under `inference`: the dtype, each tower's attention kernel, the batch size,
   `fp32_action_decoder` and the exploration standard deviation of each action dimension.
 - The script computes both from the policy it loaded and refuses a decision sampled with other weights, tokenizer or

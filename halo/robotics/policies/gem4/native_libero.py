@@ -12,11 +12,11 @@ from transformers import PreTrainedTokenizerBase
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LIBERO_SCENE_CAMERA, LIBERO_WRIST_CAMERA, libero_actions_from_openvla
-from halo.robotics.policies.gem4.normalization import denormalize, normalize
 from halo.robotics.policies.gem4.processing import LIBERO_FRAME_SIZE, preprocess_frames, tokenize_instructions
 from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robot_policy import gem4_sample_record
 from halo.robotics.policies.libero_policy import LiberoPolicyBase, build_libero_embodiment, read_libero_frames
+from halo.robotics.policies.normalization import denormalize, normalize
 from halo.robotics.policies.policy_base import PreparedDecision
 from halo.robotics.schema import PolicyFingerprints, PolicyOutput
 

@@ -1,0 +1,150 @@
+"""Tiny Ministral 3 3B and Neso-4B backbones for CPU tests: each release's own config at its pinned revision with the
+towers cut to a few narrow layers, its own processor and chat template, the conditioning adapter and flow policy over
+them, and LIBERO decisions to render through them."""
+
+import copy
+import functools
+
+import numpy as np
+import torch
+from transformers import AutoModelForImageTextToText, PreTrainedModel
+
+from halo.robotics.artifacts import ImageStore
+from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC
+from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
+from halo.robotics.policies.normalization import BoundsQ99
+from halo.robotics.policies.policy_base import DecisionContext
+from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
+from halo.robotics.policies.vlm_conditioning.libero import LIBERO_FLOW_PROMPT
+from halo.robotics.schema import RobotObservation
+from tests.common.flow_expert_backbone import tiny_flow_expert_config
+from tests.common.models import MINISTRAL_3_3B, NESO_4B, PINNED_REVISIONS
+from tests.common.tokenizers import load_cached_config, load_cached_processor
+
+VLM_RELEASES = {"mistral3": MINISTRAL_3_3B, "qwen3_5": NESO_4B}
+LIBERO_ACTION_DIM = LIBERO_ACTION_SPEC.dim
+LIBERO_FRAME_SIDE = 256
+# LIBERO-Spatial's train-split 1st and 99th percentiles of the 8-D state and the 7-D action, rounded.
+LIBERO_STATE_BOUNDS = BoundsQ99(
+    q01=(-0.27, -0.24, 0.92, 2.78, -1.32, -0.43, 0.0015, -0.04),
+    q99=(0.13, 0.36, 1.29, 3.28, 0.94, 0.63, 0.04, -0.0017),
+    mask=(True,) * 8,
+)
+LIBERO_ACTION_BOUNDS = BoundsQ99(
+    q01=(-0.75, -0.65, -0.94, -0.11, -0.21, -0.19, -1.0),
+    q99=(0.94, 0.88, 0.93, 0.1, 0.18, 0.14, 1.0),
+    mask=(True,) * 7,
+)
+# The towers each release's config keeps, cut to a few narrow layers. Qwen3.5 keeps its head width, which its M-RoPE
+# sections split, and its first eight layer types: three linear-attention layers before each full-attention one.
+_TINY_TOWERS = {
+    "mistral3": (
+        {
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_hidden_layers": 4,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 16,
+        },
+        {"hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 1, "num_attention_heads": 2, "head_dim": 16},
+    ),
+    "qwen3_5": (
+        {
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_hidden_layers": 8,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 1,
+            "linear_key_head_dim": 16,
+            "linear_value_head_dim": 16,
+            "linear_num_key_heads": 2,
+            "linear_num_value_heads": 4,
+        },
+        {"depth": 1, "hidden_size": 32, "intermediate_size": 64, "num_heads": 2, "out_hidden_size": 64},
+    ),
+}
+
+
+@functools.cache
+def release_config(model_type: str):
+    """The release's config, shared: copy it before changing it."""
+    release = VLM_RELEASES[model_type]
+    return load_cached_config(release, revision=PINNED_REVISIONS[release])
+
+
+@functools.cache
+def release_processor(model_type: str):
+    release = VLM_RELEASES[model_type]
+    return load_cached_processor(release, revision=PINNED_REVISIONS[release])
+
+
+def tiny_vlm_backbone(model_type: str, seed: int = 0, attn_implementation: str | dict = "eager") -> PreTrainedModel:
+    """The release's model class at its config with narrow towers, random fp32 weights drawn from ``seed``, under eager
+    attention by default, so a row encodes the same alone or batched up to float rounding; ``attn_implementation`` may
+    name each tower's by its config, as transformers takes it."""
+    config = copy.deepcopy(release_config(model_type))
+    text, vision = _TINY_TOWERS[model_type]
+    text_config = config.get_text_config()
+    text_config.update(text)
+    if getattr(text_config, "layer_types", None) is not None:
+        text_config.layer_types = text_config.layer_types[: text["num_hidden_layers"]]
+    config.vision_config.update(vision)
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        return AutoModelForImageTextToText.from_config(
+            config, attn_implementation=attn_implementation, dtype=torch.float32
+        )
+
+
+def tiny_vlm_adapter(model_type: str, backbone: PreTrainedModel) -> VlmConditioningAdapter:
+    return VlmConditioningAdapter(
+        backbone.config,
+        release_processor(model_type),
+        LIBERO_FLOW_PROMPT,
+        proprio_bounds=LIBERO_STATE_BOUNDS,
+        action_bounds=LIBERO_ACTION_BOUNDS,
+    )
+
+
+def tiny_vlm_flow_policy(model_type: str, seed: int = 0, **expert) -> FlowExpertPolicy:
+    """A flow policy over :func:`tiny_vlm_backbone` with a tiny expert over LIBERO's 7-D actions, drawn from
+    ``seed``."""
+    backbone = tiny_vlm_backbone(model_type, seed)
+    config = tiny_flow_expert_config(**{"chunk_size": 4, "action_dim": LIBERO_ACTION_DIM, **expert})
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        return FlowExpertPolicy(config, backbone, tiny_vlm_adapter(model_type, backbone))
+
+
+def libero_observation(
+    images: ImageStore, instruction: str, step: int, state: list[float], generator: np.random.Generator
+) -> RobotObservation:
+    """A LIBERO observation at ``step``: a random 256-px frame per camera of the flow prompt and the 8-D ``state``
+    split into its vectors."""
+    frames = tuple(
+        images.put(generator.integers(0, 256, (LIBERO_FRAME_SIDE, LIBERO_FRAME_SIDE, 3), dtype=np.uint8), camera)
+        for camera in LIBERO_FLOW_PROMPT.cameras
+    )
+    widths = [size for _, size in LEROBOT_LIBERO_STATE_LAYOUT]
+    split = np.split(np.asarray(state, dtype=np.float64), np.cumsum(widths)[:-1])
+    return RobotObservation(
+        step_index=step,
+        images=frames,
+        state={
+            key: tuple(float(v) for v in part) for key, part in zip(LIBERO_FLOW_PROMPT.state_keys, split, strict=True)
+        },
+        instruction=instruction,
+    )
+
+
+def libero_contexts(images: ImageStore, instructions: list[str], seed: int = 0) -> list[DecisionContext]:
+    """One decision per instruction, each at a random step and state inside LIBERO's bounds."""
+    generator = np.random.default_rng(seed)
+    low, high = np.array(LIBERO_STATE_BOUNDS.q01), np.array(LIBERO_STATE_BOUNDS.q99)
+    contexts = []
+    for instruction in instructions:
+        state = (low + (high - low) * generator.random(len(low))).tolist()
+        observation = libero_observation(images, instruction, int(generator.integers(0, 200)), state, generator)
+        contexts.append(DecisionContext(instruction=instruction, observations=(observation,)))
+    return contexts

@@ -16,7 +16,7 @@ from transformers import LlamaConfig, LlamaForCausalLM
 from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.gem4.normalization import BoundsQ99, denormalize, normalize
+from halo.robotics.policies.normalization import BoundsQ99, denormalize, normalize
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.recorded_likelihoods import (

@@ -14,7 +14,6 @@ from huggingface_hub.errors import LocalEntryNotFoundError
 from transformers import AutoTokenizer
 
 from halo.env import env_str
-from halo.robotics.policies.gem4.normalization import normalize
 from halo.robotics.policies.gem4.processing import preprocess_frames, tokenize_instructions
 from halo.robotics.policies.gem4.release import (
     GEMMA_REPO,
@@ -24,6 +23,7 @@ from halo.robotics.policies.gem4.release import (
     load_release,
     release_norm_bounds,
 )
+from halo.robotics.policies.normalization import normalize
 from tests.common.harness import gpu_test_main, record_check
 from tests.common.rank_log import log
 

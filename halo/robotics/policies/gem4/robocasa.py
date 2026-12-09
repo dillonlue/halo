@@ -7,7 +7,8 @@ import itertools
 import numpy as np
 import torch
 
-from halo.robotics.policies.gem4.normalization import BoundsQ99, compute_bounds_q99
+from halo.robotics.policies.gem4.normalization import compute_bounds_q99
+from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_STATE_LAYOUT
 
 # The domain row RoboCasa takes once the release's 13 are grown by one.

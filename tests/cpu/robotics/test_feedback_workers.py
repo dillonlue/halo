@@ -27,9 +27,9 @@ from halo.robotics.policies.action_tokens import ActionTokenCodec
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
 from halo.robotics.policies.demonstrated_decisions import demonstrated_decisions
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
-from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.rl.recorded_likelihoods import prepare_recorded
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC, ROBOCASA_BACKEND

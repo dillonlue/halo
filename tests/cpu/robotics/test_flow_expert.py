@@ -1,17 +1,16 @@
 """The flow expert behind the FlowPolicy interface, on a tiny backbone: both flow policies declare the protocol's
 calls; the flow-matching objective regresses ``ε - a`` at ``x_τ = (1-τ)a + τε`` with SmolVLA's times over the kept
 steps alone, held to velocities built from the inputs the expert received; the expert reads the backbone's width, every
-unmasked feature, the state and the time as given; the ``zero`` schedule replays a hand-written Euler loop, a
-stochastic trace rescores to ratio 1 directly and through ``evaluate_flow_rows``; fp32 times and noisy actions survive
-Halo's bf16 FSDP2 wrap; a frozen backbone encodes without grad and keeps its weights; and malformed calls raise."""
+unmasked feature, the state and the time as given; for every flow policy builder (the tiny backbone, Ministral 3 and
+Neso-4B), the ``zero`` schedule replays a hand-written Euler loop, a stochastic trace rescores to ratio 1 directly and
+through ``evaluate_flow_rows``, and fp32 times and noisy actions survive Halo's bf16 FSDP2 wrap; a frozen backbone
+encodes without grad and keeps its weights; and malformed calls raise."""
 
 import inspect
 import math
 
 import pytest
 import torch
-import torch.distributed as dist
-from torch.distributed.device_mesh import init_device_mesh
 
 from halo.distributed.fsdp import (
     IdentityParamSet,
@@ -31,6 +30,7 @@ from halo.robotics.policies.flow_policy import FlowPolicy
 from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.rl.flow_evaluation import evaluate_flow_rows
 from halo.robotics.schema import PolicyFingerprints
+from tests.common.distributed import one_rank_gloo_mesh
 from tests.common.flow_expert_backbone import (
     ACTION_OFFSET,
     ACTION_SCALE,
@@ -40,10 +40,13 @@ from tests.common.flow_expert_backbone import (
     tiny_noisy_actions,
     tiny_observations,
 )
+from tests.common.flow_policy_cases import FLOW_POLICY_CASES, FlowPolicyCase
 
 STOCHASTIC = FlowSdeSchedule(kind="sqrt_tau", scale=0.4, num_steps=10)
 NATIVE = FlowSdeSchedule(kind="zero", scale=0.0, num_steps=10)
 TASKS = [2, 3, 2]
+# The decisions each flow policy case's observations hold.
+CONTRACT_ROWS = 3
 
 
 @pytest.fixture
@@ -181,10 +184,18 @@ def test_the_velocity_reads_tau_as_given(policy, monkeypatch):
     assert not torch.equal(early, late)
 
 
-def test_the_zero_schedule_replays_a_hand_written_euler_loop(policy):
-    noise = tiny_noisy_actions(policy.config, len(TASKS), seed=3)
+@pytest.fixture(params=sorted(FLOW_POLICY_CASES))
+def flow_case(request) -> FlowPolicyCase:
+    """Each flow-expert policy builder; the Flow-SDE contract below holds for every one."""
+    return FLOW_POLICY_CASES[request.param]
+
+
+def test_the_zero_schedule_replays_a_hand_written_euler_loop(flow_case, tmp_path):
+    policy = flow_case.build().eval()
+    observations = flow_case.observations(policy, tmp_path, 0)
+    noise = tiny_noisy_actions(policy.config, CONTRACT_ROWS, seed=3)
     with torch.no_grad():
-        conditioning = policy.encode_observation(tiny_observations(TASKS))
+        conditioning = policy.encode_observation(observations)
         trace = sample_flow_trace(lambda x, t: policy.velocity(x, t, conditioning), NATIVE, noise)
         dt, x = -1.0 / NATIVE.num_steps, noise
         for step in range(NATIVE.num_steps):
@@ -195,8 +206,10 @@ def test_the_zero_schedule_replays_a_hand_written_euler_loop(policy):
     assert trace.log_densities is None
 
 
-def test_a_sampled_trace_rescores_to_ratio_one(policy):
-    observations, noise = tiny_observations(TASKS), tiny_noisy_actions(policy.config, len(TASKS), seed=4)
+def test_a_sampled_trace_rescores_to_ratio_one(flow_case, tmp_path):
+    policy = flow_case.build().eval()
+    observations = flow_case.observations(policy, tmp_path, 0)
+    noise = tiny_noisy_actions(policy.config, CONTRACT_ROWS, seed=4)
     with torch.no_grad():
         sampled = policy.encode_observation(observations)
         trace = sample_flow_trace(
@@ -207,22 +220,24 @@ def test_a_sampled_trace_rescores_to_ratio_one(policy):
             rescore_flow_trace(lambda x, t: policy.velocity(x, t, fresh), trace, STOCHASTIC).log_densities,
             trace.log_densities,
         )
-        other = policy.encode_observation(tiny_observations([3, 2, 3], seed=1))
+        other = policy.encode_observation(flow_case.observations(policy, tmp_path, 1))
         moved = rescore_flow_trace(lambda x, t: policy.velocity(x, t, other), trace, STOCHASTIC).log_densities
     assert not torch.equal(moved, trace.log_densities)
     conditioning = policy.encode_observation(observations)
     rescored = rescore_flow_trace(lambda x, t: policy.velocity(x, t, conditioning), trace, STOCHASTIC).log_densities
-    assert torch.equal(path_log_ratio(rescored, trace.log_densities), torch.zeros(len(TASKS)))
+    assert torch.equal(path_log_ratio(rescored, trace.log_densities), torch.zeros(CONTRACT_ROWS))
     rescored.sum().backward()
-    for parameter in (policy.backbone.embed_tokens.weight, policy.expert.feature_proj.weight):
+    for parameter in (flow_case.backbone_input(policy), policy.expert.feature_proj.weight):
         assert parameter.grad.abs().sum() > 0
     assert policy.expert.layers[-1].mlp[2].weight.grad.abs().sum() > 0
 
 
-def test_evaluate_flow_rows_scores_the_expert_at_ratio_one(policy):
-    """The RL evaluator runs each call as one forward of the policy, with the velocity inputs in fp32 by keyword."""
-    observations = tiny_observations(TASKS)
-    noise = tiny_noisy_actions(policy.config, len(TASKS), seed=5)
+def test_evaluate_flow_rows_scores_the_expert_at_ratio_one(flow_case, tmp_path):
+    """The RL evaluator runs each call as one forward of the policy, with the velocity inputs in fp32 by keyword, and
+    values each decision through the value head the policy carries."""
+    policy = flow_case.build(value_head=True, value_head_widths=(16, 8)).eval()
+    observations = flow_case.observations(policy, tmp_path, 0)
+    noise = tiny_noisy_actions(policy.config, CONTRACT_ROWS, seed=5)
     with torch.no_grad():
         conditioning = policy.encode_observation(observations)
         trace = sample_flow_trace(
@@ -231,7 +246,7 @@ def test_evaluate_flow_rows_scores_the_expert_at_ratio_one(policy):
     fingerprints = PolicyFingerprints(
         checkpoint=sha256_hex(b"tiny"), processor=sha256_hex(b"tokens"), normalization=sha256_hex(b"affine")
     )
-    rows = len(TASKS)
+    rows = CONTRACT_ROWS
     batch = {
         "observations": observations,
         "flow_states": trace.states,
@@ -242,27 +257,28 @@ def test_evaluate_flow_rows_scores_the_expert_at_ratio_one(policy):
         "policy_fingerprints": [fingerprints] * rows,
         "decision_mask": torch.ones(rows, dtype=torch.bool),
     }
-    evaluation = evaluate_flow_rows(policy, batch, schedule=STOCHASTIC, fingerprints=fingerprints)
+    evaluation = evaluate_flow_rows(policy, batch, schedule=STOCHASTIC, fingerprints=fingerprints, with_values=True)
     assert torch.equal(evaluation.log_ratios("behavior"), torch.zeros(rows, STOCHASTIC.num_steps))
-    evaluation.log_probs.sum().backward()
+    with torch.no_grad():
+        assert torch.equal(evaluation.values.detach(), policy.state_values(policy.encode_observation(observations)))
+    (evaluation.values.square().sum() - evaluation.log_probs.sum()).backward()
     assert policy.expert.velocity_proj.weight.grad.abs().sum() > 0
+    assert policy.value_head.mlp[0].weight.grad.abs().sum() > 0
 
 
 @pytest.fixture
 def single_rank_mesh(tmp_path):
-    dist.init_process_group("gloo", rank=0, world_size=1, init_method=f"file://{tmp_path / 'pg'}")
-    try:
-        yield init_device_mesh("cpu", (1,))
-    finally:
-        dist.destroy_process_group()
+    with one_rank_gloo_mesh(tmp_path) as mesh:
+        yield mesh
 
 
 @pytest.mark.parametrize("cast_forward_inputs", [None, True], ids=["as resolved", "forced cast (control)"])
 def test_a_bf16_fsdp2_wrap_hands_the_expert_fp32_times_and_noisy_actions(
-    policy, single_rank_mesh, monkeypatch, cast_forward_inputs
+    flow_case, tmp_path, single_rank_mesh, monkeypatch, cast_forward_inputs
 ):
     """Halo's wrap computes in bf16 and casts every forward input to it unless a layer declares an fp32 input; a bf16
-    τ = 0.7 reads as 0.6992."""
+    τ = 0.7 reads as 0.6992. The backbone computes in bf16 all the same."""
+    policy = flow_case.build().eval()
     times, received = [], {}
     embed = flow_expert_model.sinusoidal_time_embedding
     monkeypatch.setattr(
@@ -273,10 +289,11 @@ def test_a_bf16_fsdp2_wrap_hands_the_expert_fp32_times_and_noisy_actions(
     wrap = mixed_precision_policy(torch.bfloat16, fp32_reduce=True, cast_forward_inputs=cast)
     apply_fsdp2_per_layer(policy, single_rank_mesh, wrap, False, IdentityParamSet())
     policy.register_forward_pre_hook(lambda _m, _a, kwargs: received.update(kwargs), with_kwargs=True)
-    observations, actions = tiny_observations(TASKS), tiny_noisy_actions(policy.config, len(TASKS))
-    tau = torch.full((len(TASKS),), 0.7)
+    observations = flow_case.observations(policy, tmp_path, 0)
+    actions, tau = tiny_noisy_actions(policy.config, CONTRACT_ROWS), torch.full((CONTRACT_ROWS,), 0.7)
     with torch.no_grad():
         conditioning = policy.encode_observation(observations)
+        assert conditioning.features.dtype == torch.bfloat16, "premise: the backbone computes in bf16"
         if cast:
             with pytest.raises(ValueError, match="fp32 noisy actions and timesteps"):
                 policy.velocity(actions, tau, conditioning)

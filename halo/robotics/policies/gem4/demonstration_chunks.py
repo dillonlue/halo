@@ -10,9 +10,9 @@ import torch
 from transformers import PreTrainedTokenizerBase
 
 from halo.robotics.policies.demonstrated_decisions import build_action_windows
-from halo.robotics.policies.gem4.normalization import normalize
 from halo.robotics.policies.gem4.processing import build_gem4_batch
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.normalization import normalize
 from halo.robotics.schema import RobotTrajectory
 
 

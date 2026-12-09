@@ -25,10 +25,10 @@ from halo.robotics.policies.gem4.checkpoints import (
 )
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
 from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, build_gem4_libero_batch
-from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints
 from halo.robotics.policies.gem4.release import LiberoRelease, load_release, read_release_meta
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
+from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.smolvla.libero import (
     SmolVLALiberoPolicy,
     build_libero_fingerprints,

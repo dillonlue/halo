@@ -2,8 +2,9 @@
 
 GEM-4-VLA, Ministral 3 3B and Neso-4B have no flow-matching action head. `halo/robotics/policies/flow_expert/` gives
 each the same configurable conditional flow-matching expert, trained separately per backbone, behind the velocity
-interface [SmolVLA](smolvla.md) exposes. A conditioning adapter per backbone is the only model-specific part. No real
-backbone has an adapter yet: the code ships the adapter interface, and the tests run a tiny backbone.
+interface [SmolVLA](smolvla.md) exposes. A conditioning adapter per backbone is the only model-specific part.
+Ministral 3 3B and Neso-4B share the [VLM conditioning adapter](vlm-conditioning.md); GEM-4 has none yet, and the
+tests below run a tiny backbone.
 
 ## The FlowPolicy interface
 
@@ -131,7 +132,7 @@ An MSE regression head trained on the same features puts none there: it predicts
 
 ## Limits
 
-- No GEM-4, Ministral or Neso adapter, rows, collator, loader or entry script exists yet. The entry-script path
+- No GEM-4 adapter, and no rows, collator, loader or entry script, exists yet. The entry-script path
   (`parse_script_args`, the script's seeding, the trainer's FSDP2 wrap under `torchrun`) lands with the first
   consumer that has LIBERO data; the tests cover the trainer alone.
 - Noise and τ come from the global RNG, which every rank seeds alike, so data-parallel ranks draw the same noise

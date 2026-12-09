@@ -11,7 +11,8 @@ policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.m
 [feedback](feedback.md). Policies are compared over matched [evaluation](evaluation.md) cohorts. Rollouts feed
 [RL](rl.md). A flow policy's noisy denoising steps and their densities are the
 [Flow-SDE action distributions](flow-sde.md), and SmolVLA is their reference [flow policy](smolvla.md). Backbones
-with no flow head of their own share one [flow-matching action expert](flow-expert.md).
+with no flow head of their own share one [flow-matching action expert](flow-expert.md), which Ministral 3 and Neso-4B
+drive through one [VLM conditioning adapter](vlm-conditioning.md).
 
 ## Episode records
 
@@ -191,7 +192,8 @@ building the optimizer.
   eef_quat_rel, gripper_qpos]`, the proprio projector's input width. RoboCasa's projector row starts random like the
   other new rows, so it learns this mapping from RoboCasa data. The base pose is left out.
 - Normalization: `compute_bounds_q99` takes each dimension's 1st and 99th percentile over the dataset;
-  `normalize` maps that range onto [-1, 1] and clips, `denormalize` inverts it.
+  `normalize` maps that range onto [-1, 1] and clips, `denormalize` inverts it. These two live in
+  `halo/robotics/policies/normalization.py`, which the [VLM conditioning adapter](vlm-conditioning.md) shares.
 
 ### LIBERO adapter
 

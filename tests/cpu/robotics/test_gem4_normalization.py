@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 import torch
 
-from halo.robotics.policies.gem4.normalization import BoundsQ99, compute_bounds_q99, denormalize, normalize
+from halo.robotics.policies.gem4.normalization import compute_bounds_q99
+from halo.robotics.policies.normalization import BoundsQ99, denormalize, normalize
 
 BOUNDS = BoundsQ99(q01=(-2.0, 0.0, 1.0), q99=(2.0, 1.0, 1.0), mask=(True, False, True))
 

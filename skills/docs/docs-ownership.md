@@ -220,6 +220,9 @@ changes.
 | `halo/robotics/policies/distributions/` | `agent-docs/robotics/flow-sde.md` |
 | `halo/robotics/policies/smolvla/` | `agent-docs/robotics/smolvla.md` |
 | `halo/robotics/policies/flow_expert/`, `halo/robotics/policies/flow_policy.py`, `halo/robotics/policies/time_embedding.py`, `halo/robotics/policies/value_head.py` | `agent-docs/robotics/flow-expert.md` |
+| `halo/robotics/policies/vlm_conditioning/` | `agent-docs/robotics/vlm-conditioning.md` |
+| `halo/robotics/policies/normalization.py` | `agent-docs/robotics/README.md` |
+| `halo/robotics/policies/fingerprints.py` | `agent-docs/robotics/rl.md` |
 | `halo/robotics/policies/demonstrated_decisions.py`, `halo/robotics/policies/gem4/demonstration_chunks.py`, `halo/robotics/policies/gem4/checkpoints.py`, `halo/configs/robotics.py`, `scripts/training/robocasa_gem4_sft.py` | `agent-docs/robotics/robocasa-sft.md` |
 | `halo/robotics/rollouts/`, `halo/robotics/policies/gem4/robot_policy.py`, `halo/robotics/policies/inference_numerics.py` | `agent-docs/robotics/rollouts.md` |
 | `halo/robotics/feedback/` | `agent-docs/robotics/feedback.md` |

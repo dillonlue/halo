@@ -26,10 +26,10 @@ from halo.robotics.policies.gem4.checkpoints import (
 )
 from halo.robotics.policies.gem4.demonstration_chunks import Gem4ChunkCollator, gem4_training_rows
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.gem4.normalization import normalize
 from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.normalization import normalize
 from halo.robotics.rollouts.policy_loading import demonstration_arrays, load_gem4_policy
 from halo.trainers.sft import DistributedSFTTrainer
 from tests.common.gem4_policy import PROMPT_WORDS, robocasa_tiny_gem4_config
