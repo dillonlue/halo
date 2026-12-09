@@ -16,7 +16,6 @@ from PIL import Image
 from halo.robotics.artifacts import ImageStore, TrajectoryStore, read_manifest
 from halo.robotics.datasets.libero_demonstrations import (
     LEROBOT_LIBERO_DATASETS,
-    LEROBOT_LIBERO_STATE_LAYOUT,
     LIBERO_BENCHMARK_TASKS,
     benchmark_language,
     build_libero_demonstration,
@@ -28,8 +27,8 @@ from halo.robotics.datasets.libero_demonstrations import (
 from halo.robotics.datasets.normalization_statistics import normalization_statistics
 from halo.robotics.datasets.robocasa_demonstrations import DemonstrationError
 from halo.robotics.datasets.splits import read_split
-from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_BACKEND
-from halo.robotics.policies.gem4.processing import orient_frame
+from halo.robotics.frames import orient_frame
+from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC, LIBERO_BACKEND
 from tests.common.lerobot_libero import DATASET_TASKS, write_lerobot_libero
 from tests.common.repo import load_script_module
 

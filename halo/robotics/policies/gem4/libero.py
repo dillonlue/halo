@@ -8,9 +8,9 @@ from typing import Any
 import torch
 
 from halo.robotics.artifacts import ImageStore
-from halo.robotics.libero import LIBERO_ACTION_SPEC
+from halo.robotics.frames import FrameOrientation
+from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_FRAME_ORIENTATION
 from halo.robotics.policies.gem4.normalization import BoundsQ99
-from halo.robotics.policies.gem4.processing import FrameOrientation
 from halo.robotics.policies.gem4.release import release_norm_stats
 from halo.robotics.policies.gem4.robocasa import (
     PANDA_OMRON_EEF_POS,
@@ -29,8 +29,6 @@ LIBERO_OBJECT_BASE_POSITION = (-0.6, 0.0, 0.0)
 # Upstream's LIBERO evaluation resizes a rendered frame to the 224x224 of its RLDS training frames before SigLIP's
 # transform.
 LIBERO_FRAME_SIZE = 224
-# Upstream's conversion of a rendered frame: the training frames are MuJoCo's bottom-up render rotated 180 degrees.
-LIBERO_FRAME_ORIENTATION: FrameOrientation = "mirror"
 _GRIPPER = LIBERO_ACTION_SPEC.component("gripper_close").start
 
 

@@ -3,15 +3,15 @@ SigLIP's resize, crop and normalization, batched from prepared payloads. A paylo
 them first, as the LIBERO adapter does to match the release's training frames."""
 
 import logging
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
 from transformers import PreTrainedTokenizerBase
 
 from halo.log import warn_once
+from halo.robotics.frames import read_stored_frame
 
 logger = logging.getLogger(__name__)
 
@@ -23,22 +23,6 @@ CROP_SIZE = 224
 
 # Instructions whose cut prompt was already logged, so a run warns once per instruction, not once per decision.
 _cut_instructions: set[str] = set()
-
-# How a stored frame (top-down rows, as Halo keeps every frame) is turned before preprocessing: ``none`` keeps it,
-# ``mirror`` flips it left to right, ``raw`` restores MuJoCo's bottom-up rows.
-FrameOrientation = Literal["none", "mirror", "raw"]
-
-
-def orient_frame(frame: np.ndarray, orientation: FrameOrientation) -> np.ndarray:
-    """A stored frame ``[H, W, 3]`` turned to ``orientation``. Mirroring it reproduces MuJoCo's render rotated 180
-    degrees, the form LIBERO's training frames took."""
-    if orientation == "none":
-        return frame
-    if orientation == "mirror":
-        return frame[:, ::-1]
-    if orientation == "raw":
-        return frame[::-1]
-    raise ValueError(f"orient_frame: unknown orientation {orientation!r}")
 
 
 def format_prompt(instruction: str) -> str:
@@ -104,11 +88,6 @@ def preprocess_frames(frames: torch.Tensor, *, frame_size: int | None = None) ->
     return (pixels - 0.5) / 0.5
 
 
-def _read_frame(payload: dict[str, Any], key: str) -> np.ndarray:
-    frame = np.asarray(Image.open(payload[key]).convert("RGB"))
-    return np.ascontiguousarray(orient_frame(frame, payload.get("frame_orientations", {}).get(key, "none")))
-
-
 def build_gem4_batch(
     tokenizer: PreTrainedTokenizerBase, payloads: list[dict[str, Any]], prompt_max_len: int
 ) -> dict[str, torch.Tensor]:
@@ -121,7 +100,12 @@ def build_gem4_batch(
     (frame_size,) = sizes
 
     def frames(key: str) -> torch.Tensor:
-        stack = np.stack([_read_frame(payload, key) for payload in payloads])
+        stack = np.stack(
+            [
+                read_stored_frame(payload[key], payload.get("frame_orientations", {}).get(key, "none"))
+                for payload in payloads
+            ]
+        )
         return preprocess_frames(torch.from_numpy(stack), frame_size=frame_size)
 
     input_ids, attention_mask = tokenize_instructions(

@@ -18,9 +18,14 @@ from PIL import Image
 from halo.robotics.artifacts import ImageStore, TrajectoryStore
 from halo.robotics.datasets.normalization_statistics import normalization_statistics
 from halo.robotics.datasets.robocasa_demonstrations import DemonstrationError
-from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_CAMERAS, LIBERO_SCENE_IDS
-from halo.robotics.policies.gem4.libero import LIBERO_FRAME_ORIENTATION
-from halo.robotics.policies.gem4.processing import orient_frame
+from halo.robotics.frames import orient_frame
+from halo.robotics.libero import (
+    LEROBOT_LIBERO_STATE_LAYOUT,
+    LIBERO_ACTION_SPEC,
+    LIBERO_CAMERAS,
+    LIBERO_FRAME_ORIENTATION,
+    LIBERO_SCENE_IDS,
+)
 from halo.robotics.schema import (
     EpisodeSpec,
     RobotObservation,
@@ -66,9 +71,8 @@ LIBERO_BENCHMARK_TASKS = {
 LEROBOT_LIBERO_CAMERAS = dict(
     zip(("observation.images.image", "observation.images.wrist_image"), LIBERO_CAMERAS, strict=True)
 )
-# ``observation.state``: the world-frame eef position, robosuite's axis-angle of the eef quaternion and the two
-# finger joints. info.json names it x, y, z, rx, ry, rz, rw, gripper, which it is not.
-LEROBOT_LIBERO_STATE_LAYOUT = (("robot0_eef_pos", 3), ("robot0_eef_axis_angle", 3), ("robot0_gripper_qpos", 2))
+# ``observation.state`` holds LEROBOT_LIBERO_STATE_LAYOUT, robosuite's axis-angle in its middle; info.json names it
+# x, y, z, rx, ry, rz, rw, gripper, which it is not.
 # robosuite's ControlEnv horizon, past which LIBERO refuses a step: every recorded episode fits it.
 LIBERO_ENV_HORIZON = 1000
 LEROBOT_CODEBASE_VERSION = "v3.0"

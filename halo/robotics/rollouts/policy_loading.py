@@ -1,7 +1,8 @@
 """Policy plus inference worker for each supported model, from a Hub id or a checkpoint directory: Qwen3.5 and
 Ministral 3 as chat policies, GEM-4-VLA from its release (grown by RoboCasa's domain, or run as trained through the
-LIBERO adapter) or a fine-tuned checkpoint."""
+LIBERO adapter) or a fine-tuned checkpoint, and SmolVLA on native LIBERO."""
 
+import functools
 import json
 from pathlib import Path
 from typing import Literal
@@ -12,7 +13,8 @@ from transformers import AutoModelForImageTextToText, AutoProcessor
 
 from halo.model_loading.dtype import cast_parameters_to_run_dtype
 from halo.model_loading.finalization import finalize_loaded_model
-from halo.robotics.artifacts import ImageStore
+from halo.robotics.artifacts import ImageStore, TensorStore
+from halo.robotics.frames import FrameOrientation
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion, ToolCallSyntax
 from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_blocks,
@@ -23,12 +25,18 @@ from halo.robotics.policies.gem4.checkpoints import (
 )
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy, LiberoRelease
 from halo.robotics.policies.gem4.normalization import BoundsQ99
-from halo.robotics.policies.gem4.processing import FrameOrientation
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints
 from halo.robotics.policies.gem4.release import load_release, read_release_meta
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
+from halo.robotics.policies.smolvla.libero import (
+    SmolVLALiberoPolicy,
+    build_libero_fingerprints,
+    build_libero_observations,
+    smolvla_numerics,
+)
+from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint, load_smolvla_tokenizer
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
-from halo.robotics.rollouts.policy_workers import ChatModelWorker, Gem4ModelWorker
+from halo.robotics.rollouts.policy_workers import ChatModelWorker, FlowModelWorker, Gem4ModelWorker
 
 ChatFamily = Literal["qwen3_5", "mistral3"]
 _TOOL_SYNTAX: dict[ChatFamily, ToolCallSyntax] = {"qwen3_5": "qwen_xml", "mistral3": "mistral"}
@@ -36,6 +44,9 @@ _TOOL_SYNTAX: dict[ChatFamily, ToolCallSyntax] = {"qwen3_5": "qwen_xml", "mistra
 GEM4_BOUNDS_FILE = "robocasa_bounds.json"
 # Written beside a chat SFT dataset, and kept in the run directory of a checkpoint trained on it: the prompt format.
 CHAT_PROMPT_RECORD_FILE = "robocasa_prompt.json"
+# How long SmolVLA's worker waits to fill a batch. A decision takes about 0.27 s on an H200 whatever its batch up to 8,
+# so waiting for the other episodes' simulator steps, tens of milliseconds, costs less than a forward of its own.
+SMOLVLA_BATCH_WINDOW_S = 0.1
 
 
 def resolve_chat_prompt_version(model_name: str, requested: ChatPromptVersion | None) -> ChatPromptVersion:
@@ -183,6 +194,39 @@ def load_gem4_libero_policy(
     )
     worker = Gem4ModelWorker(
         model, load_gem4_tokenizer(release_dir), policy_version=policy_version, max_batch=max_batch
+    )
+    return policy, worker
+
+
+def load_smolvla_libero_policy(
+    model: str,
+    images: ImageStore,
+    tensors: TensorStore,
+    *,
+    device: str,
+    revision: str | None = None,
+    policy_version: int = 0,
+    max_batch: int = 8,
+    seed: int = 0,
+) -> tuple[SmolVLALiberoPolicy, FlowModelWorker]:
+    """SmolVLA on native LIBERO: the release by its Hub id or directory, or a saved policy, at its stored dtypes. The
+    policy records each decision's path in ``tensors`` with the fingerprints of the files it loaded. The worker runs
+    every forward on ``max_batch`` rows, which each rollout records with the rest of :func:`smolvla_numerics`, and
+    draws its noise from ``seed``."""
+    smolvla, checkpoint = load_smolvla_checkpoint(model, revision=revision, device=device)
+    config = smolvla.config
+    policy = SmolVLALiberoPolicy(
+        f"smolvla:{model}", images, tensors, config=config, fingerprints=build_libero_fingerprints(config, checkpoint)
+    )
+    worker = FlowModelWorker(
+        smolvla,
+        functools.partial(build_libero_observations, load_smolvla_tokenizer(), config, device=device),
+        latent_shape=policy.latent_shape,
+        describe_numerics=functools.partial(smolvla_numerics, smolvla),
+        policy_version=policy_version,
+        seed=seed,
+        max_batch=max_batch,
+        batch_window_s=SMOLVLA_BATCH_WINDOW_S,
     )
     return policy, worker
 

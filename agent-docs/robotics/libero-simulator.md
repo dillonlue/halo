@@ -7,7 +7,9 @@ executes LIBERO's own 7-D actions in LIBERO's scenes. This is a separate backend
 RoboCasa: `--gem4-adapter libero` keeps that meaning.
 
 On Halo's side, `LIBERO_BACKEND` (`halo/robotics/libero.py`) names the server `halo-libero` and its serve module
-`halo_libero.serve`, and holds the action spec, cameras, state keys, suites and scene ids below.
+`halo_libero.serve`, and holds the action spec, cameras, state keys, suites and scene ids below. SmolVLA acts on it
+through its [LIBERO binding](smolvla.md#on-native-libero), and `build_cohort.py --backend libero` freezes its
+episodes ([Evaluation → LIBERO-Object SmolVLA cohorts](evaluation.md#libero-object-smolvla-cohorts)).
 
 ## Install
 
@@ -108,9 +110,33 @@ whose controller is not a delta OSC_POSE with that scaling.
 The cameras are `agentview` and `robot0_eye_in_hand`. Frames are MuJoCo's bottom-up render flipped to top-down rows,
 the convention RoboCasa's frames follow; a build refuses a robosuite whose `IMAGE_CONVENTION` macro is not `opengl`.
 LIBERO's datasets and policies turn the raw render 180 degrees (`[::-1, ::-1]`), which is Halo's frame mirrored left
-to right, so a policy trained on them mirrors both frames. The state keys are `robot0_eef_pos` (world frame),
+to right, so a policy trained on them mirrors both frames ([Policies on native LIBERO](#policies-on-native-libero)). The state keys are `robot0_eef_pos` (world frame),
 `robot0_eef_quat` (xyzw), `robot0_gripper_qpos` and `robot0_joint_pos`. robosuite samples a step's observation 2 ms
 before the step ends, as every LIBERO client sees it.
+
+## Policies on native LIBERO
+
+`halo/robotics/libero.py` holds the conversion every policy trained on LIBERO's datasets reads an observation
+through, and each native binding builds on it:
+
+- Cameras: two roles, `LIBERO_SCENE_CAMERA` (`agentview`) and `LIBERO_WRIST_CAMERA` (`robot0_eye_in_hand`), in that
+  order as `LIBERO_CAMERAS`. A binding maps its model's camera slots onto the roles.
+- Frames: `LIBERO_FRAME_ORIENTATION` (`mirror`), the 180-degree turn of the datasets' frames, applied by
+  `read_stored_frame` and `orient_frame` (`halo/robotics/frames.py`), through which GEM-4's LIBERO adapter, the
+  LIBERO demonstrations and every native binding read frames.
+- State: `LEROBOT_LIBERO_STATE_LAYOUT`, the world-frame eef position, the eef's axis-angle and the two finger joints,
+  8 values. `lerobot_libero_state` builds it from an observation's `robot0_eef_pos`, `robot0_eef_quat` and
+  `robot0_gripper_qpos`, and names any of them the observation lacks. Its axis-angle, `lerobot_axis_angle`, follows
+  lerobot's fp32 arithmetic: `w` clamped to [-1, 1] and an angle of `2·acos(w)`, so a negative `w` reads as an angle
+  past π about the flipped axis. GEM-4's robosuite-style `quat_to_axis_angle` rounds differently.
+
+`LiberoPolicyBase` (`halo/robotics/policies/libero_policy.py`) is the abstract base of a native binding. Its `prepare`
+names the current frame of each camera by file once the image store re-checks its digest, in `LIBERO_CAMERAS` order,
+with the 8-D state and the instruction, and hashes the frames' digests, the state, the instruction and the policy id
+into the decision's digest. `read_libero_frames` reads a camera's frames back from such payloads, turned.
+`build_libero_embodiment` records the shared conversion and the model's camera pairs, in its order, as every
+rollout's `embodiment_adapter`. A binding implements `interpret`, decoding its model's output into LIBERO's 7-D
+actions. [SmolVLA](smolvla.md#on-native-libero) is the first.
 
 ## State and reproducibility
 

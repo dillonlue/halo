@@ -1,6 +1,6 @@
 # Closed-loop rollouts
 
-Evaluation, trajectory collection and RL run RoboCasa episodes through one loop, `run_policy_episode`
+Evaluation, trajectory collection and RL run RoboCasa and native LIBERO episodes through one loop, `run_policy_episode`
 (`halo/robotics/rollouts/episode_runner.py`). Each decision:
 
 1. The policy prepares the exact input from a `DecisionContext`, which carries the action that ran last: with
@@ -53,6 +53,18 @@ sampling setting. An episode cancelled while its decision waits drops only its o
   rollout's provenance as
   `inference`, and each sampled output names the policy's `PolicyFingerprints`
   ([RL → The policy update](rl.md#the-policy-update)).
+- `FlowModelWorker` runs a [flow policy](flow-expert.md#the-flowpolicy-interface): it encodes the batch once, denoises
+  one path per row under the Flow-SDE schedule its sampling settings name, `{"flow_schedule": {kind, scale,
+  num_steps}}` (`build_flow_sampling`), and decodes the final states. Settings that hold anything else, a temperature
+  among them, raise. One generator, seeded once, draws every row's initial noise and transition noise, so the members
+  of a group sharing a start draw independently. Which decisions share a forward follows the episodes' timing, so a
+  collection does not repeat under the same seed; a recorded path replays and rescores bit for bit at its recorded
+  numerics. Each
+  answer holds the path, its grid and, under a stochastic schedule, each transition's log-density. Every forward holds
+  `max_batch` rows, its padding repeating the last decision, and its `numerics` come from the policy's
+  `describe_numerics(batch_size=max_batch)`, which every rollout records as `inference`. `forward_numerics`
+  (`halo/robotics/policies/inference_numerics.py`) gives the dtype, attention kernels and batch size both workers'
+  numerics share.
 
 `halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id at `--revision`
 or a checkpoint. GEM-4's release is grown by RoboCasa's domain row on load and takes its q01/q99 bounds from a split
@@ -67,6 +79,9 @@ cast, and a GEM-4 fine-tune loads through `load_saved_policy`, at the RoPE frequ
 
 `load_gem4_libero_policy` loads the release ungrown instead, on its own LIBERO-Object domain row and statistics, and
 writes those as the store's bounds ([GEM-4-VLA → LIBERO adapter](README.md#libero-adapter)).
+
+`load_smolvla_libero_policy` loads SmolVLA at its stored dtypes and binds it to native LIBERO
+([SmolVLA → On native LIBERO](smolvla.md#on-native-libero)); its decisions record their paths in the store's tensors.
 
 Two runs of one cohort start from identical simulator states. NVIDIA EGL on two A100 nodes rendered a few pixels
 of some frames one intensity level apart (about 0.01% of a 256×256 frame), so a policy can see slightly different
@@ -92,6 +107,19 @@ refused with a chat policy. `--gem4-adapter libero` runs the release through the
 ```bash
 python scripts/robocasa/collect_rollouts.py --policy gem4 --gem4-adapter libero --model <release> \
     --cohort <cohort.json> --sim-endpoints <urls> --store <rollouts>
+```
+
+`--policy smolvla` runs SmolVLA on [halo-libero](libero-simulator.md) servers; every other policy runs on RoboCasa's.
+It needs a sampler and a replanning period, from its cohort or from `--flow-schedule` (`zero`, the native Euler
+sampler, `sqrt_tau` or `sqrt_odds`, with `--flow-scale` and `--flow-steps`) and `--executed-steps`; the release
+replans after every action. Without `--flow-steps` the schedule takes the checkpoint's own step count. `--seed`, which
+it requires, seeds its noise: two collections of one cohort under one seed would draw from one noise stream. A
+temperature, GEM-4's bounds, a cohort frozen with a temperature or one of another simulator's episodes stop it before
+the model loads:
+
+```bash
+python scripts/robocasa/collect_rollouts.py --policy smolvla --model HuggingFaceVLA/smolvla_libero \
+    --cohort <libero cohort.json> --group-size 8 --seed 1 --sim-endpoints <urls> --store <rollouts>
 ```
 
 On a GPU node, MuJoCo renders through NVIDIA EGL when the server runs with `MUJOCO_GL=egl`, on the GPU CUDA shows

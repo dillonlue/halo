@@ -7,15 +7,21 @@ import base64
 import io
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import torch
 from PIL import Image
 
+from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
+from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.gem4.processing import build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_numerics
 
 logger = logging.getLogger(__name__)
+
+# The one sampling setting of a flow-matching decision: its Flow-SDE schedule, as ``FlowSdeSchedule.to_json_dict``.
+FLOW_SCHEDULE_SAMPLING = "flow_schedule"
 
 
 class PolicyWorkerBase(ABC):
@@ -237,4 +243,91 @@ class Gem4ModelWorker(PolicyWorkerBase):
                 "log_probs": None if log_probs is None else log_probs[i].float().cpu().tolist(),
             }
             for i in range(len(payloads))
+        ]
+
+
+def build_flow_sampling(schedule: FlowSdeSchedule) -> dict[str, Any]:
+    """The sampling settings a flow-matching rollout decides with and records: the schedule its denoising follows."""
+    return {FLOW_SCHEDULE_SAMPLING: schedule.to_json_dict()}
+
+
+def resolve_flow_schedule(sampling: Mapping[str, Any]) -> FlowSdeSchedule:
+    """The Flow-SDE schedule ``sampling`` names. Raises on settings that hold anything else, such as a temperature, which
+    a flow policy has no use for, on a schedule of other fields, and on one :class:`FlowSdeSchedule` refuses."""
+    if set(sampling) != {FLOW_SCHEDULE_SAMPLING}:
+        raise ValueError(
+            f"a flow-matching policy samples under a Flow-SDE schedule alone, given as {FLOW_SCHEDULE_SAMPLING!r}; "
+            f"these sampling settings hold {sorted(sampling)}. Sample with build_flow_sampling(schedule)"
+        )
+    fields = sampling[FLOW_SCHEDULE_SAMPLING]
+    if not isinstance(fields, Mapping) or set(fields) != set(FlowSdeSchedule().to_json_dict()):
+        raise ValueError(
+            f"a Flow-SDE schedule is given by {sorted(FlowSdeSchedule().to_json_dict())}, as "
+            f"FlowSdeSchedule.to_json_dict writes it; got {fields}"
+        )
+    return FlowSdeSchedule(**fields)
+
+
+class FlowModelWorker(PolicyWorkerBase):
+    """A flow-matching policy (:class:`~halo.robotics.policies.flow_policy.FlowPolicy`) answering a batch of decisions
+    in one denoising chain. ``build_observations(payloads)`` builds the observation tensors on the policy's device,
+    which it encodes once for every velocity call of the chain. Every forward holds ``max_batch`` rows, its padding
+    repeating the last decision, and ``describe_numerics(batch_size=max_batch)`` names how it computes, so an update can score the
+    recorded paths at the shape they were sampled at. Each row's initial noise ``[*latent_shape]`` and its transition
+    noise come from one generator, seeded by ``seed``, so rows and batches draw independently. Each answer holds the
+    decoded chunk, the row's path, its grid and, under a stochastic schedule, each transition's log-density."""
+
+    def __init__(
+        self,
+        model,
+        build_observations: Callable[[Sequence[Mapping[str, Any]]], Mapping[str, torch.Tensor]],
+        *,
+        latent_shape: tuple[int, ...],
+        describe_numerics: Callable[..., dict[str, Any]],
+        policy_version: int,
+        seed: int = 0,
+        **batching,
+    ):
+        super().__init__(policy_version=policy_version, **batching)
+        self.model = model.eval()
+        self.build_observations = build_observations
+        self.latent_shape = tuple(latent_shape)
+        self.describe_numerics = describe_numerics
+        self.generator = torch.Generator(device=model.device).manual_seed(seed)
+
+    @property
+    def numerics(self) -> dict[str, Any]:
+        return self.describe_numerics(batch_size=self.max_batch)
+
+    @torch.no_grad()
+    def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
+        if len(payloads) > self.max_batch:
+            raise ValueError(f"FlowModelWorker answers at most max_batch={self.max_batch} decisions per forward")
+        schedule = resolve_flow_schedule(sampling)
+        # The batch shape rounds the bf16 velocity, so a recorded density holds only at the shape it was computed at.
+        rows = payloads + [payloads[-1]] * (self.max_batch - len(payloads))
+        conditioning = self.model.encode_observation(self.build_observations(rows))
+        noise = torch.randn(
+            (len(rows), *self.latent_shape),
+            generator=self.generator,
+            dtype=torch.float32,
+            device=self.model.device,
+        )
+        trace = sample_flow_trace(
+            lambda x, tau: self.model.velocity(x, tau, conditioning), schedule, noise, self.generator
+        )
+        actions = self.model.decode_actions(trace.states[:, -1]).cpu().numpy()
+        states = trace.states.cpu().numpy()
+        log_densities = None if trace.log_densities is None else trace.log_densities.cpu().numpy()
+        return [
+            {
+                "actions": actions[row],
+                "flow_states": states[row],
+                "flow_times": trace.times.numpy(),
+                "flow_diffusion": trace.diffusion.numpy(),
+                "flow_log_densities": None if log_densities is None else log_densities[row],
+                "schedule_kind": schedule.kind,
+                "schedule_fingerprint": trace.schedule_fingerprint,
+            }
+            for row in range(len(payloads))
         ]

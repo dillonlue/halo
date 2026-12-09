@@ -3,11 +3,13 @@ served model accept one spelling and one set of defaults."""
 
 import argparse
 from collections.abc import Sequence
+from typing import get_args
 
 from halo.checkpoint.format import DEFAULT_MAX_SHARD_SIZE
 from halo.checkpoint.tools.offline_export import TASK_MODEL_CLASSES
 from halo.inference.endpoints import DEFAULT_LOCAL_BASE_URL, resolve_local_api_key
 from halo.model_loading.dtype import DTYPE_BY_NAME
+from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeKind, FlowSdeSchedule
 
 # What ``--model_id`` accepts; kept in step with ``resolve_checkpoint_source``.
 HUB_SOURCE_HELP = "Hub repo id or a local checkpoint directory"
@@ -151,3 +153,51 @@ def add_openai_endpoint_args(
     if model_help is not None:
         parser.add_argument("--model", type=str, required=True, help=model_help)
     return parser
+
+
+def add_flow_schedule_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """``--flow-schedule``, ``--flow-scale`` and ``--flow-steps``: the Flow-SDE schedule a flow-matching policy samples
+    under, which :func:`resolve_flow_schedule_args` builds, so a cohort and its rollouts name it alike."""
+    parser.add_argument(
+        "--flow-schedule",
+        default=None,
+        choices=get_args(FlowSdeKind),
+        help="flow policies: the Flow-SDE schedule; zero is the native deterministic Euler sampler",
+    )
+    parser.add_argument(
+        "--flow-scale",
+        type=float,
+        default=None,
+        help=f"flow policies: the schedule's noise scale (default 0 under zero, else {FlowSdeSchedule.scale})",
+    )
+    parser.add_argument(
+        "--flow-steps",
+        type=int,
+        default=None,
+        help="flow policies: denoising steps (default: the policy's native sampler's, where a policy is loaded)",
+    )
+    return parser
+
+
+def resolve_flow_schedule_args(args: argparse.Namespace, native_num_steps: int | None) -> FlowSdeSchedule | None:
+    """The schedule the flow flags name, or None when they name none; without ``--flow-steps`` it takes
+    ``native_num_steps``, the policy's own sampler's. Exits for ``--flow-scale`` or ``--flow-steps`` without
+    ``--flow-schedule``, for no step count where no policy gives one, and for a schedule :class:`FlowSdeSchedule`
+    refuses."""
+    if args.flow_schedule is None:
+        if args.flow_scale is not None or args.flow_steps is not None:
+            raise SystemExit("--flow-scale and --flow-steps shape the schedule --flow-schedule names; give it too")
+        return None
+    num_steps = native_num_steps if args.flow_steps is None else args.flow_steps
+    if num_steps is None:
+        raise SystemExit(
+            f"--flow-schedule {args.flow_schedule}: no policy is loaded to give its steps; give --flow-steps"
+        )
+    scale = 0.0 if args.flow_scale is None and args.flow_schedule == "zero" else args.flow_scale
+    given = {"scale": scale, "num_steps": num_steps}
+    try:
+        return FlowSdeSchedule(
+            kind=args.flow_schedule, **{key: value for key, value in given.items() if value is not None}
+        )
+    except ValueError as error:
+        raise SystemExit(f"--flow-schedule {args.flow_schedule}: {error}") from None

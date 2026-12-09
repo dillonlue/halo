@@ -1,13 +1,16 @@
 """A tiny random SmolVLA policy of the release's architecture for CPU tests: a two-layer SmolVLM vision tower over 4x4
-patches pixel-shuffled to four tokens, four text and four expert layers alternating self- and cross-attention, and
-observation inputs for it."""
+patches pixel-shuffled to four tokens, four text and four expert layers alternating self- and cross-attention,
+observation inputs for it, a LIBERO-shaped variant saved as a checkpoint, and a character tokenizer for its vocabulary."""
+
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from transformers import LlamaConfig
+from transformers import BatchEncoding, LlamaConfig
 from transformers.models.smolvlm.configuration_smolvlm import SmolVLMVisionConfig
 
 from halo.robotics.policies.smolvla.config import SmolVLAConfig
+from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 
 TINY_IMAGE_SIZE = 32
 TINY_PROMPT_LENGTH = 6
@@ -72,3 +75,48 @@ def tiny_smolvla_inputs(config: SmolVLAConfig, batch: int = 2, seed: int = 0) ->
 def tiny_noisy_actions(config: SmolVLAConfig, batch: int = 2, seed: int = 1) -> torch.Tensor:
     generator = torch.Generator().manual_seed(seed)
     return torch.randn(batch, config.chunk_size, config.max_action_dim, generator=generator)
+
+
+def tiny_libero_smolvla_config(**overrides) -> SmolVLAConfig:
+    """The tiny policy at LIBERO's widths: the 8-D state SmolVLA reads there and the 7-D action, padded to 8, with room
+    for 40 instruction tokens, more than the fake LIBERO server's instructions hold."""
+    fields = {
+        "tokenizer_max_length": 40,
+        "state_dim": 8,
+        "action_dim": 7,
+        "max_state_dim": 8,
+        "max_action_dim": 8,
+        "state_stats": {"mean": [0.1 * i for i in range(8)], "std": [0.5 + 0.25 * i for i in range(8)]},
+        "action_stats": {"mean": [0.05 * i - 0.1 for i in range(7)], "std": [0.2 + 0.1 * i for i in range(7)]},
+    }
+    return tiny_smolvla_config(**{**fields, **overrides})
+
+
+def save_tiny_libero_smolvla(directory: Path, seed: int = 0, **overrides) -> Path:
+    """A tiny LIBERO-shaped policy, its config fields ``overrides`` changes, as ``save_pretrained`` writes it, which
+    ``load_saved_policy`` reloads."""
+    torch.manual_seed(seed)
+    SmolVLAPolicy(tiny_libero_smolvla_config(**overrides)).save_pretrained(directory)
+    return directory
+
+
+class CharacterTokenizer:
+    """One id per character within the tiny vocabulary (0 pads), truncated to ``max_length`` and right-padded to the
+    longest or to ``max_length``, as SmolVLA's processing calls a tokenizer."""
+
+    def __init__(self, vocab_size: int = 64):
+        self.vocab_size = vocab_size
+
+    def __call__(self, texts, *, max_length, truncation, padding, padding_side, return_tensors):
+        assert (truncation, padding_side, return_tensors) == (True, "right", "pt") and padding in (
+            "longest",
+            "max_length",
+        )
+        ids = [[ord(c) % (self.vocab_size - 1) + 1 for c in text][:max_length] for text in texts]
+        longest = max_length if padding == "max_length" else max(map(len, ids))
+        return BatchEncoding(
+            {
+                "input_ids": torch.tensor([row + [0] * (longest - len(row)) for row in ids]),
+                "attention_mask": torch.tensor([[1] * len(row) + [0] * (longest - len(row)) for row in ids]),
+            }
+        )

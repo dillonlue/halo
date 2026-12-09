@@ -3,8 +3,8 @@
 `halo/robotics/policies/smolvla/` ports SmolVLA from lerobot v0.6.0 (`30da8e68`) onto Halo's transformers. It loads
 the LIBERO release, `HuggingFaceVLA/smolvla_libero@6721902b`: 605M parameters, a SmolVLM2-500M prefix and a flow
 expert that predicts a 50-step chunk of 7-D actions, padded to 32. It is the reference policy of the
-[Flow-SDE action distributions](flow-sde.md): its velocity drives the Flow-SDE sampler unchanged. No rollout worker
-loads it yet.
+[Flow-SDE action distributions](flow-sde.md): its velocity drives the Flow-SDE sampler unchanged. It acts on
+[native LIBERO](libero-simulator.md) through Halo's [rollout loop](rollouts.md) ([On native LIBERO](#on-native-libero)).
 
 ## Velocity interface
 
@@ -75,7 +75,7 @@ in fp32.
 
 - Frames: uint8 `[B, H, W, 3]` to fp32 `[B, 3, H, W]` in [0, 1], resized bilinearly to 512 with top-left zero padding,
   then mapped to [-1, 1]. LIBERO's 256-pixel frames need no padding. The 180-degree turn lerobot's LIBERO environment
-  applies belongs to the environment adapter.
+  applies belongs to the [LIBERO binding](#on-native-libero).
 - Instruction: a trailing newline, then SmolVLM2's tokenizer at the pinned `4cde9d20`, up to 48 tokens, right-padded
   to the longest.
 - State: the 8-D LIBERO state, `(x - mean)/(std + 1e-8)`, zero-padded to 32. Actions unnormalize as `x·std + mean`.
@@ -99,6 +99,105 @@ matmuls to full precision.
 
 `load_saved_policy` reloads a `save_pretrained` directory at the dtypes it was saved in, its value head included;
 `from_pretrained` would load the whole policy at one dtype.
+
+## On native LIBERO
+
+`SmolVLALiberoPolicy` (`libero.py`) runs the policy on the [native LIBERO server](libero-simulator.md) through the
+[shared LIBERO conversion](libero-simulator.md#policies-on-native-libero), as lerobot v0.6.0's LIBERO environment feeds
+it: the frames turned 180 degrees from MuJoCo's render, lerobot's 8-D state and the benchmark's instruction. What it
+adds is SmolVLA's own:
+
+- Cameras: `image` reads the scene camera (`agentview`) and `image2` the wrist camera (`robot0_eye_in_hand`).
+- Inputs: the frames, state and instruction go through SmolVLA's processing, the instruction padded to a fixed
+  length (below).
+- Action: the whole decoded chunk of 50 LIBERO actions, recorded unclipped; the rollout clips what it executes.
+
+ From the raw observations of the three
+[parity references](#parity-with-lerobot), the binding rebuilds lerobot's tokens, frames in [0, 1] and
+normalized state bit for bit on an H200 node. On an AMD EPYC 9654 host the axis-angle after 10 and 50 actions is one
+fp32 ulp off, and lerobot's own function computes the same there.
+
+`FlowModelWorker` ([Inference workers](rollouts.md#inference-workers)) samples a batch of decisions with one prefix
+and one velocity call per denoising step. Every forward holds the worker's `max_batch` rows, and the binding pads
+every instruction to `tokenizer_max_length` (48), lerobot's `pad_language_to: max_length`, so a decision's prefix
+does not depend on the other rows of its batch. A padded token is masked out of every attention. Each rollout records
+`smolvla_numerics` as its `inference` provenance: `dtype`, `attn_implementation` (`vision`), `batch_size`,
+`instruction_length`, `parameter_dtypes` (the parameter count of each dtype, which tells the release's bf16 trunk and
+fp32 projections from a policy cast whole), `float32_matmul_precision` and `cudnn_allow_tf32`. Each decision records its path in the trajectory store's `TensorStore` as a
+`FlowSdeTraceRecord` with `PolicyFingerprints`. Under the `zero` schedule the path holds no densities and the
+decision's `trace_kind` is `deterministic`; under `sqrt_tau` or `sqrt_odds` every transition's behavior log-density is
+recorded and `flow_update_rows` reads the decision back. `build_libero_fingerprints` hashes the checkpoint's
+`model.safetensors` and `config.json`, how the binding builds its inputs (the pinned tokenizer, the processing fields of
+the config and the embodiment, its cameras in order) and the MEAN_STD statistics. A trainer that loads the same checkpoint computes the same three, and `evaluate_flow_rows`
+refuses a decision sampled with others.
+
+`load_smolvla_checkpoint` loads the release by its Hub id at the pinned revision, a release directory, or a
+`save_pretrained` directory, and returns the directory it read; another Hub id is refused as one.
+`get_native_num_steps` reads the step count of a checkpoint's native sampler from its `config.json` before any weight
+loads. `load_smolvla_libero_policy` pairs the policy with
+its worker, which waits up to 0.1 s to fill a batch.
+
+### Closed loop on LIBERO-Object
+
+The 50 episodes of lerobot's own evaluation of this release (10 tasks at init states 0 to 4), the
+[frozen cohort](evaluation.md#libero-object-smolvla-cohorts) `libero-object-smolvla-ode-10x5`, ran through Halo with the `zero` schedule over 10 steps, one action per decision and a 280-step horizon. The release
+solved 45 of 50, 90.0% (Wilson 95% [78.6, 95.7]). lerobot v0.6.0 solved 47 of the same episodes, 94.0% ([83.8,
+97.9]), and each rate lies inside the other's interval:
+
+| Episodes | Count |
+|---|---|
+| Both solve | 43 |
+| Only lerobot solves | 4: bbq sauce 0, butter 2, milk 1, tomato sauce 2 |
+| Only Halo solves | 2: milk 2, salad dressing 4 |
+| Neither solves | 1: cream cheese 1 |
+
+The exact McNemar test on the 6 split episodes gives p = 0.69. Every failure runs out the horizon, and the episodes
+both solve take 151.7 steps on average in Halo and 153.5 in lerobot.
+
+The two runs see the same first observation. For task 0 at init state 0, Halo's eef pose, fingers and both 256-pixel
+frames at step 0 equal lerobot's raw observation bit for bit, and from the raw observation the binding builds
+lerobot's batch. Where the runs part:
+
+- Each decision draws its own initial noise, which the deterministic sampler still takes, from another stream.
+- lerobot's run kept TF32 on, and Halo pins full fp32 precision.
+- Halo batches 2 to 8 decisions, where lerobot ran 1.
+
+An episode's outcome moves with that noise. Bbq sauce at init state 0 failed in the 50-episode run, and 7 of 8 more
+zero-schedule rollouts from its pinned start solve it.
+
+### Grouped Flow-SDE rollouts
+
+On tasks 0 to 4 at init state 0, eight rollouts per episode from its pinned start, `sqrt_tau` at scale 0.4 over 10
+steps solved 39 of 40, 97.5% ([87.1, 99.6]), and the `zero` schedule 38 of 40, 95.0% ([83.5, 98.6]).
+
+These rollouts were recorded before the worker held one shape: each forward ran the 1 to 8 decisions that had
+arrived, and padded their instructions to the batch's longest. A fresh process rescored the 5,804 Flow-SDE decisions
+through `flow_update_rows`, `FlowUpdateCollator` and `evaluate_flow_rows` on the same H200:
+
+| Batches | Transitions at log-ratio 0 | Mean, p99 and max of \|log-ratio\| | Max path \|log-ratio\| |
+|---|---|---|---|
+| The worker's own: the rows each forward held, in order | 58,040 of 58,040 | 0, 0, 0 | 0 |
+| 8 in store order | 886 of 58,040 | 0.26, 1.32, 3.17 | 5.79 |
+
+The gap is bf16 rounding at other shapes. Four of these decisions, each scored at its recorded states on CPU:
+
+| Scored again at | Mean relative \|Δv\| | Max \|Δv\| | Mean and max \|Δ log-density\| |
+|---|---|---|---|
+| The instruction padded to 48 tokens, 1 row | 3.0e-3 | 0.025 | 0.15, 0.65 |
+| 8 rows, padded to 48 tokens either way | 1.7e-3 | 0.047 | 0.07, 1.15 |
+| Both | 3.9e-3 | 0.048 | 0.20, 1.45 |
+| The same shape again | 0 | 0 | 0, 0 |
+| Each of the three above, the policy cast to fp32 | 3e-7 | 5e-6 | under 2.5e-4 |
+| fp32 against the release's dtypes, one shape | 7.3e-3 | 0.062 | 0.28, 1.43 |
+
+In fp32 a change of shape leaves only fp32 rounding, so the masks hide every padded token. The differences grow toward
+the last transition, whose std is the smallest, 0.04. The worker therefore holds every forward at its `max_batch`
+rows and every instruction at 48 tokens, and records both in `inference`, so an update scoring at the recorded
+numerics reproduces the recorded densities. That fixed shape moves the executed first action of the deterministic
+evaluation's first decisions by 2.0e-4 on average and 0.0017 at most (10 tasks at init state 0, replayed on CPU from
+their recorded observations and noise), against 0.036 at most between fp32 and the release's dtypes. Under
+`old_log_prob_source: behavior`, the default, an update's ratio denominator is the worker's recorded density, and the
+trainer's own score feeds the parity gate ([RL → The policy update](rl.md#the-policy-update)).
 
 ## Parity with lerobot
 
@@ -127,7 +226,6 @@ conditioning, reproduces its log-densities bit for bit, without grad and with le
 
 ## Limits
 
-- No rollout worker or simulator adapter loads the policy yet.
 - No flow-matching loss: lerobot's joint training forward is not ported. `flow_matching_loss`
   ([Supervised objective](flow-expert.md#supervised-objective)) computes one on `velocity`.
 - Real-time chunking, gradient checkpointing and every lerobot setting the loader refuses are not ported.
@@ -135,4 +233,6 @@ conditioning, reproduces its log-densities bit for bit, without grad and with le
   policy's `text_layers` and `expert_layers` as one group with the root. Its mixed-precision policy computes every
   parameter at one dtype, so a bf16 wrap computes the release's fp32 projections in bf16.
 - One decision, the prefix and 10 expert calls without grad in eager mode, takes 263 ms at batch 1 and 276 ms at batch
-  8 on an H200 (2.2 GiB peak): launch-bound, so rollouts should batch environments.
+  8 on an H200 (2.2 GiB peak): launch-bound, so rollouts should batch environments. With eight LIBERO servers, episodes
+  fall out of step and the worker's batches hold 4.3 decisions on average, at 0.30 s each: about 10 decisions a
+  second.

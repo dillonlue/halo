@@ -1,11 +1,41 @@
+# Copyright 2025 The HuggingFace Inc. team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Modified for Halo from lerobot v0.6.0 (30da8e68): lerobot_axis_angle is LiberoProcessorStep._quat2axisangle from
+# src/lerobot/processor/env_processor.py, and libero_state follows that step's state concatenation. The arithmetic and
+# its fp32 order are unchanged.
 """Native LIBERO's fixed facts on Halo's side: the 7-D OSC_POSE action vector its Panda executes, the cameras and
 state vectors an episode records, the scene entries that name an episode, and the simulator backend that serves
-them. The GEM-4 LIBERO adapter (``policies/gem4/libero.py``) runs LIBERO's actions on RoboCasa instead."""
+them; and the conversion every policy trained on LIBERO's datasets reads an observation through: the scene and wrist
+camera roles, the frame turn, and lerobot's 8-D state with its axis-angle. The GEM-4 LIBERO adapter
+(``policies/gem4/libero.py``) runs LIBERO's actions on RoboCasa instead."""
 
+from collections.abc import Mapping, Sequence
+
+import torch
+
+from halo.robotics.frames import FrameOrientation
 from halo.robotics.schema import ActionComponent, ActionSpec
 from halo.robotics.simulation.backend import SimulatorBackend
 
-LIBERO_CAMERAS = ("agentview", "robot0_eye_in_hand")
+# The camera each role names; a binding maps its model's camera slots onto the roles.
+LIBERO_SCENE_CAMERA = "agentview"
+LIBERO_WRIST_CAMERA = "robot0_eye_in_hand"
+LIBERO_CAMERAS = (LIBERO_SCENE_CAMERA, LIBERO_WRIST_CAMERA)
+# LIBERO's datasets and the policies trained on them read MuJoCo's bottom-up render rotated 180 degrees: a stored frame
+# mirrored.
+LIBERO_FRAME_ORIENTATION: FrameOrientation = "mirror"
 # The proprio LIBERO's policies read: each vector and its size, in order. The eef pose is in the world frame, the
 # quaternion xyzw.
 LIBERO_STATE_LAYOUT = (
@@ -35,6 +65,10 @@ LIBERO_ACTION_SPEC = ActionSpec(
     control_frequency_hz=20.0,
 )
 
+# The state lerobot's LIBERO datasets and environment hand a policy: the world-frame eef position, the axis-angle of the
+# eef quaternion and the two finger joints, each vector and its size, in order.
+LEROBOT_LIBERO_STATE_LAYOUT = (("robot0_eef_pos", 3), ("robot0_eef_axis_angle", 3), ("robot0_gripper_qpos", 2))
+
 LIBERO_BACKEND = SimulatorBackend(
     server_name="halo-libero",
     serve_module="halo_libero.serve",
@@ -45,3 +79,41 @@ LIBERO_BACKEND = SimulatorBackend(
     scene_ids=LIBERO_SCENE_IDS,
     scene_splits=("libero_spatial", "libero_object", "libero_goal", "libero_10"),
 )
+
+
+def lerobot_axis_angle(quat: torch.Tensor) -> torch.Tensor:
+    """lerobot's axis-angle of xyzw quaternions ``[B, 4]``, in fp32 whatever their dtype: ``w`` clamped to [-1, 1], the
+    angle ``2·acos(w)`` (so a negative ``w`` gives an angle past π), and zero where ``√(1 - w²)`` is at most 1e-10."""
+    if quat.dim() != 2 or quat.shape[1] != 4:
+        raise ValueError(f"lerobot_axis_angle takes [B, 4] quaternions, got {tuple(quat.shape)}")
+    quat = quat.to(dtype=torch.float32)
+    w = quat[:, 3].clamp(-1.0, 1.0)
+    den = torch.sqrt(torch.clamp(1.0 - w * w, min=0.0))
+    result = torch.zeros((quat.shape[0], 3), device=quat.device)
+    mask = den > 1e-10
+    if mask.any():
+        angle = 2.0 * torch.acos(w[mask])
+        axis = quat[mask, :3] / den[mask].unsqueeze(1)
+        result[mask] = axis * angle.unsqueeze(1)
+    return result
+
+
+def lerobot_libero_state(state: Mapping[str, Sequence[float]]) -> torch.Tensor:
+    """The fp32 ``[8]`` state of one observation's state vectors in ``LEROBOT_LIBERO_STATE_LAYOUT``, as lerobot's LIBERO
+    environment hands it to a policy: the world-frame eef position, :func:`lerobot_axis_angle` of its xyzw quaternion
+    and the two finger joints. Raises, naming them, on vectors the observation lacks."""
+    missing = [key for key in ("robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos") if key not in state]
+    if missing:
+        raise ValueError(
+            f"lerobot_libero_state reads robot0_eef_pos, robot0_eef_quat and robot0_gripper_qpos; this observation "
+            f"records {sorted(state)}, without {missing}"
+        )
+    quat = torch.tensor([state["robot0_eef_quat"]], dtype=torch.float64)
+    position = torch.tensor(state["robot0_eef_pos"], dtype=torch.float64)
+    fingers = torch.tensor(state["robot0_gripper_qpos"], dtype=torch.float64)
+    if position.shape != (3,) or fingers.shape != (2,):
+        raise ValueError(
+            f"lerobot_libero_state takes a 3-D eef position and 2 finger joints, got {tuple(position.shape)} and "
+            f"{tuple(fingers.shape)}"
+        )
+    return torch.cat([position.float(), lerobot_axis_angle(quat)[0], fingers.float()])

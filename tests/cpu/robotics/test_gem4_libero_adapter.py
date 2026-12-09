@@ -18,6 +18,7 @@ from PIL import Image
 from torchvision.transforms import InterpolationMode
 
 from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.frames import orient_frame
 from halo.robotics.policies.gem4.libero import (
     LIBERO_OBJECT_BASE_POSITION,
     LiberoRelease,
@@ -28,7 +29,7 @@ from halo.robotics.policies.gem4.libero import (
 )
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import BoundsQ99, denormalize
-from halo.robotics.policies.gem4.processing import build_gem4_batch, orient_frame, preprocess_frames
+from halo.robotics.policies.gem4.processing import build_gem4_batch, preprocess_frames
 from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_ACTION_NORMALIZED, panda_omron_proprio, quat_to_axis_angle
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.policies.policy_base import DecisionContext

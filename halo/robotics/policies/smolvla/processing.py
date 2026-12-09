@@ -56,13 +56,19 @@ def pixel_values_from_frames(frames: torch.Tensor, size: int) -> torch.Tensor:
 
 
 def tokenize_instructions(
-    tokenizer, instructions: Sequence[str], max_length: int
+    tokenizer, instructions: Sequence[str], max_length: int, *, pad_to_max_length: bool = False
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``input_ids`` and a bool ``attention_mask``, each ``[B, T]``: every instruction ending in a newline, truncated to
-    ``max_length`` tokens and right-padded to the longest."""
+    ``max_length`` tokens and right-padded to the longest, or to ``max_length`` under ``pad_to_max_length`` (lerobot's
+    ``pad_language_to: max_length``)."""
     texts = [text if text.endswith("\n") else f"{text}\n" for text in instructions]
     encoded = tokenizer(
-        texts, max_length=max_length, truncation=True, padding="longest", padding_side="right", return_tensors="pt"
+        texts,
+        max_length=max_length,
+        truncation=True,
+        padding="max_length" if pad_to_max_length else "longest",
+        padding_side="right",
+        return_tensors="pt",
     )
     return encoded["input_ids"], encoded["attention_mask"].bool()
 
@@ -80,10 +86,13 @@ def build_smolvla_inputs(
     frames: Sequence[torch.Tensor],
     states: torch.Tensor,
     instructions: Sequence[str],
+    *,
+    pad_to_max_length: bool = False,
 ) -> dict[str, torch.Tensor]:
     """The observation tensors :meth:`SmolVLAPolicy.forward` takes, on the frames' device: ``frames`` holds one
     ``[B, 3, H, W]`` batch in [0, 1] per camera in ``config.camera_names`` order, and ``states`` the raw
-    ``[B, state_dim]`` state."""
+    ``[B, state_dim]`` state. The instructions pad to the longest, or to ``config.tokenizer_max_length`` under
+    ``pad_to_max_length``; a padded token is masked out of the prefix either way."""
     if len(frames) != len(config.camera_names):
         raise ValueError(
             f"build_smolvla_inputs takes one frame batch per camera {config.camera_names}, got {len(frames)}"
@@ -91,7 +100,9 @@ def build_smolvla_inputs(
     device = frames[0].device
     size = config.vision_config.image_size
     pixel_values = torch.stack([pixel_values_from_frames(batch, size) for batch in frames], dim=1)
-    input_ids, attention_mask = tokenize_instructions(tokenizer, instructions, config.tokenizer_max_length)
+    input_ids, attention_mask = tokenize_instructions(
+        tokenizer, instructions, config.tokenizer_max_length, pad_to_max_length=pad_to_max_length
+    )
     state = normalize_mean_std(states.to(device), config.state_stats, config.normalization_eps)
     return {
         "pixel_values": pixel_values,

@@ -22,15 +22,11 @@ from halo.robotics.feedback.feedback_workers import (
     RuleFeedbackWorker,
     build_feedback_hook,
 )
-from halo.robotics.libero import LIBERO_ACTION_SPEC
+from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_FRAME_ORIENTATION
 from halo.robotics.policies.action_tokens import ActionTokenCodec
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
 from halo.robotics.policies.demonstrated_decisions import demonstrated_decisions
-from halo.robotics.policies.gem4.libero import (
-    LIBERO_FRAME_ORIENTATION,
-    Gem4LiberoPolicy,
-    LiberoRelease,
-)
+from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy, LiberoRelease
 from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase

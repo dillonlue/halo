@@ -1,9 +1,10 @@
 #!/usr/bin/env python
-"""Run closed-loop RoboCasa365 episodes with one policy and store them as policy_rollout trajectories.
+"""Run closed-loop RoboCasa365 or native LIBERO episodes with one policy and store them as policy_rollout trajectories.
 
-Launches ``--sim-workers`` halo-robocasa servers with ``--sim-python`` (the simulator environment's interpreter),
-loads the policy on ``--device``, runs seeded ``--task`` episodes or a frozen ``--cohort`` on its own simulator and
-settings, and writes each to ``--store``. Prints one JSON line per episode and a summary with success and throughput."""
+Launches ``--sim-workers`` servers of the policy's simulator with ``--sim-python`` (the simulator environment's
+interpreter): halo-robocasa for chat and GEM-4 policies, halo-libero for SmolVLA. Loads the policy on ``--device``,
+runs seeded ``--task`` episodes or a frozen ``--cohort`` on its own simulator and settings, and writes each to
+``--store``. Prints one JSON line per episode and a summary with success and throughput."""
 
 import argparse
 import asyncio
@@ -22,13 +23,16 @@ from halo.robotics.feedback.feedback_workers import (
     RuleFeedbackWorker,
     build_feedback_hook,
 )
+from halo.robotics.frames import FrameOrientation
+from halo.robotics.libero import LIBERO_BACKEND, LIBERO_FRAME_ORIENTATION
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion
 from halo.robotics.policies.gem4.checkpoints import is_gem4_release
-from halo.robotics.policies.gem4.libero import LIBERO_FRAME_ORIENTATION, Gem4LiberoPolicy
-from halo.robotics.policies.gem4.processing import FrameOrientation
+from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA, Gem4RobotPolicy
 from halo.robotics.policies.policy_base import RobotPolicyBase
+from halo.robotics.policies.smolvla.libero import LIBERO_CAMERA_FOR, SmolVLALiberoPolicy
+from halo.robotics.policies.smolvla.release import get_native_num_steps, resolve_smolvla_checkpoint
 from halo.robotics.robocasa import ROBOCASA_BACKEND, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, reject_unread_feedback
 from halo.robotics.rollouts.policy_loading import (
@@ -37,19 +41,25 @@ from halo.robotics.rollouts.policy_loading import (
     load_chat_policy,
     load_gem4_libero_policy,
     load_gem4_policy,
+    load_smolvla_libero_policy,
     read_gem4_bounds,
     resolve_chat_prompt_version,
     write_gem4_bounds,
 )
+from halo.robotics.rollouts.policy_workers import FLOW_SCHEDULE_SAMPLING, build_flow_sampling, resolve_flow_schedule
 from halo.robotics.schema import EpisodeSpec
+from halo.robotics.simulation.backend import SimulatorBackend
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool, build_simulator_pool
+from scripts.cli_arguments import add_flow_schedule_args, resolve_flow_schedule_args
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--policy", required=True, choices=["chat", "gem4"], help="policy kind")
+    parser.add_argument("--policy", required=True, choices=["chat", "gem4", "smolvla"], help="policy kind")
     parser.add_argument(
-        "--model", required=True, help="Hub id or checkpoint directory (GEM-4: release dir or checkpoint)"
+        "--model",
+        required=True,
+        help="Hub id or checkpoint directory (GEM-4: release dir or checkpoint; SmolVLA: the release or a saved policy)",
     )
     parser.add_argument("--revision", default=None, help="Hub revision of --model")
     parser.add_argument(
@@ -106,7 +116,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     simulators = parser.add_mutually_exclusive_group(required=True)
     simulators.add_argument(
-        "--sim-python", default=None, help="interpreter of the halo-robocasa environment to launch"
+        "--sim-python",
+        default=None,
+        help="interpreter of the policy's simulator environment to launch (halo-libero for SmolVLA, else halo-robocasa)",
     )
     simulators.add_argument(
         "--sim-endpoints", default="", help="comma-separated URLs of running servers, instead of launching"
@@ -120,8 +132,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--cohort", type=Path, default=None, help="frozen evaluation cohort to run instead of --task episodes"
     )
-    parser.add_argument("--task", default=None, help="RoboCasa task, e.g. CloseFridge")
-    parser.add_argument("--scene-split", default="target", choices=ROBOCASA_BACKEND.scene_splits, help="scene split")
+    parser.add_argument("--task", default=None, help="task, e.g. RoboCasa's CloseFridge or a LIBERO suite's")
+    parser.add_argument(
+        "--scene-split",
+        default="target",
+        choices=[*ROBOCASA_BACKEND.scene_splits, *LIBERO_BACKEND.scene_splits],
+        help="scene split: RoboCasa's (default target), or a LIBERO suite",
+    )
     parser.add_argument("--episodes", type=int, default=1, help="episodes to run (default 1)")
     parser.add_argument(
         "--group-size",
@@ -129,7 +146,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=1,
         help="rollouts per episode spec: a GRPO group sharing its start (default 1)",
     )
-    parser.add_argument("--seed", type=int, default=0, help="seed of the first episode; later ones add 1 (default 0)")
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="seed of the first --task episode, later ones adding 1 (default 0), and of SmolVLA's noise generator, "
+        "which needs its own per collection",
+    )
     parser.add_argument("--horizon", type=int, default=None, help="steps before an episode stops (with --task)")
     parser.add_argument("--image-size", type=int, default=256, help="square frame size (default 256, the datasets')")
     parser.add_argument(
@@ -139,9 +162,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--temperature",
         type=float,
         default=None,
-        help="sampling temperature; 0 decodes the mode, and GEM-4 samples its Gaussian at 1 and takes nothing else "
-        "(default: the cohort's, else RolloutSettings')",
+        help="chat and GEM-4: sampling temperature; 0 decodes the mode, and GEM-4 samples its Gaussian at 1 and takes "
+        "nothing else (default: the cohort's, else RolloutSettings')",
     )
+    add_flow_schedule_args(parser)
     parser.add_argument(
         "--max-new-tokens",
         type=int,
@@ -176,7 +200,15 @@ def _resolve_policy_class(args: argparse.Namespace) -> type[RobotPolicyBase]:
     """The class of the policy the flags name, known before any model loads; ``_load_policy`` builds that class."""
     if args.policy == "chat":
         return ChatPolicy
+    if args.policy == "smolvla":
+        return SmolVLALiberoPolicy
     return Gem4LiberoPolicy if args.gem4_adapter == "libero" else Gem4RobotPolicy
+
+
+def _resolve_backend(args: argparse.Namespace) -> SimulatorBackend:
+    """The simulator the flags' policy acts in: SmolVLA in native LIBERO, every other policy in RoboCasa, the GEM-4
+    LIBERO adapter included."""
+    return LIBERO_BACKEND if args.policy == "smolvla" else ROBOCASA_BACKEND
 
 
 def _reject_store_of_another_adapter(store: TrajectoryStore, policy) -> None:
@@ -214,6 +246,16 @@ def _load_policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dic
         )
         return load_chat_policy(
             args.model, args.revision, prompt, store.images, device=args.device, policy_version=args.policy_version
+        )
+    if policy_class is SmolVLALiberoPolicy:
+        return load_smolvla_libero_policy(
+            args.model,
+            store.images,
+            store.tensors,
+            device=args.device,
+            revision=args.revision,
+            policy_version=args.policy_version,
+            seed=args.seed,
         )
     if policy_class is Gem4LiberoPolicy:
         return load_gem4_libero_policy(
@@ -326,6 +368,39 @@ def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], setti
             raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; the GEM-4 policy reads it")
 
 
+def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> None:
+    """Raises, before any model loads, for a flow schedule given to a chat or GEM-4 policy, and for what a SmolVLA run
+    cannot honour: GEM-4's bounds, a temperature, no --seed, and an episode that does not render a camera SmolVLA
+    reads."""
+    if args.policy != "smolvla":
+        if any(value is not None for value in (args.flow_schedule, args.flow_scale, args.flow_steps)):
+            raise SystemExit("--flow-schedule names a flow-matching policy's sampler; give --policy smolvla")
+        return
+    if args.seed is None:
+        raise SystemExit(
+            "--policy smolvla draws its noise from --seed; give each collection its own, since two collections of "
+            "one cohort under one seed draw from one noise stream"
+        )
+    given = [
+        flag
+        for flag, value in (
+            ("--temperature", args.temperature),
+            ("--gem4-bounds", args.gem4_bounds),
+            ("--bounds-store", args.bounds_store),
+            ("--bounds-manifest", args.bounds_manifest),
+        )
+        if value is not None
+    ]
+    if given:
+        raise SystemExit(
+            f"SmolVLA samples under --flow-schedule and normalizes with its own statistics; drop {', '.join(given)}"
+        )
+    for camera in LIBERO_CAMERA_FOR.values():
+        unseen = [spec.episode_id for spec in specs if camera not in spec.cameras]
+        if unseen:
+            raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; SmolVLA on LIBERO reads it")
+
+
 def _reject_feedback_flags(args: argparse.Namespace) -> None:
     """Exits, before any model loads, for a ``--feedback`` mode whose corrections the flags' policy would not read."""
     if args.feedback == "none":
@@ -341,19 +416,49 @@ def _reject_feedback_flags(args: argparse.Namespace) -> None:
         ) from None
 
 
+def _native_num_steps(args: argparse.Namespace) -> int | None:
+    """The step count of SmolVLA's native sampler, read from the checkpoint's config before any weight loads, where
+    --flow-steps leaves it to the policy; None otherwise."""
+    if args.policy != "smolvla" or args.flow_schedule is None or args.flow_steps is not None:
+        return None
+    try:
+        return get_native_num_steps(resolve_smolvla_checkpoint(args.model, args.revision))
+    except ValueError as error:
+        raise SystemExit(f"--model {args.model}: {error}") from None
+
+
+def _flags_sampling(args: argparse.Namespace) -> dict:
+    """The sampling settings the flags name without a cohort: SmolVLA's schedule, which it must be given, or another
+    policy's temperature, by default RolloutSettings'."""
+    if args.policy == "smolvla":
+        schedule = resolve_flow_schedule_args(args, _native_num_steps(args))
+        if schedule is None:
+            raise SystemExit("--policy smolvla samples under --flow-schedule; give it (zero is the native sampler)")
+        return build_flow_sampling(schedule)
+    sampling = dict(RolloutSettings().sampling) if args.temperature is None else {"temperature": args.temperature}
+    if args.gem4_action_std is not None:
+        sampling["action_std"] = args.gem4_action_std
+    return sampling
+
+
 def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None) -> RolloutSettings:
-    """The cohort's settings, refusing a flag that asks for others; without a cohort, the flags'."""
+    """The cohort's settings, refusing a flag that asks for others; without a cohort, the flags'. Exits when the
+    sampling settings do not fit the policy: SmolVLA samples under a Flow-SDE schedule alone, and no other policy
+    under one."""
     if cohort is None:
-        sampling = dict(RolloutSettings().sampling) if args.temperature is None else {"temperature": args.temperature}
-        if args.gem4_action_std is not None:
-            sampling["action_std"] = args.gem4_action_std
+        sampling = _flags_sampling(args)
         executed_steps = args.executed_steps
     else:
         frozen = cohort.settings
+        schedule = resolve_flow_schedule_args(args, _native_num_steps(args))
         asked = {
             "--executed-steps": (args.executed_steps, frozen.executed_steps),
             "--temperature": (args.temperature, frozen.sampling.get("temperature")),
             "--gem4-action-std": (args.gem4_action_std, frozen.sampling.get("action_std")),
+            "--flow-schedule": (
+                None if schedule is None else schedule.to_json_dict(),
+                frozen.sampling.get(FLOW_SCHEDULE_SAMPLING),
+            ),
         }
         conflicts = [f"{flag} {given}" for flag, (given, kept) in asked.items() if given is not None and given != kept]
         if conflicts:
@@ -362,6 +467,18 @@ def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None)
                 "flag, or freeze another cohort with those settings."
             )
         sampling, executed_steps = dict(frozen.sampling), frozen.executed_steps
+    if args.policy == "smolvla":
+        try:
+            resolve_flow_schedule(sampling)
+        except ValueError as error:
+            raise SystemExit(f"--policy smolvla cannot sample with {sampling}: {error}") from None
+        if executed_steps is None:
+            raise SystemExit(
+                "--policy smolvla runs a chunk's first --executed-steps actions; give them, or a cohort that freezes "
+                "them (the release replans after every action)"
+            )
+    elif FLOW_SCHEDULE_SAMPLING in sampling:
+        raise SystemExit(f"{sampling} names a flow-matching policy's sampler; {args.policy} samples otherwise")
     if args.policy == "chat":
         sampling["max_new_tokens"] = args.max_new_tokens
     return RolloutSettings(sampling=sampling, executed_steps=executed_steps)
@@ -373,7 +490,7 @@ def _simulator_pool(
     """The servers the flags name, held to the simulator a cohort was frozen against."""
     return build_simulator_pool(
         images,
-        backend=ROBOCASA_BACKEND,
+        backend=_resolve_backend(args),
         sim_python=args.sim_python,
         endpoints=[url for url in args.sim_endpoints.split(",") if url],
         num_workers=args.sim_workers,
@@ -384,19 +501,32 @@ def _simulator_pool(
 
 def _episode_specs(args: argparse.Namespace, cohort: EvaluationCohort | None) -> list[EpisodeSpec]:
     """The cohort's episodes or the seeded ``--task`` ones, each repeated ``--group-size`` times."""
+    backend = _resolve_backend(args)
     if cohort is not None:
         specs = list(cohort.episodes)
+        splits = sorted({spec.scene_split for spec in specs} - set(backend.scene_splits))
+        if splits:
+            raise SystemExit(
+                f"cohort {cohort.name!r} holds {splits} episodes, which {backend.server_name}, the simulator "
+                f"--policy {args.policy} runs in, does not serve"
+            )
     elif args.task is None or args.horizon is None:
         raise SystemExit("give --cohort, or --task with --horizon")
+    elif args.scene_split not in backend.scene_splits:
+        raise SystemExit(
+            f"--policy {args.policy} runs in {backend.server_name}, whose scene splits are "
+            f"{list(backend.scene_splits)}, not {args.scene_split}"
+        )
     else:
+        first_seed = 0 if args.seed is None else args.seed
         specs = [
             EpisodeSpec(
-                episode_id=f"{args.task}-{args.scene_split}-seed{args.seed + i}",
+                episode_id=f"{args.task}-{args.scene_split}-seed{first_seed + i}",
                 task=args.task,
                 scene_split=args.scene_split,
-                seed=args.seed + i,
+                seed=first_seed + i,
                 horizon=args.horizon,
-                cameras=ROBOCASA_CAMERAS,
+                cameras=backend.default_cameras,
                 image_height=args.image_size,
                 image_width=args.image_size,
             )
@@ -441,6 +571,7 @@ def main(argv: list[str] | None = None) -> int:
     specs = _episode_specs(args, cohort)
     settings = _rollout_settings(args, cohort)
     _reject_gem4_flags(args, specs, settings)
+    _reject_flow_flags(args, specs)
     _reject_feedback_flags(args)
     store = TrajectoryStore(args.store)
     args.store.mkdir(parents=True, exist_ok=True)

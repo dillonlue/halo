@@ -2,7 +2,8 @@
 
 An evaluation runs one frozen cohort of episodes through the [rollout loop](rollouts.md) for each policy and
 feedback setting, then scores the stored rollouts. Native task success, the simulator's own check, is the primary
-signal. RoboCasa's benchmark scripts run 50 episodes per task from seed 7.
+signal. RoboCasa's benchmark scripts run 50 episodes per task from seed 7. A cohort can also hold native LIBERO
+episodes ([LIBERO-Object SmolVLA cohorts](#libero-object-smolvla-cohorts)).
 
 ## Cohorts
 
@@ -17,8 +18,9 @@ A cohort is frozen against a running [simulator server](robocasa-simulator.md) b
   task the registry lacks needs one;
 - the `layout_id` and `style_id` each seed resolves to, as the episode spec's `expected_scene`, and the start
   digest it reaches, as `expected_initial_state_digest` ([which digest](README.md#episode-records));
-- the settings every run decides with: executed steps per decision and the sampling settings. The scene split,
-  cameras and frame size are part of each episode spec.
+- the settings every run decides with: executed steps per decision and the sampling settings, a temperature or the
+  Flow-SDE schedule a flow policy samples under. The scene split, cameras and frame size are part of each episode
+  spec.
 
 The file holds the cohort as a versioned record beside the sha256 of all of it. `read_cohort` raises when the
 frozen facts hash to another digest, or when the file holds no frozen cohort. A cohort frozen under schema 1.2 pins no
@@ -31,8 +33,9 @@ start digest and still reads with its digest unchanged.
   before the raise.
 - A rollout must start from the state its episode pins, or its trajectory refuses to be recorded. Under a cohort
   frozen under schema 1.2, object placement within the kitchen is not pinned.
-- The run takes the cohort's executed steps and sampling settings, and an `--executed-steps` or `--temperature`
-  that differs stops it. A chat policy adds its `--max-new-tokens` to the sampling settings.
+- The run takes the cohort's executed steps and sampling settings, and an `--executed-steps`, `--temperature` or
+  `--flow-schedule` that differs stops it. A chat policy adds its `--max-new-tokens` to the sampling settings. A flow
+  policy runs only a cohort frozen with a Flow-SDE schedule, and no other policy runs one.
 
 ## Metrics
 
@@ -98,3 +101,28 @@ python scripts/robocasa/report_evaluation.py --cohort robocasa-1.0.1-selected-di
     --run robocasa-row=runs/robocasa-row --run libero-mirror=runs/libero-mirror \
     --run libero-none=runs/libero-none --run libero-raw=runs/libero-raw --out report/
 ```
+
+### LIBERO-Object SmolVLA cohorts
+
+`build_cohort.py --backend libero` freezes native LIBERO episodes against [halo-libero](libero-simulator.md) servers:
+LIBERO's cameras and scene ids (`suite`, `task_id`, `init_state_id`), each suite's horizon, and the start digest
+each init state reaches before its settle steps. A seed is an init state's index. `--flow-schedule`, `--flow-scale`
+and `--flow-steps` freeze a flow policy's sampler in place of `--temperature`, so runs on different samplers are
+different cohorts. A LIBERO cohort freezes an explicit `--flow-steps` and `--executed-steps`, since no policy is loaded
+to give them, and `build_cohort.py` refuses a temperature there and a flow schedule on RoboCasa, as
+`collect_rollouts.py` would. Three cohorts hold the episodes of lerobot's own evaluation of SmolVLA's release and a
+grouped subset of them:
+
+```bash
+TASKS=pick_up_the_alphabet_soup_and_place_it_in_the_basket,...,pick_up_the_orange_juice_and_place_it_in_the_basket
+LIBERO="--backend libero --scene-split libero_object --image-size 256 --executed-steps 1 --first-seed 0"
+python scripts/robocasa/build_cohort.py --name libero-object-smolvla-ode-10x5 --tasks $TASKS --episodes-per-task 5 \
+    --flow-schedule zero --flow-steps 10 $LIBERO --sim-endpoints <urls> --out libero-object-smolvla-ode-10x5.json
+python scripts/robocasa/build_cohort.py --name libero-object-smolvla-sde-5x1 --tasks <tasks 0-4> --episodes-per-task 1 \
+    --flow-schedule sqrt_tau --flow-scale 0.4 --flow-steps 10 $LIBERO --sim-endpoints <urls> \
+    --out libero-object-smolvla-sde-5x1.json
+```
+
+`libero-object-smolvla-ode-5x1` holds the same five episodes under the `zero` schedule. Every frozen start digest of a
+task and init state is the same in each cohort. SmolVLA's runs on them, beside lerobot's on the same episodes, are on
+its page ([Closed loop on LIBERO-Object](smolvla.md#closed-loop-on-libero-object)).

@@ -15,6 +15,7 @@ from halo.robotics.policies.gem4.checkpoints import gem4_bounds_blocks
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.processing import CROP_SIZE, PROMPT_TEMPLATE, RESIZE_SHORTER_SIDE
+from halo.robotics.policies.inference_numerics import forward_numerics
 from halo.robotics.schema import PolicyFingerprints
 
 
@@ -61,13 +62,9 @@ def gem4_numerics(model: Gem4Policy, *, batch_size: int) -> dict[str, Any]:
     batch shape, the action decoders' precision, and the exploration standard deviation of each action dimension. A
     forward at other numerics rounds the mean another way, or scores the sample at another spread."""
     config = model.config
+    attention = {"text": config.text_config._attn_implementation, "vision": config.vision_config._attn_implementation}
     return {
-        "dtype": str(model.dtype).removeprefix("torch."),
-        "attn_implementation": {
-            "text": config.text_config._attn_implementation,
-            "vision": config.vision_config._attn_implementation,
-        },
-        "batch_size": batch_size,
+        **forward_numerics(model, batch_size=batch_size, attention=attention),
         "fp32_action_decoder": config.fp32_action_decoder,
         "action_std": model.action_distribution.effective_log_std().exp().tolist(),
     }

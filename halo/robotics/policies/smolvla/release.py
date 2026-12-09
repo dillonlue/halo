@@ -1,6 +1,6 @@
 """The HuggingFaceVLA/smolvla_libero release read into the port: its pinned sources, the config its ``config.json`` and
 processor files imply, and its ``model.safetensors`` mapped key by key at the dtype each tensor is stored in. A policy
-saved from the port reloads at the same dtypes."""
+saved from the port reloads at the same dtypes, and either loads by the name a rollout is given."""
 
 import json
 from collections.abc import Mapping
@@ -278,3 +278,46 @@ def load_saved_policy(
 def load_smolvla_tokenizer():
     """The SmolVLM2 tokenizer at the pinned revision of the VLM the release's tokenizer step names."""
     return AutoTokenizer.from_pretrained(VLM_REPO, revision=VLM_REVISION)
+
+
+def resolve_smolvla_checkpoint(model: str, revision: str | None = None) -> Path:
+    """The directory ``model`` names: the release by its Hub id at the pinned revision, or a local directory holding
+    the release's files or what ``save_pretrained`` wrote. Raises for another Hub id, a revision other than the pinned
+    one, a revision beside a local directory, and a directory holding neither."""
+    if model == RELEASE_REPO:
+        if revision not in (None, RELEASE_REVISION):
+            raise ValueError(
+                f"the SmolVLA port loads {RELEASE_REPO} at {RELEASE_REVISION}, whose config and processors it was "
+                f"checked against; revision {revision} may hold others"
+            )
+        return Path(snapshot_download(RELEASE_REPO, revision=RELEASE_REVISION))
+    checkpoint = Path(model)
+    if not checkpoint.is_dir():
+        raise ValueError(
+            f"{model} is neither the release's Hub id {RELEASE_REPO} nor a local directory: the SmolVLA port loads no "
+            "other Hub repository"
+        )
+    if revision is not None:
+        raise ValueError(f"{model} is a local directory, which a revision cannot name; drop the revision")
+    if not ((checkpoint / "policy_preprocessor.json").is_file() or (checkpoint / "config.json").is_file()):
+        raise ValueError(
+            f"{model} holds neither the release's policy_preprocessor.json nor the config.json save_pretrained writes"
+        )
+    return checkpoint
+
+
+def get_native_num_steps(checkpoint: Path) -> int:
+    """The Euler step count of the policy at ``checkpoint``'s native sampler, read from its ``config.json`` without
+    loading a weight: lerobot's config and the port's both name it ``num_steps``."""
+    return int(json.loads((checkpoint / "config.json").read_text())["num_steps"])
+
+
+def load_smolvla_checkpoint(
+    model: str, *, revision: str | None = None, device: str | torch.device = "cpu"
+) -> tuple[SmolVLAPolicy, Path]:
+    """The policy ``model`` names (:func:`resolve_smolvla_checkpoint`) at its stored dtypes on ``device``, and the
+    directory it loaded."""
+    checkpoint = resolve_smolvla_checkpoint(model, revision)
+    if (checkpoint / "policy_preprocessor.json").is_file():
+        return load_release(checkpoint, device=device), checkpoint
+    return load_saved_policy(checkpoint, device=device), checkpoint

@@ -103,7 +103,7 @@ What a record holds:
   episode started from, so a demonstration cannot be restarted in the simulator.
 - Frames: The set's frames are MuJoCo's bottom-up render turned 180 degrees, as OpenVLA, openpi, lerobot and
   GEM-4 turn a live render. Halo stores top-down rows of the render, as the LIBERO server does, so ingestion turns
-  each frame by GEM-4's `LIBERO_FRAME_ORIENTATION` (`mirror`, left to right), and the same turn restores the set's
+  each frame by `LIBERO_FRAME_ORIENTATION` (`mirror`, left to right), and the same turn restores the set's
   pixels exactly. Against raw
   renders of task 0, the 180-degree turn is the closest of the four flips: mean absolute difference 9.4 against
   40.9 for a vertical flip alone on Spatial, 41.3 against 45.7 on Object, whose object placements differ more.
