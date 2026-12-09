@@ -3,6 +3,7 @@ from a tiny checkpoint on a frozen cohort, robot_policy_rl.py updates it and sav
 the saved policy: SmolVLA's Flow-SDE, with a deterministic cohort evaluating each update, and GEM-4's Gaussian."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import sys
@@ -14,31 +15,51 @@ from unittest import mock
 import pytest
 import torch
 import yaml
+from transformers import AutoProcessor
 from transformers.trainer_utils import get_last_checkpoint
 
 from halo.configs.robotics import RobotPolicyRLScriptArguments
 from halo.entrypoints.script import init_training_script
+from halo.model_loading.dtype import configure_float32_matmul_precision
 from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.datasets.splits import read_split
 from halo.robotics.evaluation.cohorts import read_cohort
+from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
+from halo.robotics.policies.libero_flow_families import require_libero_flow_family, resolve_libero_flow_family
+from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
 from halo.robotics.policies.smolvla import release as smolvla_release
 from halo.robotics.policies.smolvla.libero import build_libero_fingerprints, smolvla_numerics
 from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint
+from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
+from halo.robotics.policies.vlm_conditioning.checkpoints import save_vlm_flow_expert
+from halo.robotics.policies.vlm_conditioning.libero import LIBERO_FLOW_PROMPT, LIBERO_FLOW_TOKEN_BUDGETS
 from halo.robotics.rl.flow_update_rows import flow_bootstrap_row, read_flow_trace
 from halo.robotics.rl.policy_bindings import RL_POLICY_BINDINGS
+from halo.robotics.rl.recorded_likelihoods import verify_behavior_policy
 from halo.robotics.rollouts import policy_loading
 from halo.robotics.rollouts.policy_workers import build_flow_sampling
+from tests.common.flow_expert_backbone import tiny_flow_expert_config
 from tests.common.gem4_policy import (
     PROMPT_WORDS,
+    TINY_LIBERO_RELEASE_META,
     build_tiny_robocasa_gem4,
+    patch_tiny_flow_release_loads,
     patch_tiny_release_loads,
     write_release_dir,
 )
 from tests.common.gem4_rollouts import write_recorded_rollouts
+from tests.common.lerobot_libero import ingest_lerobot_libero
 from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.simulator_servers import LIBERO_FAKE
 from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_tiny_libero_smolvla
 from tests.common.tiny_models import word_level_tokenizer
+from tests.common.tiny_vlm_backbones import (
+    LIBERO_ACTION_BOUNDS,
+    LIBERO_STATE_BOUNDS,
+    release_processor,
+    tiny_vlm_backbone,
+)
 from tests.cpu.robotics.test_gem4_native_libero import FAKE_TASK, SPATIAL_META
 
 ROUNDS = load_script_module("scripts/robocasa/rl_rounds.py")
@@ -193,7 +214,7 @@ def test_prepare_flow_rl_stores_the_trained_scope_in_fp32_and_the_trunk_as_it_wa
         assert parameter.dtype == expected, name
         assert torch.equal(parameter, release.get_parameter(name).to(expected)), name
     assert PREPARE.main(["--policy", "smolvla", "--model", str(rounds.start), "--out", str(tmp_path / "again")]) == 0
-    with pytest.raises(ValueError, match="no RL binding trains policy=gem4, distribution=flow_sde"):
+    with pytest.raises(ValueError, match="no RL binding trains policy=gem4, action_expert=native_flow"):
         PREPARE.main(["--policy", "gem4", "--model", str(rounds.start), "--out", str(tmp_path / "gem4")])
 
 
@@ -288,7 +309,15 @@ _RL_RECIPES = sorted(
 
 @pytest.mark.parametrize("recipe", _RL_RECIPES, ids=[path.stem for path in _RL_RECIPES])
 def test_every_shipped_rl_recipe_passes_every_check_up_to_training(
-    rounds, gem4_store, gem4_libero_rounds, monkeypatch, tmp_path, recipe
+    rounds,
+    gem4_store,
+    gem4_libero_rounds,
+    vlm_flow_rounds,
+    ministral_flow_store,
+    gem4_flow_store,
+    monkeypatch,
+    tmp_path,
+    recipe,
 ):
     """Each recipe, on a tiny policy of its binding and rollouts that policy recorded, through the entry's parsing,
     the update's construction-time refusals and the trainer's, stopping where training would start. Ties are kept,
@@ -297,6 +326,13 @@ def test_every_shipped_rl_recipe_passes_every_check_up_to_training(
     policy = fields.get("policy", RobotPolicyRLScriptArguments.policy)
     if policy == "smolvla":
         model, store = rounds.start, rounds.out / "round-0" / "rollouts"
+    elif policy == "neso":
+        model, store = vlm_flow_rounds[0], vlm_flow_rounds[1] / "round-0" / "rollouts"
+    elif policy == "ministral":
+        model, store = ministral_flow_store
+    elif fields.get("action_expert") == "flow_expert":
+        patch_tiny_flow_release_loads(monkeypatch)
+        model, store = gem4_flow_store
     elif fields.get("environment") == "libero":
         _patch_tiny_gem4_release(monkeypatch)
         model, store = gem4_libero_rounds[0], gem4_libero_rounds[1] / "round-0" / "rollouts"
@@ -312,6 +348,7 @@ def test_every_shipped_rl_recipe_passes_every_check_up_to_training(
 
 
 GEM4_LIBERO_RECIPE = """\
+action_expert: regression_head
 environment: libero
 model_name_or_path: set-by-the-rounds
 rollout_store: set-by-the-rounds
@@ -384,6 +421,178 @@ def test_gem4_s_native_libero_update_refuses_a_revision_before_loading_weights(
     with pytest.raises(ValueError, match="model_revision 'abc123' pins a Hub commit"):
         _update([*argv, f"--output_dir={tmp_path / 'update'}", "--model_revision=abc123"])
     assert loads == [], "the release loaded before the refusal"
+
+
+VLM_FLOW_RECIPE = """\
+policy: neso
+action_expert: flow_expert
+model_name_or_path: set-by-the-rounds
+rollout_store: set-by-the-rounds
+reward_weights:
+  action_smoothness: 1.0
+advantage_estimator: group
+per_device_train_batch_size: 8
+num_train_epochs: 1
+learning_rate: 1.0e-3
+lr_scheduler_type: constant
+save_strategy: "no"
+logging_steps: 1
+use_cpu: true
+bf16: false
+dataloader_pin_memory: false
+report_to: none
+"""
+
+
+def _save_tiny_vlm_flow_expert(root: Path, model_type: str = "qwen3_5") -> Path:
+    """A tiny backbone of ``model_type`` saved with its processor, and a flow expert over it saved by its family's
+    record."""
+    backbone_dir, expert_dir = root / "backbone", root / "expert"
+    backbone = tiny_vlm_backbone(model_type)
+    backbone.save_pretrained(backbone_dir)
+    release_processor(model_type).save_pretrained(backbone_dir)
+    adapter = VlmConditioningAdapter(
+        backbone.config,
+        AutoProcessor.from_pretrained(backbone_dir),
+        LIBERO_FLOW_PROMPT,
+        proprio_bounds=LIBERO_STATE_BOUNDS,
+        action_bounds=LIBERO_ACTION_BOUNDS,
+        max_length=LIBERO_FLOW_TOKEN_BUDGETS[model_type],
+    )
+    policy = FlowExpertPolicy(tiny_flow_expert_config(chunk_size=4, action_dim=7), backbone, adapter)
+    policy.backbone.requires_grad_(False)
+    save_vlm_flow_expert(policy, expert_dir, backbone_name=str(backbone_dir), backbone_revision=None)
+    return expert_dir
+
+
+@pytest.fixture(scope="module")
+def vlm_flow_rounds(tmp_path_factory) -> tuple[Path, Path, list[dict]]:
+    """Two GRPO rounds of a tiny VLM flow expert on a frozen Flow-SDE cohort: the expert, the rounds' directory and
+    their records."""
+    root = tmp_path_factory.mktemp("vlm-flow-rounds")
+    expert = _save_tiny_vlm_flow_expert(root)
+    recipe, out = root / "vlm-flow-grpo.yaml", root / "rounds"
+    recipe.write_text(VLM_FLOW_RECIPE)
+    with pytest.MonkeyPatch.context() as patch, LIBERO_FAKE.running() as url:
+        patch.setattr(ROUNDS, "_run", _in_process)
+        _freeze(url, root / "sde.json", "sqrt_tau")
+        flags = ["--config", str(recipe), "--model", str(expert), "--out", str(out), "--rounds", "2", "--seed", "3"]
+        flags += ["--cohort", str(root / "sde.json"), "--group-size", str(GROUP)]
+        assert ROUNDS.main([*flags, "--collect-args", f"--sim-endpoints {url} --device cpu"]) == 0
+    return expert, out, [json.loads(line) for line in (out / "rounds.jsonl").read_text().splitlines()]
+
+
+@pytest.fixture(scope="module")
+def ministral_flow_store(tmp_path_factory) -> tuple[Path, Path]:
+    """A tiny Ministral 3 flow expert and the grouped Flow-SDE rollouts it recorded on a frozen cohort."""
+    root = tmp_path_factory.mktemp("ministral-flow")
+    expert, store = _save_tiny_vlm_flow_expert(root, "mistral3"), root / "rollouts"
+    with LIBERO_FAKE.running() as url:
+        _freeze(url, root / "sde.json", "sqrt_tau")
+        flags = ["--policy", "flow_expert", "--model", str(expert), "--cohort", str(root / "sde.json"), "--seed", "1"]
+        flags += ["--group-size", "2", "--sim-endpoints", url, "--device", "cpu", "--store", str(store)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert COLLECT.main(flags) == 0
+    return expert, store
+
+
+@pytest.fixture(scope="module")
+def gem4_flow_store(tmp_path_factory) -> tuple[Path, Path]:
+    """A tiny GEM-4 flow expert, built over the tiny LIBERO release as libero_flow_sft.py builds one and saved by its
+    family, and the grouped Flow-SDE rollouts it recorded on a frozen cohort."""
+    root = tmp_path_factory.mktemp("gem4-flow")
+    with pytest.MonkeyPatch.context() as patch:
+        patch_tiny_flow_release_loads(patch)
+        release = write_release_dir(root / "release", TINY_LIBERO_RELEASE_META)
+        _, manifests = ingest_lerobot_libero(root, "libero_object", frame_shape=(16, 16, 3))
+        family = require_libero_flow_family("gem4")
+        policy = family.build_policy(
+            str(release),
+            build_libero_flow_expert_config(
+                family.expert_config_class, {"hidden_size": 32, "num_layers": 1, "num_heads": 2}
+            ),
+            revision=None,
+            attn_implementation="eager",
+            dtype=torch.float32,
+            device="cpu",
+            demonstrations=read_split(TrajectoryStore(root / "store"), manifests["train"]),
+        )
+        expert = family.save_expert(policy, root / "expert", model_name=str(release), model_revision=None)
+        store = root / "rollouts"
+        with LIBERO_FAKE.running() as url:
+            _freeze(url, root / "sde.json", "sqrt_tau")
+            flags = ["--policy", "flow_expert", "--model", str(expert), "--cohort", str(root / "sde.json")]
+            flags += [
+                "--seed",
+                "1",
+                "--group-size",
+                "2",
+                "--sim-endpoints",
+                url,
+                "--device",
+                "cpu",
+                "--store",
+                str(store),
+            ]
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert COLLECT.main(flags) == 0
+    return expert, store
+
+
+def test_a_flow_expert_round_exports_its_expert_and_the_next_round_loads_it_through_its_family(vlm_flow_rounds):
+    """Each round's update saves the expert alone, as its family saves it, into the checkpoint directory rl_rounds
+    reads; round 1 loads round 0's export through the family, samples from it at ratio 1, and the backbone stays as
+    it was."""
+    expert, out, records = vlm_flow_rounds
+    assert [record["sampled_from"] for record in records] == [str(expert), records[0]["policy"]]
+    family = require_libero_flow_family("vlm")
+    start, _ = family.load(str(expert), device="cpu")
+    for round_index, record in enumerate(records):
+        export = Path(record["policy"])
+        assert resolve_libero_flow_family(export) is family
+        assert sorted(path.name for path in export.iterdir()) == sorted(path.name for path in expert.iterdir())
+        first = _first_step(export) if (export / "trainer_state.json").is_file() else None
+        assert first is None, "the trainer's own checkpoint was written beside the export"
+        trajectories = list(TrajectoryStore(out / f"round-{round_index}" / "rollouts"))
+        assert {d.output.trace_kind for t in trajectories for d in t.decisions} == {"flow_sde"}
+        updated, _ = family.load(str(export), device="cpu")
+        moved = {
+            name.split(".")[0]
+            for name, p in updated.named_parameters()
+            if not torch.equal(p, start.get_parameter(name))
+        }
+        assert moved == {"expert"}, moved
+        start = updated
+
+
+def test_a_process_loading_a_saved_flow_expert_records_the_numerics_its_update_scores_at(vlm_flow_rounds, monkeypatch):
+    """A collection process starts at torch's own TF32 settings and the update's process at Halo's pinned ones; loading
+    the expert pins them, so the worker's numerics are the update's and verify_behavior_policy passes."""
+    expert, out, _ = vlm_flow_rounds
+    family = require_libero_flow_family("vlm")
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", True)
+    torch.set_float32_matmul_precision("high")
+    try:
+        policy, _ = family.load(str(expert), device="cpu")
+        sampled = family.numerics(policy, batch_size=8)
+    finally:
+        # The update's process, which pins them before it loads anything.
+        configure_float32_matmul_precision()
+    trajectories = list(TrajectoryStore(out / "round-0" / "rollouts"))
+    recorded = [dataclasses.replace(t, provenance={**t.provenance, "inference": sampled}) for t in trajectories]
+    verify_behavior_policy(recorded, None, family.numerics(policy, batch_size=8), required=True)
+    assert sampled["cudnn_allow_tf32"] is False and sampled["float32_matmul_precision"] == "highest"
+
+
+def test_a_flow_expert_update_refuses_trainer_checkpoints_and_an_expert_on_another_backbone(vlm_flow_rounds, tmp_path):
+    expert, out, _ = vlm_flow_rounds
+    recipe = tmp_path / "vlm-flow-grpo.yaml"
+    recipe.write_text(VLM_FLOW_RECIPE)
+    argv = [str(recipe), f"--model_name_or_path={expert}", f"--rollout_store={out / 'round-0' / 'rollouts'}"]
+    with pytest.raises(ValueError, match="set save_strategy: no"):
+        _update([*argv, f"--output_dir={tmp_path / 'update'}", "--save_strategy=epoch"])
+    with pytest.raises(ValueError, match="over a 'mistral3' backbone, and .* sits on a 'qwen3_5' one"):
+        _update([*argv, f"--output_dir={tmp_path / 'ministral'}", "--policy=ministral"])
 
 
 def _update_round_0(rounds: _Rounds, output_dir: Path, *overrides: str, model=None, patches=()) -> None:
@@ -568,9 +777,13 @@ def test_smolvla_rounds_seed_each_collection_anew_and_every_evaluation_alike(mon
         (("--task", "pick_up_the_milk", "--episodes", "1", "--horizon", "10"), RECIPE, "run a frozen --cohort"),
         (("--cohort", "sde.json", "--action-std", "0.2"), RECIPE, "a LIBERO cohort freezes its sampler"),
         (("--cohort", "sde.json", "--episodes", "2"), RECIPE, "drop --episodes and --horizon"),
-        (("--cohort", "sde.json"), "policy: ministral\n", "no RL binding trains policy=ministral"),
+        (
+            ("--cohort", "sde.json"),
+            "policy: ministral\naction_expert: native_flow\n",
+            "no RL binding trains policy=ministral",
+        ),
         (("--cohort", "sde.json"), "environment: robocasa\n", "--cohort runs LIBERO's"),
-        (("--cohort", "sde.json"), "policy: gem4\n", "policy=gem4 matches 2 RL bindings"),
+        (("--cohort", "sde.json"), "policy: gem4\n", "policy=gem4 matches 3 RL bindings"),
         (
             ("--cohort", "sde.json"),
             "policy: smolvla\naction_expert: flow_expert\n",

@@ -35,19 +35,20 @@ def test_a_policy_s_one_binding_fills_every_unset_field():
     assert resolve_rl_binding("gem4", environment="robocasa") == resolve_rl_binding(
         "gem4", action_expert="regression_head", environment="robocasa", distribution="gaussian"
     )
-    assert resolve_rl_binding("gem4", environment="libero").distribution == "gaussian"
+    assert resolve_rl_binding("gem4", action_expert="regression_head", environment="libero").distribution == "gaussian"
+    assert resolve_rl_binding("gem4", action_expert="flow_expert").distribution == "flow_sde"
     assert resolve_rl_binding(RobotPolicyRLScriptArguments.policy, environment="robocasa").policy == "gem4"
 
 
 @pytest.mark.parametrize(
     ("policy", "settings", "match"),
     [
-        ("ministral", {}, "no RL binding trains policy=ministral"),
+        ("ministral", {"action_expert": "native_flow"}, "no RL binding trains policy=ministral"),
         ("smolvla", {"action_expert": "flow_expert"}, "action_expert=flow_expert"),
         ("smolvla", {"environment": "robocasa"}, "environment=robocasa"),
-        ("gem4", {"distribution": "flow_sde"}, "distribution=flow_sde"),
+        ("smolvla", {"distribution": "gaussian"}, "distribution=gaussian"),
     ],
-    ids=["unbound-model", "other-expert", "other-simulator", "other-distribution"],
+    ids=["unbound-expert-of-model", "other-expert", "other-simulator", "other-distribution"],
 )
 def test_a_combination_no_binding_trains_is_refused_naming_the_registered_ones(policy, settings, match):
     with pytest.raises(ValueError, match=match) as raised:
@@ -56,10 +57,14 @@ def test_a_combination_no_binding_trains_is_refused_naming_the_registered_ones(p
 
 
 def test_a_policy_of_several_bindings_needs_the_fields_that_pick_one():
-    """GEM-4's regression head trains on RoboCasa and on native LIBERO, so its environment picks one."""
-    with pytest.raises(ValueError, match="policy=gem4 matches 2 RL bindings"):
+    """GEM-4's regression head trains on RoboCasa and on native LIBERO, and its flow expert on native LIBERO, so its
+    action expert and environment pick one."""
+    with pytest.raises(ValueError, match="policy=gem4 matches 3 RL bindings"):
         resolve_rl_binding("gem4")
-    assert resolve_rl_binding("gem4", environment="libero").key == ("gem4", "regression_head", "libero")
+    with pytest.raises(ValueError, match="policy=gem4, environment=libero matches 2 RL bindings"):
+        resolve_rl_binding("gem4", environment="libero")
+    picked = resolve_rl_binding("gem4", action_expert="regression_head", environment="libero")
+    assert picked.key == ("gem4", "regression_head", "libero")
 
 
 def test_the_script_arguments_refuse_a_value_outside_their_choices():

@@ -12,6 +12,7 @@ from safetensors.torch import load_file, save_file
 
 from halo.checkpoint.config_export import save_model_config
 from halo.distributed.fsdp import reshard_fsdp2_modules
+from halo.model_loading.dtype import configure_float32_matmul_precision
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.runtime.consensus import barrier_on_exit
 from halo.runtime.dtensor import gather_full_tensors
@@ -109,4 +110,6 @@ def load_flow_heads(policy: FlowExpertPolicy, directory: str | Path, dtype: torc
         if name != "backbone":
             module.to(device=device, dtype=dtype)
     policy.load_state_dict(weights, strict=False)
+    # The worker and the update both load through here, so each computes at the pinned fp32 precision.
+    configure_float32_matmul_precision()
     return policy

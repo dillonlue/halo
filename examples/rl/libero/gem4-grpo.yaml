@@ -6,6 +6,7 @@
 
 # --- Model: a GEM-4-VLA LIBERO release's directory, or a policy an update of one saved, by the same path the rollouts
 # named ---
+action_expert: regression_head
 environment: libero
 model_name_or_path: /path/to/GEM-4-FT-libero-spatial
 

@@ -25,9 +25,11 @@ These combinations train today:
 | SmolVLA | its own flow head | native LIBERO | Flow-SDE | `examples/rl/libero/smolvla-grpo.yaml`, `smolvla-ppo.yaml` |
 | GEM-4-VLA | regression head | RoboCasa | Gaussian | `examples/rl/robocasa/gem4-grpo.yaml`, `gem4-ppo.yaml` |
 | GEM-4-VLA | regression head | native LIBERO | Gaussian | `examples/rl/libero/gem4-grpo.yaml` |
+| Ministral 3 3B | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/ministral3-3b-flow-grpo.yaml` |
+| Neso-4B | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/neso-4b-flow-grpo.yaml` |
+| GEM-4-VLA | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/gem4-flow-grpo.yaml` |
 
-Any other combination stops before loading a model, with an error listing these. Ministral 3 and Neso with the shared
-flow expert and GEM-4-VLA's flow expert join this table with their bindings.
+Any other combination stops before loading a model, with an error listing these.
 
 ## SmolVLA on native LIBERO
 
@@ -81,6 +83,21 @@ in one dtype. `--nproc` above 1 runs the update data parallel under FSDP2. `smol
 beside the expert instead of comparing within groups, and continues a rollout its horizon cut from the critic's value
 where it stopped. Both recipes set `target_kl: 0.15`: an update whose approx KL to the rollouts' policy passes it ends
 there and saves, applying nothing past it.
+
+## Flow experts on native LIBERO
+
+Train the expert with `scripts/training/libero_flow_sft.py` ([Flow expert ↗](../agent-docs/robotics/flow-expert.md)),
+then freeze a Flow-SDE cohort as for SmolVLA and run the rounds from the saved expert:
+
+```bash
+halo run robocasa/rl-rounds --config examples/rl/libero/neso-4b-flow-grpo.yaml --model <saved expert dir> \
+    --out rl/neso --rounds 4 --cohort train.json --group-size 8 --seed 11 --eval-cohort eval.json \
+    --collect-args "--sim-endpoints <urls>"
+```
+
+The update trains the expert in fp32 beside the frozen backbone and saves only the expert, into
+`rl/neso/round-<r>/policy/checkpoint-<step>`, which the next round loads. Use `ministral3-3b-flow-grpo.yaml` for a
+Ministral 3 expert and `gem4-flow-grpo.yaml` for GEM-4-VLA's; the update refuses an expert on another backbone.
 
 ## GEM-4-VLA on native LIBERO
 

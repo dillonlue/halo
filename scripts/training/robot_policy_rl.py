@@ -8,6 +8,7 @@ import functools
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -43,6 +44,7 @@ from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, bu
 from halo.robotics.policies.gem4.processing import Gem4Rows, build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.libero_flow_families import require_libero_flow_family
 from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.flow_evaluation import FlowSdeEvaluator
 from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_bootstrap_row, flow_update_rows
@@ -267,6 +269,8 @@ class _PolicyUpdate:
     evaluator: PolicyEvaluatorBase
     processing_class: Any = None
     reference_model: nn.Module | None = None
+    # COLLECTIVE. What saves the trained policy as its next round loads it, when the trainer's own save does not.
+    export: Callable[[Any], None] | None = None
 
 
 def _reject_flow_settings(args: RobotPolicyRLScriptArguments) -> None:
@@ -445,6 +449,12 @@ def _libero_flow_update(
     for a scope not stored in fp32, trained parameters off the compute dtype and, under ``kl_coef``, a policy stored
     in more than one dtype. PPO continues each rollout its horizon cut from a value-only row of where it stopped."""
     reject_non_default_args("a Flow-SDE update", model_config, "model_revision")
+    if binding.flow_family is not None and config.save_strategy != "no":
+        raise ValueError(
+            f"save_strategy={config.save_strategy!r}: a flow expert's update saves the expert alone, as its family "
+            "saves it, once training ends, and the trainer's checkpoint would write the frozen backbone beside it: "
+            "set save_strategy: no"
+        )
     if config.dataloader_num_workers or config.dataloader_pin_memory:
         raise ValueError(
             "a flow policy's rows build their observations on the training device, where the worker built them, which "
@@ -466,6 +476,13 @@ def _libero_flow_update(
         )
     loading = resolve_flow_loading(binding)
     flow_policy, _ = loading.load(context.model_source, device=device)
+    if binding.backbone_model_type is not None:
+        sits_on = flow_policy.backbone.config.model_type
+        if sits_on != binding.backbone_model_type:
+            raise ValueError(
+                f"policy {binding.policy!r} trains a flow expert over a {binding.backbone_model_type!r} backbone, and "
+                f"{model_config.model_name_or_path} sits on a {sits_on!r} one: set policy to its model"
+            )
     # The worker ran the policy as it loaded, before any value head this update attaches.
     numerics = loading.numerics(flow_policy, batch_size=config.per_device_train_batch_size)
     apply_trainable_scope(flow_policy, args.trainable_scope or "action_expert")
@@ -499,7 +516,18 @@ def _libero_flow_update(
     )
     evaluator = FlowSdeEvaluator(_recorded_schedule(trajectories), policy.fingerprints)
     rows, bootstrap_rows = _flow_rows(args, config, trajectories, store, policy)
-    return _PolicyUpdate(flow_policy, rows, bootstrap_rows, collator, evaluator, reference_model=reference)
+    export = None
+    if binding.flow_family is not None:
+        family = require_libero_flow_family(binding.flow_family)
+        backbone, revision = family.backbone_source(family.resolve(context.model_source))
+
+        def export(trainer) -> None:
+            directory = Path(config.output_dir) / f"checkpoint-{trainer.state.global_step}"
+            family.save_expert(flow_policy, directory, model_name=backbone, model_revision=revision)
+
+    return _PolicyUpdate(
+        flow_policy, rows, bootstrap_rows, collator, evaluator, reference_model=reference, export=export
+    )
 
 
 # One update builder per RL binding, by its (policy, action_expert, environment); the keys are RL_POLICY_BINDINGS'.
@@ -507,6 +535,9 @@ _UPDATE_BUILDERS = {
     ("gem4", "regression_head", "robocasa"): _gem4_update,
     ("gem4", "regression_head", "libero"): _gem4_libero_update,
     ("smolvla", "native_flow", "libero"): _libero_flow_update,
+    ("ministral", "flow_expert", "libero"): _libero_flow_update,
+    ("neso", "flow_expert", "libero"): _libero_flow_update,
+    ("gem4", "flow_expert", "libero"): _libero_flow_update,
 }
 
 
@@ -545,6 +576,8 @@ def main():
         logger.info("robot-policy RL (%s): %d decisions, %s", binding, len(update.train_dataset), reward_metrics)
     trainer.store_metrics(reward_metrics, train_eval="train")
     run_trainer(trainer, context, method_name="robot-policy RL")
+    if update.export is not None:
+        update.export(trainer)
 
 
 if __name__ == "__main__":

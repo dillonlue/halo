@@ -64,11 +64,23 @@ a user runs). A recipe sets the four fields of `RobotPolicyRLScriptArguments` of
 each unset one from the policy's one binding. Both `robot_policy_rl.py`, before it starts the run, and
 `rl_rounds.py`, before the first collection, refuse a combination no binding registers, listing the registered
 ones. The script keeps one update builder per binding, keyed by `(policy, action_expert, environment)`, and a test
-holds its keys to the table's. A flow policy on native LIBERO loads for its update through a `LiberoFlowLoading`:
-`load`, `resolve`, `numerics`, `binding` and `observations`, the functions its rollout worker loads it with.
-`SMOLVLA_LIBERO_LOADING` is SmolVLA's. GEM-4's regression head trains on RoboCasa and on native LIBERO: there the
+holds its keys to the table's. A flow policy on native LIBERO loads for its update through a `LiberoFlowLoading`
+protocol: `load`, `resolve`, `numerics`, `binding` and `observations`, the functions its rollout worker loads it
+with. `SMOLVLA_LIBERO_LOADING` is SmolVLA's. GEM-4's regression head trains on RoboCasa and on native LIBERO: there the
 update loads the release, or a policy an update of one saved, through `load_native_libero_gem4`, and collates through
 the worker's `build_gem4_libero_batch`. A new combination trains once its binding row and its builder are registered.
+
+### Flow experts
+
+A `flow_expert` row (Ministral 3, Neso-4B, GEM-4-VLA) names its `flow_family`, the `LIBERO_FLOW_FAMILIES` entry
+([Flow expert](flow-expert.md)) that loads, binds and saves the expert `libero_flow_sft.py` trained, and the
+`backbone_model_type` its `policy` names. The update refuses an expert on another backbone. It trains the expert in
+fp32, as the SFT saved it, beside the frozen bf16 backbone, and refuses any `save_strategy` but `no`: the trainer's
+checkpoint would write the whole backbone. Once training ends, every rank calls the family's `save_expert` over the
+backbone `backbone_source` names. It writes into `<output_dir>/checkpoint-<step>`, where `rl_rounds.py` takes the
+next round's policy from, so the next round loads the export through the family. Both the worker and the update load
+through `load_flow_heads`, which pins fp32 matmul and cuDNN precision as every other loader does, so their numerics
+agree.
 
 ## The policy update
 

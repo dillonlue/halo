@@ -29,6 +29,8 @@ _SCRIPT_RULES = (
     ("examples/rl/robocasa", "gem4-", "robot_policy_rl.py"),
     ("examples/rl/libero", "smolvla-", "robot_policy_rl.py"),
     ("examples/rl/libero", "gem4-", "robot_policy_rl.py"),
+    ("examples/rl/libero", "ministral3-", "robot_policy_rl.py"),
+    ("examples/rl/libero", "neso-", "robot_policy_rl.py"),
     ("examples/rl/robocasa", "chat-grpo-", "grpo/robocasa_chat.py"),
     ("examples/classification", "", "classification.py"),
     ("examples/embedding", "", "embedding.py"),

@@ -3,7 +3,7 @@
 # state and the task, which the backbone reads; the expert attends to its states after 16 of its 32 layers. Ingest both suites
 # first (ingest_libero_demonstrations.py), set the store and manifest paths below, and launch:
 #   halo launch libero-flow-sft <this config>
-# The expert and its conditioning record land in output_dir, which collect_rollouts.py --policy vlm_flow runs on LIBERO.
+# The expert and its conditioning record land in output_dir, which collect_rollouts.py --policy flow_expert runs on LIBERO.
 # Agent page: agent-docs/robotics/vlm-conditioning.md
 
 # --- Backbone: frozen in bf16, as released ---
