@@ -138,9 +138,11 @@ through, and each native binding builds on it:
   command, opening above 0.5 as OpenVLA's and GEM-4's evaluations do.
 
 `LiberoPolicyBase` (`halo/robotics/policies/libero_policy.py`) is the abstract base of a native binding. Its `prepare`
-names the current frame of each camera by file once the image store re-checks its digest, in `LIBERO_CAMERAS` order,
-with the 8-D state and the instruction, and hashes the frames' digests, the state, the instruction and the policy id
-into the decision's digest. `read_libero_frames` reads a camera's frames back from such payloads, turned.
+takes `build_libero_payload`: the current frame of each camera by file once the image store re-checks its digest, in
+`LIBERO_CAMERAS` order, with the 8-D state and the instruction. It hashes the frames' digests, the state, the
+instruction and the policy id into the decision's digest. `build_libero_window_rows` gives a demonstration window the
+same payload plus its targets, and `libero_demonstration_bounds` the BOUNDS_Q99 of demonstrations' states and actions,
+so a policy trains on what its rollouts prepare. `read_libero_frames` reads a camera's frames back from such payloads, turned.
 `build_libero_embodiment` records the shared conversion and the model's camera pairs, in its order, as every
 rollout's `embodiment_adapter`. A binding implements `interpret`, decoding its model's output into LIBERO's 7-D
 actions: [SmolVLA](smolvla.md#on-native-libero), the [VLM flow experts](vlm-conditioning.md#native-libero) and

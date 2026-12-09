@@ -1,0 +1,15 @@
+# Tiny LIBERO flow SFT recipe for the entry-script runs (tests/common/entry_scripts.py), which add the tiny
+# backbone, the demonstration store and manifest, output_dir and the step counts.
+attn_implementation: sdpa
+flow_expert:
+  chunk_size: 4
+  hidden_size: 32
+  num_layers: 1
+  num_heads: 2
+gradient_checkpointing: false
+per_device_train_batch_size: 2
+learning_rate: 1.0e-3
+lr_scheduler_type: constant
+logging_steps: 1
+report_to: none
+seed: 42

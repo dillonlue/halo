@@ -130,28 +130,43 @@ policy's outside the backbone, in either direction, and a record whose format is
 
 ## Native LIBERO
 
-`VlmFlowLiberoPolicy` (`libero.py`) binds a saved expert to the [native LIBERO server](libero-simulator.md) on
+`VlmLiberoFlowFamily` (`libero.py`) is the VLM family of the [LIBERO flow families](flow-expert.md#on-native-libero).
+`VlmFlowLiberoPolicy` binds a saved expert to the [native LIBERO server](libero-simulator.md) on
 `LiberoFlowPolicyBase`, as SmolVLA's binding is. A `FlowModelWorker` builds every forward's tensors with
-`build_libero_flow_observations` at its `max_batch` rows and the family's token budget, samples the chunk under the
+`build_libero_flow_observations` at its `max_batch` rows and the family's token budget. It samples the chunk under the
 cohort's Flow-SDE schedule, and the binding records the path in the tensor store. `vlm_flow_libero_fingerprints` names
 the expert's weights and config beside the backbone's identity, the inputs (processor, prompt and its rendering,
-family, read layer, embodiment) and the bounds; `vlm_flow_numerics` records the backbone's dtype and attention, the
+family, read layer, embodiment) and the bounds. `vlm_flow_numerics` records the backbone's dtype and attention, the
 batch shape, the expert's dtype and the fp32 matmul settings as every rollout's `inference` provenance.
 
-`load_vlm_flow_libero_policy(expert)` (`halo/robotics/rollouts/policy_loading.py`) loads the backbone and processor the
-record names, at its dtype and attention, then the expert over them. `collect_rollouts.py --policy vlm_flow --model
-<expert>` runs it on a frozen LIBERO cohort or seeded tasks, with `--seed` and a Flow-SDE schedule as for SmolVLA.
+Loading a saved expert reads the backbone and processor its record names, at its dtype and attention, then the expert
+over them. `collect_rollouts.py --policy flow_expert --model <expert>` runs it on a frozen LIBERO cohort or seeded
+tasks, with `--seed` and a Flow-SDE schedule as for SmolVLA.
 
 ## Training
 
-The [SFT modes](flow-expert.md#training-through-the-sft-path) apply as they are. `DistributedSFTTrainer` converts a
-map-style dataset's first row to a `datasets.Dataset`, so a row holds plain values, such as an index into the
-decisions, and the collator renders the batch with `build_observations` and the targets with `normalize_actions`.
-`build_split_windows` cuts those decisions from a LIBERO split ([Action windows](demonstrations.md#action-windows)).
+The [LIBERO flow SFT path](flow-expert.md#on-native-libero) trains the VLM family with `flow_family: vlm`.
+`examples/sft/libero/` holds a recipe per backbone, each over LIBERO-Object and LIBERO-Spatial together:
 
-On tiny towers under each release's own config, processor and chat template, 30 frozen-backbone steps at batch 8
-take the loss at a fixed noise draw from 1.87 to 0.86 (Ministral 3) and 0.87 (Neso-4B), and the backbone's weights
-stay as loaded.
+```bash
+halo launch libero-flow-sft <copy of examples/sft/libero/neso-4b-libero-flow.yaml>
+```
+
+- The bounds are `libero_demonstration_bounds` over every step of the train splits together: one suite alone gives its
+  manifest's q01 and q99.
+- The backbone loads at the run's dtype (bf16 by default, the releases' own) and stays frozen. The expert keeps fp32
+  weights and AdamW state; on one GPU it also computes in fp32, the arithmetic the rollout worker samples with, at a
+  cost the backbone's encode dwarfs. Under torchrun's FSDP2 wrap it computes in bf16 over fp32 shards.
+- The recipes save no trainer checkpoint: each would hold the frozen backbone too, 7 to 9 GB.
+
+`tests/cpu/robotics/test_libero_flow_sft.py` ingests two synthetic LeRobot sets, one per suite. A demonstration's
+step-0 row shows the expert the set's own frames, state and actions, and the collator builds the tensors the worker's
+builder builds from the payload. The script trains on both suites, logs the held-out loss, resumes from its checkpoint
+and saves an expert that loads back over its backbone through the fingerprint check. The `libero-flow-sft`
+entry-script row (`tests/gpu/trainers/other/test_entry_scripts.py`) runs the same on two ranks under FSDP2 with
+`vlm_flow_export_checks`: the checkpoint holds the backbone as loaded and an expert moved since step one, and the
+expert saved at the end is the last checkpoint's. On tiny towers, 30 frozen-backbone steps at batch 8 take the loss at a
+fixed noise draw from 1.87 to 0.86 (Ministral 3) and 0.87 (Neso-4B).
 
 ## Measured on LIBERO-Spatial
 
@@ -192,8 +207,8 @@ tell the windows apart, and Ministral 3's barely do. Zeroing them costs 0.087 an
 
 ## Limits
 
-- No entry script or collator ships: the tests and the measured runs build their own. The trainer's own
-  checkpoints hold the whole policy and no conditioning record.
+- A trainer checkpoint holds the whole policy, frozen backbone included, and no conditioning record; the expert a run
+  serves is the one the script saves at the end.
 - Pixtral encodes a batch's frames as one sequence, so a frame's offset in it, which the other decisions of its batch
   set, rounds Ministral 3's features: a decision rescored beside other decisions than it was sampled with sits within
   1e-5 of its recorded log-density on CPU. Qwen3.5 encodes each frame alone and rescores exactly.

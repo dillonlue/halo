@@ -1,14 +1,18 @@
 """The decision every native LIBERO binding prepares through the shared conversion of ``halo/robotics/libero.py``: the
 scene and wrist frames named by file and read back turned as LIBERO's datasets turned MuJoCo's render, lerobot's 8-D
-state and the benchmark's instruction, hashed into one digest, and the embodiment every rollout records; and the answer
-of a flow-matching binding, its chunk with the denoising path it sampled."""
+state and the benchmark's instruction, hashed into one digest, and the embodiment every rollout records; a
+demonstration window as a training row of that payload, and the bounds of demonstrations; and the answer of a
+flow-matching binding, its chunk with the denoising path it sampled."""
 
-from collections.abc import Mapping, Sequence
+import functools
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import numpy as np
 
 from halo.robotics.artifacts import ImageStore, TensorStore, canonical_json, sha256_hex
+from halo.robotics.datasets.normalization_statistics import percentile_bounds
 from halo.robotics.frames import read_stored_frame
 from halo.robotics.libero import (
     LEROBOT_LIBERO_STATE_LAYOUT,
@@ -17,8 +21,10 @@ from halo.robotics.libero import (
     LIBERO_FRAME_ORIENTATION,
     lerobot_libero_state,
 )
+from halo.robotics.policies.demonstrated_decisions import ActionWindow
+from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
-from halo.robotics.schema import FlowSdeTraceRecord, PolicyFingerprints, PolicyOutput
+from halo.robotics.schema import FlowSdeTraceRecord, PolicyFingerprints, PolicyOutput, RobotTrajectory
 
 LIBERO_POLICY_STATE_DIM = sum(size for _, size in LEROBOT_LIBERO_STATE_LAYOUT)
 
@@ -43,6 +49,40 @@ def build_libero_payload(images: ImageStore, context: DecisionContext) -> dict[s
         "state": [float(value) for value in lerobot_libero_state(observation.state)],
         "instruction": context.instruction,
     }
+
+
+def build_libero_window_rows(images: ImageStore, windows: Sequence[ActionWindow]) -> list[dict[str, Any]]:
+    """A training row per demonstration window, in order: its decision's LIBERO payload, its ``actions`` as recorded
+    and its ``target_mask``, all plain values. The payloads are built on a thread pool, as decoding each frame for its
+    digest check is most of the cost."""
+    with ThreadPoolExecutor() as pool:
+        payloads = pool.map(functools.partial(build_libero_payload, images), (window.context for window in windows))
+        return [
+            {**payload, "actions": window.actions.tolist(), "target_mask": window.target_mask.tolist()}
+            for payload, window in zip(payloads, windows, strict=True)
+        ]
+
+
+def libero_demonstration_bounds(trajectories: Iterable[RobotTrajectory]) -> tuple[BoundsQ99, BoundsQ99]:
+    """The BOUNDS_Q99 of the 8-D state and of the 7-D action over every step of ``trajectories``, every dimension
+    normalized, the percentiles taken as a LIBERO split manifest records them, so one suite's train split gives its
+    manifest's q01 and q99."""
+    states, actions = [], []
+    for trajectory in trajectories:
+        for transition in trajectory.transitions:
+            states.append(lerobot_libero_state(transition.observation.state).numpy())
+            actions.append(transition.executed_action)
+    bounds = []
+    for rows in (states, actions):
+        q01, q99 = percentile_bounds(np.asarray(rows), interpolation=np.float64)
+        bounds.append(
+            BoundsQ99(
+                q01=tuple(q01.astype(np.float32).tolist()),
+                q99=tuple(q99.astype(np.float32).tolist()),
+                mask=(True,) * len(q01),
+            )
+        )
+    return bounds[0], bounds[1]
 
 
 def build_libero_embodiment(cameras: Sequence[tuple[str, str]]) -> dict[str, Any]:

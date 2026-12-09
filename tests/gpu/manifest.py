@@ -2446,6 +2446,7 @@ MANIFEST: dict[str, TestSpec] = {
             "--method embedding",
             Row("--method embedding --family gpt_oss", markers=("gpu", "full", "2gpu", "moe", "gptoss")),
             "--method grpo/offline",
+            "--method libero-flow-sft",
             "--method preference/dpo",
             "--method preference/kto",
             "--method preference/smpo",

@@ -28,11 +28,12 @@ from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_CAMERAS
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
+from halo.robotics.policies.libero_flow_family import FLOW_EXPERT_RECORD_FILE
 from halo.robotics.policies.normalization import BoundsQ99, denormalize, normalize
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.vlm_conditioning.adapter import PROPRIO_INPUT, VlmConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.checkpoints import (
-    CONDITIONING_FILE,
     FLOW_HEADS_FILE,
     load_vlm_flow_expert,
     save_vlm_flow_expert,
@@ -408,17 +409,6 @@ def _demonstrations(images: ImageStore, size: int, chunk: int) -> _Rows:
     return _Rows(rows)
 
 
-def _collator(adapter: VlmConditioningAdapter):
-    def collate(rows):
-        return {
-            **build_libero_flow_observations(adapter, rows, device="cpu"),
-            "actions": adapter.normalize_actions(torch.tensor([row["actions"] for row in rows])),
-            "target_mask": torch.tensor([row["target_mask"] for row in rows]),
-        }
-
-    return collate
-
-
 def _fixed_draw_loss(policy, batch) -> float:
     with torch.random.fork_rng(), torch.no_grad():
         torch.manual_seed(7)
@@ -434,7 +424,7 @@ def test_halos_sft_trainer_trains_the_expert_over_a_frozen_backbone(model_type, 
         expected_task_type=None,
     )
     rows = _demonstrations(images, 32, policy.config.chunk_size)
-    collate = _collator(policy.adapter)
+    collate = LIBERO_FLOW_FAMILIES["vlm"].collator(policy)
     batch = collate(rows.rows)
     before = {name: parameter.detach().clone() for name, parameter in policy.named_parameters()}
     loss_before = _fixed_draw_loss(policy, batch)
@@ -510,7 +500,7 @@ def test_a_saved_expert_loads_back_with_the_conditioning_it_trained_under(model_
     saved = set(load_file(directory / FLOW_HEADS_FILE))
     assert saved == {name for name in policy.state_dict() if not name.startswith("backbone.")}
     assert any(name.startswith("value_head.") for name in saved)
-    record = json.loads((directory / CONDITIONING_FILE).read_text())
+    record = json.loads((directory / FLOW_EXPERT_RECORD_FILE).read_text())
     release = VLM_RELEASES[model_type]
     assert (record["backbone"]["name"], record["backbone"]["revision"]) == (release, PINNED_REVISIONS[release])
     assert (record["backbone"]["dtype"], record["flow_heads_dtype"]) == ("float32", "float32")
@@ -590,15 +580,15 @@ def test_a_saved_expert_refuses_a_backbone_or_processor_that_conditions_it_other
     edited = copy.deepcopy(processor)
     edited.tokenizer.add_tokens(["<probe>"])
     assert "processor_sha256" in _differing(directory, backbone, edited)
-    record = json.loads((directory / CONDITIONING_FILE).read_text())
+    record = json.loads((directory / FLOW_EXPERT_RECORD_FILE).read_text())
     for key, value in (
         ("family", {**record["family"], "image_side": record["family"]["image_side"] + 28}),
         ("feature_layer", record["feature_layer"] + 1),
         ("feature_dim", record["feature_dim"] * 2),
     ):
-        held = _edit_json(directory / CONDITIONING_FILE, **{key: value})
+        held = _edit_json(directory / FLOW_EXPERT_RECORD_FILE, **{key: value})
         assert _differing(directory, backbone, processor) == [key]
-        (directory / CONDITIONING_FILE).write_text(held)
+        (directory / FLOW_EXPERT_RECORD_FILE).write_text(held)
 
 
 def test_a_saved_expert_refuses_weights_its_config_does_not_rebuild_and_another_format(model_type, tmp_path):
@@ -615,7 +605,7 @@ def test_a_saved_expert_refuses_weights_its_config_does_not_rebuild_and_another_
     save_file({k: v for k, v in weights.items() if k.startswith("expert.")}, directory / FLOW_HEADS_FILE)
     with pytest.raises(ValueError, match=r"holds \[\] beyond and lacks \['value_head\."):
         load_vlm_flow_expert(directory, backbone, processor)
-    _edit_json(directory / CONDITIONING_FILE, format="halo-vlm-flow-expert/2")
+    _edit_json(directory / FLOW_EXPERT_RECORD_FILE, format="halo-vlm-flow-expert/2")
     with pytest.raises(ValueError, match="is not a halo-vlm-flow-expert/3 record"):
         load_vlm_flow_expert(directory, backbone, processor)
 

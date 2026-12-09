@@ -264,7 +264,7 @@ def test_the_fingerprints_name_the_expert_the_inputs_and_the_bounds(model_type, 
 
 
 def test_collect_rollouts_runs_a_saved_expert_over_the_backbone_its_record_names(tmp_path, capsys):
-    """collect_rollouts.py --policy vlm_flow on a frozen LIBERO cohort: the expert loads over the backbone and processor
+    """collect_rollouts.py --policy flow_expert on a frozen LIBERO cohort: the expert loads over the backbone and processor
     its record names, here a local directory, and every decision records a Flow-SDE path with the expert's
     fingerprints through the shared LIBERO embodiment."""
     model_type = "qwen3_5"
@@ -289,7 +289,7 @@ def test_collect_rollouts_runs_a_saved_expert_over_the_backbone_its_record_names
         cohort_flags += ["--scene-split", "libero_object", "--episodes-per-task", "2", "--first-seed", "0"]
         cohort_flags += ["--image-size", str(SIZE), "--executed-steps", "1", "--sim-endpoints", url]
         BUILD.main([*cohort_flags, "--out", str(cohort_path), "--flow-schedule", "sqrt_tau", "--flow-steps", "4"])
-        flags = ["--policy", "vlm_flow", "--model", str(expert_dir), "--cohort", str(cohort_path), "--seed", "11"]
+        flags = ["--policy", "flow_expert", "--model", str(expert_dir), "--cohort", str(cohort_path), "--seed", "11"]
         assert COLLECT.main([*flags, "--sim-endpoints", url, "--device", "cpu", "--store", str(store.root)]) == 0
     fingerprints = vlm_flow_libero_fingerprints(expert_dir, read_vlm_flow_record(expert_dir))
     trajectories = list(store)

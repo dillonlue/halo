@@ -4,6 +4,7 @@ them, and LIBERO decisions to render through them."""
 
 import copy
 import functools
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -99,6 +100,13 @@ def tiny_vlm_backbone(model_type: str, seed: int = 0, attn_implementation: str |
         return AutoModelForImageTextToText.from_config(
             config, attn_implementation=attn_implementation, dtype=torch.float32
         )
+
+
+def save_tiny_vlm_backbone(path: Path, model_type: str = "qwen3_5") -> Path:
+    """:func:`tiny_vlm_backbone` and the release's processor saved at ``path``, a backbone a script loads by name."""
+    tiny_vlm_backbone(model_type).save_pretrained(path)
+    release_processor(model_type).save_pretrained(path)
+    return Path(path)
 
 
 def tiny_vlm_adapter(model_type: str, backbone: PreTrainedModel) -> VlmConditioningAdapter:

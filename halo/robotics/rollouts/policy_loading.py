@@ -5,9 +5,8 @@ native LIBERO."""
 
 import functools
 import json
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import numpy as np
 import torch
@@ -31,6 +30,8 @@ from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, bu
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints
 from halo.robotics.policies.gem4.release import LiberoRelease, load_release, read_release_meta
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
+from halo.robotics.policies.libero_flow_families import resolve_libero_flow_family
+from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.smolvla.libero import (
     SmolVLALiberoPolicy,
@@ -39,13 +40,6 @@ from halo.robotics.policies.smolvla.libero import (
     smolvla_numerics,
 )
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint, load_smolvla_tokenizer
-from halo.robotics.policies.vlm_conditioning.checkpoints import load_vlm_flow_expert, read_vlm_flow_record
-from halo.robotics.policies.vlm_conditioning.libero import (
-    VlmFlowLiberoPolicy,
-    build_libero_flow_observations,
-    vlm_flow_libero_fingerprints,
-    vlm_flow_numerics,
-)
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_workers import ChatModelWorker, FlowModelWorker, Gem4ModelWorker
 
@@ -282,23 +276,7 @@ def load_smolvla_libero_policy(
     return policy, worker
 
 
-def load_vlm_backbone(record: Mapping[str, Any], *, device: str):
-    """The backbone and processor a VLM flow expert's conditioning ``record`` names, by its name and revision, at the
-    dtype and attention kernels it trained with; loading the expert then checks its weights fingerprint."""
-    saved = record["backbone"]
-    attention = saved["attn_implementation"]
-    backbone = AutoModelForImageTextToText.from_pretrained(
-        saved["name"],
-        revision=saved["revision"],
-        dtype=getattr(torch, saved["dtype"]),
-        attn_implementation={"text_config": attention["text"], "vision_config": attention["vision"]},
-    ).to(device)
-    cast_parameters_to_run_dtype(backbone, getattr(torch, saved["dtype"]))
-    finalize_loaded_model(backbone)
-    return backbone, AutoProcessor.from_pretrained(saved["name"], revision=saved["revision"])
-
-
-def load_vlm_flow_libero_policy(
+def load_libero_flow_expert(
     expert: str | Path,
     images: ImageStore,
     tensors: TensorStore,
@@ -307,27 +285,20 @@ def load_vlm_flow_libero_policy(
     policy_version: int = 0,
     max_batch: int = 8,
     seed: int = 0,
-) -> tuple[VlmFlowLiberoPolicy, FlowModelWorker]:
-    """A VLM flow expert on native LIBERO from the directory ``save_vlm_flow_expert`` wrote, over the backbone its
-    record names. The policy records each decision's path in ``tensors`` with the fingerprints of the files it loaded.
-    The worker runs every forward on ``max_batch`` rows, which each rollout records with the rest of
-    :func:`vlm_flow_numerics`, and draws its noise from ``seed``."""
-    record = read_vlm_flow_record(expert)
-    backbone, processor = load_vlm_backbone(record, device=device)
-    model = load_vlm_flow_expert(expert, backbone, processor).eval()
-    policy = VlmFlowLiberoPolicy(
-        f"vlm_flow:{expert}",
-        images,
-        tensors,
-        config=model.config,
-        prompt=model.adapter.prompt,
-        fingerprints=vlm_flow_libero_fingerprints(expert, record),
-    )
+) -> tuple[LiberoFlowPolicyBase, FlowModelWorker]:
+    """A saved flow expert of any LIBERO flow family on native LIBERO, from the directory its family saved it to and
+    over the backbone its record names. The binding records each decision's path in ``tensors`` with the fingerprints
+    of the files it loaded. The worker builds every forward's inputs as the family's training collator does, on
+    ``max_batch`` rows, which each rollout records with the rest of the family's numerics, and draws its noise from
+    ``seed``."""
+    family = resolve_libero_flow_family(expert)
+    model, checkpoint_dir = family.load(expert, device=device)
+    policy = family.binding(expert, model, checkpoint_dir, images, tensors)
     worker = FlowModelWorker(
         model,
-        functools.partial(build_libero_flow_observations, model.adapter, device=device),
+        family.observations(model, device=device),
         latent_shape=policy.latent_shape,
-        describe_numerics=functools.partial(vlm_flow_numerics, model),
+        describe_numerics=functools.partial(family.numerics, model),
         policy_version=policy_version,
         seed=seed,
         max_batch=max_batch,

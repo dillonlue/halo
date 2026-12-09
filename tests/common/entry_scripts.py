@@ -13,6 +13,7 @@ from pathlib import Path
 import torch
 import yaml
 from datasets import Dataset, DatasetDict
+from safetensors.torch import load_file
 from sentence_transformers import SentenceTransformer
 from transformers import (
     AutoModel,
@@ -22,17 +23,22 @@ from transformers import (
 )
 
 from halo.cli import TRAINING_ROOT, training_methods
+from halo.robotics.artifacts import ImageStore, TensorStore
 from halo.robotics.evaluation.cohorts import write_cohort
 from halo.robotics.policies.gem4.model import Gem4Policy
+from halo.robotics.policies.vlm_conditioning.checkpoints import FLOW_HEADS_FILE, read_vlm_flow_record
+from halo.robotics.rollouts.policy_loading import load_libero_flow_expert
 from halo.trainers.continuous_policy.behavior_snapshot import RESTORED_LOG
-from tests.common.checkpoint_io import loading_problems
+from tests.common.checkpoint_io import loading_problems, weight_files
 from tests.common.gem4_policy import build_tiny_robocasa_gem4
 from tests.common.gem4_rollouts import write_recorded_rollouts
+from tests.common.lerobot_libero import ingest_lerobot_libero
 from tests.common.models import QWEN3_0_6B, QWEN3_5_VLM_4B
 from tests.common.repo import REPO_ROOT
 from tests.common.robocasa_exports import write_demonstration_split
 from tests.common.simulator_servers import build_fake_cohort
 from tests.common.tiny_models import TINY_DENSE_FAMILY, TINY_MOE_FAMILIES, build_tiny_family_checkpoint
+from tests.common.tiny_vlm_backbones import save_tiny_vlm_backbone
 from tests.common.tokenizers import load_cached_tokenizer
 
 RECIPES_DIR = REPO_ROOT / "tests" / "common" / "recipes"
@@ -162,6 +168,15 @@ def _demonstration_fields(data_dir: str) -> dict[str, str]:
     return {"dataset": f"{data_dir}/manifests/train.json", "demonstration_store": f"{data_dir}/store"}
 
 
+def _libero_demonstration_fields(data_dir: str) -> dict[str, str]:
+    return {"dataset": f"{data_dir}/manifests/libero_object/train.json", "demonstration_store": f"{data_dir}/store"}
+
+
+def _ingest_libero_object(data_dir: Path, _model: str) -> None:
+    # Square frames: the adapter refuses another shape.
+    ingest_lerobot_libero(data_dir, "libero_object", frame_shape=(16, 16, 3))
+
+
 def _rollout_fields(data_dir: str) -> dict[str, str]:
     return {"rollout_store": f"{data_dir}/store"}
 
@@ -188,6 +203,39 @@ def _behavior_snapshot_checks(output_dir: Path, resumed_stdout: str) -> dict[str
     }
 
 
+def _checkpoint_weights(checkpoint: Path) -> dict[str, torch.Tensor]:
+    return {
+        name: tensor for part in weight_files(str(checkpoint)) for name, tensor in load_file(checkpoint / part).items()
+    }
+
+
+def vlm_flow_export_checks(checkpoint: Path, base: str, *, learned: bool) -> dict[str, bool]:
+    """Whether a LIBERO flow SFT ``checkpoint`` holds the ``base`` backbone as the run loaded it and, if
+    ``learned``, an expert moved off the run's first checkpoint; and whether the expert the run saved at the end in the
+    output directory loads over that backbone, through its key and fingerprint checks, as the checkpoint's expert."""
+    output = checkpoint.parent
+    saved = _checkpoint_weights(checkpoint)
+    held = {name.removeprefix("backbone."): tensor for name, tensor in saved.items() if name.startswith("backbone.")}
+    expert = {name: tensor for name, tensor in saved.items() if not name.startswith("backbone.")}
+    # Raises when the expert's keys or the backbone's fingerprint differ from the save's.
+    load_libero_flow_expert(output, ImageStore(output / "images"), TensorStore(output / "tensors"), device="cpu")
+    record = read_vlm_flow_record(output)
+    backbone = AutoModelForImageTextToText.from_pretrained(base, dtype=getattr(torch, record["backbone"]["dtype"]))
+    as_loaded = backbone.state_dict()
+    final = load_file(output / FLOW_HEADS_FILE)
+    checks = {
+        "export_loads_every_weight": final.keys() == expert.keys(),
+        "backbone_stays_as_loaded": bool(held)
+        and all(name in as_loaded and torch.equal(tensor, as_loaded[name]) for name, tensor in held.items()),
+        "final_expert_is_the_last_checkpoints": final.keys() == expert.keys()
+        and all(torch.equal(final[name], expert[name]) for name in final),
+    }
+    if learned:
+        first = _checkpoint_weights(output / "checkpoint-1")
+        checks["export_holds_trained_weights"] = any(not torch.equal(expert[name], first[name]) for name in expert)
+    return checks
+
+
 @dataclass(frozen=True)
 class EntryScriptCase:
     """How one method's run is fed and its export read back. ``frozen_models`` counts models a launch loads beside the
@@ -197,7 +245,8 @@ class EntryScriptCase:
     the config fields that point into it. ``build_model`` replaces the tiny family's checkpoint, and ``base`` loads the
     starting weights the export is compared against. ``simulator_flags`` serve the fake halo-robocasa server beside the
     launches, which the run's ``environment_kwargs`` name with the cameras its cohort renders.
-    ``resume_checks`` reads the output directory and the resume's stdout once the resume logged every step."""
+    ``resume_checks`` reads the output directory and the resume's stdout once the resume logged every step, and
+    ``check_export`` replaces :func:`export_checks` for a method whose checkpoint no ``from_pretrained`` reads alone."""
 
     rows: Callable[[], DatasetDict] | None
     export: type = AutoModelForCausalLM
@@ -211,6 +260,7 @@ class EntryScriptCase:
     base: type = AutoModelForCausalLM
     simulator_flags: tuple[str, ...] | None = None
     resume_checks: Callable[[Path, str], dict[str, bool]] | None = None
+    check_export: Callable[..., dict[str, bool]] | None = None
 
     def save_data(self, data_dir: Path, model: str) -> None:
         if self.write_data is not None:
@@ -241,6 +291,13 @@ CASES: dict[str, EntryScriptCase] = {
         base=AutoModelForImageTextToText,
         # Two ranks play a group of four episodes each at once.
         simulator_flags=("--max-sessions", "8", "--robocasa-state"),
+    ),
+    "libero-flow-sft": EntryScriptCase(
+        None,
+        data_fields=_libero_demonstration_fields,
+        write_data=_ingest_libero_object,
+        build_model=save_tiny_vlm_backbone,
+        check_export=vlm_flow_export_checks,
     ),
     "preference/dpo": EntryScriptCase(_preference_pairs, frozen_models=1),
     "preference/kto": EntryScriptCase(_unpaired_preferences, frozen_models=1),

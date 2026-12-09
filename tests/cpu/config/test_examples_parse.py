@@ -25,6 +25,7 @@ TRAINING_ROOT = REPO_ROOT / "scripts" / "training"
 _SCRIPT_RULES = (
     ("examples/sft", "", "sft.py"),
     ("examples/sft/robocasa", "gem4-", "robocasa_gem4_sft.py"),
+    ("examples/sft/libero", "", "libero_flow_sft.py"),
     ("examples/rl/robocasa", "gem4-", "robocasa_gem4_rl.py"),
     ("examples/rl/robocasa", "chat-grpo-", "grpo/robocasa_chat.py"),
     ("examples/classification", "", "classification.py"),

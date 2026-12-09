@@ -1,0 +1,47 @@
+# A flow-matching expert over Neso-4B, frozen, trained on LIBERO-Object and LIBERO-Spatial demonstrations together:
+# the next 8 actions (7-D, normalized with both train splits' q01/q99 bounds) from the scene and wrist frames, the 8-D
+# state and the task, which the backbone reads; the expert attends to its states after 16 of its 32 layers. Ingest both suites
+# first (ingest_libero_demonstrations.py), set the store and manifest paths below, and launch:
+#   halo launch libero-flow-sft <this config>
+# The expert and its conditioning record land in output_dir, which collect_rollouts.py --policy vlm_flow runs on LIBERO.
+# Agent page: agent-docs/robotics/vlm-conditioning.md
+
+# --- Backbone: frozen in bf16, as released ---
+model_name_or_path: molinx-ai/Neso-4B
+model_revision: 76f75446e79cadde4990f2fce670cb3d394f69b4
+attn_implementation: sdpa
+
+# --- Demonstrations: one train manifest per suite, and its validation manifest in the same order ---
+demonstration_store: /path/to/libero/store
+dataset:
+  - /path/to/libero/manifests/libero_object/train.json
+  - /path/to/libero/manifests/libero_spatial/train.json
+eval_manifests:
+  - /path/to/libero/manifests/libero_object/validation.json
+  - /path/to/libero/manifests/libero_spatial/validation.json
+eval_decision_stride: 8
+
+# --- Training: three passes over every train window, the trainer's default num_train_epochs ---
+per_device_train_batch_size: 32
+learning_rate: 3.0e-04
+lr_scheduler_type: cosine_with_min_lr
+lr_scheduler_kwargs:
+  min_lr: 3.0e-05
+warmup_steps: 100
+# The backbone runs no backward and the expert holds 13 tokens a row: nothing to recompute.
+gradient_checkpointing: false
+
+# --- Evaluation: the flow-matching loss on held-out windows ---
+eval_strategy: steps
+eval_steps: 500
+per_device_eval_batch_size: 32
+
+# --- Output: the expert alone; a trainer checkpoint would also hold the frozen backbone ---
+output_dir: checkpoints/libero-flow-neso-4b
+save_strategy: "no"
+
+# --- Logging ---
+logging_first_step: true
+
+# --- Data: the collator decodes two frames per window ---
+dataloader_num_workers: 6

@@ -104,8 +104,8 @@ supervised one; which transitions an RL update counts is `PolicyEvaluation.unit_
 ## Training through the SFT path
 
 Given `actions` and `target_mask`, the forward returns the loss, so `DistributedSFTTrainer` trains the policy with no
-trainer of its own. The tests build that trainer directly; no entry script runs it yet. The SFT path's own knobs
-select the mode:
+trainer of its own. On LIBERO demonstrations the [entry script](#on-native-libero) runs it over a frozen backbone; the
+tests below build the trainer directly. The SFT path's own knobs select the mode:
 
 | Mode | Settings | What trains |
 |---|---|---|
@@ -129,6 +129,55 @@ On a bimodal toy in the same file, each of two instructions demonstrates a 2-ste
 modes, one instruction putting 75% of its mass on the positive mode. After 800 frozen-backbone steps, the `zero`
 schedule puts 96% of that instruction's samples within 0.25 of a mode at every step, 78% of them on the positive one.
 An MSE regression head trained on the same features puts none there: it predicts the conditional mean.
+
+## On native LIBERO
+
+One SFT path trains, and one rollout path samples, every flow-expert family on [native LIBERO](libero-simulator.md).
+A family is a `LiberoFlowFamilyBase` (`halo/robotics/policies/libero_flow_family.py`) in `LIBERO_FLOW_FAMILIES`
+(`libero_flow_families.py`), and supplies what differs between backbones:
+
+- `name`, which a training run selects, and `record_format`, the `format` of the `conditioning.json` every saved
+  expert of the family carries, by which `resolve_libero_flow_family` finds the family of a saved expert;
+- `binding_class`, the `LiberoFlowPolicyBase` its rollouts bind to and its demonstration windows are cut for, and
+  `expert_config_class`;
+- `build_policy`, a fresh expert over the named backbone, frozen, with its normalization;
+- `observations(policy, device=...)`, the one builder of the forward's observation tensors from LIBERO payload rows,
+  and `action_normalizer`, which map training rows and rollout decisions alike;
+- `processing_class` and `save_expert` for training; `resolve(model)`, the saved expert's directory without a load,
+  `load(model, device=..., dtype=None)`, at the saved dtypes unless `dtype` casts every weight, `binding(model, policy,
+  checkpoint_dir, images, tensors)` and `numerics(policy, batch_size=...)` for rollouts and the Flow-SDE update.
+
+`LIBERO_FLOW_FAMILIES` holds the [VLM family](vlm-conditioning.md#native-libero) (Ministral 3, Neso-4B).
+
+`scripts/training/libero_flow_sft.py` (`halo launch libero-flow-sft`) trains the family `flow_family` names on LIBERO
+demonstrations ([LIBERO demonstrations](demonstrations.md#libero-demonstrations)):
+
+- `dataset` names a train split manifest per suite and `eval_manifests` the validation manifest of each, in the same
+  order ([LiberoFlowSFTScriptArguments](../reference/configuration-reference.md#liberoflowsftscriptarguments)).
+  `build_split_windows` cuts every step's window of each suite's pair, checked for isolation
+  ([Action windows](demonstrations.md#action-windows)). The train rows keep every `decision_stride`-th step and the
+  held-out rows every `eval_decision_stride`-th.
+- A row is `build_libero_window_rows`' payload of the window's decision, the payload a rollout prepares, plus its
+  recorded actions and `target_mask`. The family's `collator` is a `LiberoFlowWindowCollator` over its
+  `observations` and `action_normalizer`.
+- `flow_expert` sets the expert config's int sizes; `build_libero_flow_expert_config` refuses any other key, and the
+  action width is LIBERO's 7.
+- The held-out loss is HF's evaluation loss over the validation rows, the flow-matching loss at fresh noise and times
+  per batch.
+- At the end the family saves the expert into `output_dir`, recording the backbone named by `model_name_or_path` and a
+  `model_revision` off its default.
+
+The script refuses PEFT, layer freezing patterns, the text-SFT data knobs, gradient checkpointing (nothing runs a
+backward through the backbone), and any expert, context, tensor or pipeline parallel size. A trainer checkpoint holds
+the whole policy, frozen backbone included; a run that saves them resumes from one through `resume_from_checkpoint`
+with the expert, optimizer and log as saved.
+
+`collect_rollouts.py --policy flow_expert --model <expert>` runs a saved expert of any family:
+`load_libero_flow_expert` (`halo/robotics/rollouts/policy_loading.py`) resolves the family from the record, loads the
+policy, binds it and builds its `FlowModelWorker` over the family's `observations`.
+
+`tests/cpu/robotics/test_libero_flow_family.py` holds the roster and the record lookup; the SFT and rollout tests run
+on the VLM family ([VLM conditioning → Training](vlm-conditioning.md#training)).
 
 ## Limits
 

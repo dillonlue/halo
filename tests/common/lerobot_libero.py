@@ -1,11 +1,12 @@
 """A synthetic LeRobot v3.0 LIBERO image dataset on disk, laid out as ``lerobot/libero_*_image`` is, for the LIBERO
-ingestion tests: tasks in another order than the benchmark's, PNG frames in parquet, float32 state and action rows,
-and episodes spread over several data files."""
+ingestion and training tests: tasks in another order than the benchmark's, PNG frames in parquet, float32 state and
+action rows, and episodes spread over several data files; and the set ingested into a trajectory store."""
 
 import io
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pyarrow as pa
@@ -17,10 +18,12 @@ from halo.robotics.datasets.libero_demonstrations import (
     LIBERO_BENCHMARK_TASKS,
     benchmark_language,
 )
+from tests.common.repo import load_script_module
 
+_INGEST = load_script_module("scripts/before_training/ingest_libero_demonstrations.py")
 FRAME_SHAPE = (6, 8, 3)
 FPS = 10
-# Dataset task index -> benchmark task id, three of LIBERO-Object's tasks in the dataset's own order.
+# Dataset task index -> benchmark task id, three of a suite's tasks in the dataset's own order.
 DATASET_TASKS = {0: 9, 1: 4, 2: 1}
 
 
@@ -42,10 +45,17 @@ def _png(frame: np.ndarray) -> bytes:
 
 
 def write_lerobot_libero(
-    root: Path, *, episodes_per_task: int = 4, lengths: tuple[int, ...] = (3, 5, 7), files: int = 2, seed: int = 0
+    root: Path,
+    *,
+    episodes_per_task: int = 4,
+    lengths: tuple[int, ...] = (3, 5, 7),
+    files: int = 2,
+    seed: int = 0,
+    suite: str = "libero_object",
+    frame_shape: tuple[int, int, int] = FRAME_SHAPE,
 ) -> LiberoFixture:
-    """``episodes_per_task`` episodes of each of :data:`DATASET_TASKS`, interleaved by task, each task's lengths
-    cycling through ``lengths``, written over ``files`` data files."""
+    """``episodes_per_task`` episodes of each of :data:`DATASET_TASKS`, tasks of ``suite``, interleaved by task, each
+    task's lengths cycling through ``lengths``, written over ``files`` data files with frames of ``frame_shape``."""
     rng = np.random.default_rng(seed)
     fixture = LiberoFixture(root=root)
     count = episodes_per_task * len(DATASET_TASKS)
@@ -53,15 +63,14 @@ def write_lerobot_libero(
         length = lengths[(episode_index // len(DATASET_TASKS)) % len(lengths)]
         fixture.tasks[episode_index] = episode_index % len(DATASET_TASKS)
         fixture.frames[episode_index] = {
-            key: rng.integers(0, 256, size=(length, *FRAME_SHAPE), dtype=np.uint8) for key in LEROBOT_LIBERO_CAMERAS
+            key: rng.integers(0, 256, size=(length, *frame_shape), dtype=np.uint8) for key in LEROBOT_LIBERO_CAMERAS
         }
         fixture.states[episode_index] = rng.normal(size=(length, 8)).astype(np.float32)
         actions = rng.uniform(-0.9, 0.9, size=(length, 7)).astype(np.float32)
         actions[:, 6] = rng.choice([-1.0, 1.0], size=length)
         fixture.actions[episode_index] = actions
     instructions = {
-        index: benchmark_language(LIBERO_BENCHMARK_TASKS["libero_object"][task_id])
-        for index, task_id in DATASET_TASKS.items()
+        index: benchmark_language(LIBERO_BENCHMARK_TASKS[suite][task_id]) for index, task_id in DATASET_TASKS.items()
     }
     (root / "meta").mkdir(parents=True)
     pq.write_table(
@@ -108,7 +117,7 @@ def write_lerobot_libero(
             + [(name, pa.int64()) for name in ("frame_index", "episode_index", "index", "task_index")]
         )
         pq.write_table(pa.table(columns, schema=schema), data_dir / f"file-{file_index:03d}.parquet")
-    features = {key: {"dtype": "image", "shape": list(FRAME_SHAPE)} for key in LEROBOT_LIBERO_CAMERAS}
+    features = {key: {"dtype": "image", "shape": list(frame_shape)} for key in LEROBOT_LIBERO_CAMERAS}
     features["observation.state"] = {"dtype": "float32", "shape": [8]}
     features["action"] = {"dtype": "float32", "shape": [7]}
     info = {
@@ -121,3 +130,25 @@ def write_lerobot_libero(
     }
     (root / "meta" / "info.json").write_text(json.dumps(info))
     return fixture
+
+
+def ingest_lerobot_libero(
+    root: Path, suite: str, *, seed: int = 0, frame_shape: tuple[int, int, int] = FRAME_SHAPE
+) -> tuple[LiberoFixture, dict[str, Path]]:
+    """A synthetic LeRobot set of ``suite`` at ``root/<suite>``, ingested by ingest_libero_demonstrations.py into the
+    store at ``root/store``, split 0.75/0.25 into the ``train`` and ``validation`` manifests under
+    ``root/manifests/<suite>``, which it returns by split."""
+    fixture = write_lerobot_libero(root / suite, suite=suite, seed=seed, frame_shape=frame_shape)
+    manifests = root / "manifests" / suite
+    flags = [
+        "--store",
+        str(root / "store"),
+        "--manifest-dir",
+        str(manifests),
+        "--splits",
+        "train=0.75,validation=0.25",
+    ]
+    with mock.patch.object(_INGEST, "snapshot_download", lambda repo, **kwargs: str(fixture.root)):
+        if _INGEST.main([suite, *flags]) != 0:
+            raise RuntimeError(f"ingest_libero_demonstrations.py failed on the synthetic {suite} set")
+    return fixture, {split: manifests / f"{split}.json" for split in ("train", "validation")}

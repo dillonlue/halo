@@ -103,6 +103,14 @@ _EXPECTED = {
         "eval_manifest": "None",
         "growth_seed": "0",
     },
+    "LiberoFlowSFTScriptArguments": {
+        "decision_stride": "1",
+        "demonstration_store": "'/path/to/store'",
+        "eval_decision_stride": "1",
+        "eval_manifests": "None",
+        "flow_expert": "factory:{}",
+        "flow_family": "'vlm'",
+    },
     "RoboCasaChatGRPOScriptArguments": {
         "episode_cohort": "'/path/to/cohort.json'",
         "freeze_vision_tower": "False",

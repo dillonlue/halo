@@ -1,0 +1,150 @@
+"""What one family of flow-expert policies brings to native LIBERO, so one SFT path trains and one rollout path samples
+every family: a fresh policy over its backbone, the observation tensors its worker and its training rows are built
+with, its action targets, its saved expert and the record naming the family, and its binding."""
+
+import inspect
+import json
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, ClassVar
+
+import torch
+
+from halo.robotics.artifacts import ImageStore, TensorStore
+from halo.robotics.libero import LIBERO_ACTION_SPEC
+from halo.robotics.policies.flow_expert.config import FlowExpertConfig
+from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
+from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
+from halo.robotics.schema import RobotTrajectory
+
+# Saved beside every family's expert: a JSON record whose ``format`` is its family's ``record_format``.
+FLOW_EXPERT_RECORD_FILE = "conditioning.json"
+
+
+@dataclass(frozen=True)
+class LiberoFlowWindowCollator:
+    """Stacks rows of :func:`~halo.robotics.policies.libero_policy.build_libero_window_rows` into a flow-expert
+    policy's forward inputs: ``build_observations(rows)``, the builder its rollout worker runs, the ``actions`` as
+    ``normalize_actions`` maps them to the expert's targets, and their ``target_mask``."""
+
+    build_observations: Callable[[Sequence[Mapping[str, Any]]], dict[str, torch.Tensor]]
+    normalize_actions: Callable[[torch.Tensor], torch.Tensor]
+
+    def __call__(self, rows: Sequence[Mapping[str, Any]]) -> dict[str, torch.Tensor]:
+        actions = torch.tensor([row["actions"] for row in rows], dtype=torch.float32)
+        return {
+            **self.build_observations(rows),
+            "actions": self.normalize_actions(actions),
+            "target_mask": torch.tensor([row["target_mask"] for row in rows], dtype=torch.bool),
+        }
+
+
+class LiberoFlowFamilyBase(ABC):
+    """One family of flow-expert policies on native LIBERO: ``name`` selects it for training, ``record_format`` is the
+    ``format`` of the :data:`FLOW_EXPERT_RECORD_FILE` its saved experts carry, ``binding_class`` is the policy class
+    its rollouts bind to and its demonstration windows are cut for, and ``expert_config_class`` configures its expert.
+    ``model`` names a saved expert as a run gives it."""
+
+    name: ClassVar[str]
+    record_format: ClassVar[str]
+    binding_class: ClassVar[type[LiberoFlowPolicyBase]]
+    expert_config_class: ClassVar[type[FlowExpertConfig]]
+
+    @abstractmethod
+    def build_policy(
+        self,
+        model_name: str,
+        expert_config: FlowExpertConfig,
+        *,
+        revision: str | None,
+        attn_implementation: str | None,
+        dtype: torch.dtype,
+        device: str | torch.device,
+        demonstrations: Iterable[RobotTrajectory],
+    ) -> FlowExpertPolicy:
+        """A fresh expert of ``expert_config`` over the backbone ``model_name`` names at ``revision``, loaded at
+        ``dtype`` under ``attn_implementation`` on ``device`` and frozen; a family normalizing with the statistics of
+        its training data reads them from ``demonstrations``, the train split's trajectories."""
+
+    @abstractmethod
+    def observations(
+        self, policy: FlowExpertPolicy, *, device: str | torch.device
+    ) -> Callable[[Sequence[Mapping[str, Any]]], dict[str, torch.Tensor]]:
+        """The builder of the policy's observation tensors on ``device`` from rows holding the binding's payload, the
+        one its rollout worker, its rescoring collator and its training collator run."""
+
+    @abstractmethod
+    def action_normalizer(self, policy: FlowExpertPolicy) -> Callable[[torch.Tensor], torch.Tensor]:
+        """The map of LIBERO's demonstrated actions ``[..., 7]`` to the expert's fp32 targets."""
+
+    @abstractmethod
+    def processing_class(self, policy: FlowExpertPolicy) -> Any:
+        """What the trainer saves beside its checkpoints as the policy's processing class."""
+
+    @abstractmethod
+    def save_expert(
+        self, policy: FlowExpertPolicy, directory: str | Path, *, model_name: str, model_revision: str | None
+    ) -> Path:
+        """COLLECTIVE under an FSDP2 wrap. Writes the trained expert, with its record, into ``directory`` and returns
+        it; ``model_name`` and ``model_revision`` are what the backbone was loaded from."""
+
+    @abstractmethod
+    def resolve(self, model: str | Path) -> Path:
+        """The directory ``model`` names, holding an expert of this family, without loading it."""
+
+    @abstractmethod
+    def load(
+        self, model: str | Path, *, device: str | torch.device, dtype: torch.dtype | None = None
+    ) -> tuple[FlowExpertPolicy, Path]:
+        """The expert ``model`` names, over the backbone its record names, in eval mode on ``device``, and its
+        directory. Every weight loads at the dtype it was saved in unless ``dtype`` casts them all."""
+
+    @abstractmethod
+    def binding(
+        self,
+        model: str | Path,
+        policy: FlowExpertPolicy,
+        checkpoint_dir: Path,
+        images: ImageStore,
+        tensors: TensorStore,
+    ) -> LiberoFlowPolicyBase:
+        """The ``binding_class`` of ``policy``, loaded from ``checkpoint_dir`` as ``model`` named it, recording each
+        decision's path in ``tensors``; its fingerprints and decision digests are those a rollout of ``model``
+        recorded."""
+
+    @abstractmethod
+    def numerics(self, policy: FlowExpertPolicy, *, batch_size: int) -> dict[str, Any]:
+        """How a forward on ``batch_size`` rows computes a decision, as every rollout's inference provenance records
+        it."""
+
+    def collator(self, policy: FlowExpertPolicy) -> LiberoFlowWindowCollator:
+        """The training collator of ``policy``, building observations on the CPU as the worker builds them."""
+        return LiberoFlowWindowCollator(self.observations(policy, device="cpu"), self.action_normalizer(policy))
+
+
+def build_libero_flow_expert_config(
+    config_class: type[FlowExpertConfig], sizes: Mapping[str, int]
+) -> FlowExpertConfig:
+    """``config_class`` at LIBERO's action width with ``sizes`` set. Raises on a key that is not one of its int
+    fields, which a config would otherwise keep as an unused attribute."""
+    settable = sorted(
+        name
+        for klass in config_class.__mro__
+        if isinstance(klass, type) and issubclass(klass, FlowExpertConfig)
+        for name, hint in inspect.get_annotations(klass).items()
+        if hint is int and name != "action_dim"
+    )
+    unknown = sorted(set(sizes) - set(settable))
+    if unknown:
+        raise ValueError(f"flow_expert sets {config_class.__name__}'s sizes {settable}, got {unknown}")
+    return config_class(**sizes, action_dim=LIBERO_ACTION_SPEC.dim)
+
+
+def read_flow_expert_format(directory: str | Path) -> str:
+    """The ``format`` of the record a saved flow expert carries; raises when ``directory`` holds none."""
+    path = Path(directory) / FLOW_EXPERT_RECORD_FILE
+    if not path.is_file():
+        raise ValueError(f"{directory} holds no {FLOW_EXPERT_RECORD_FILE}, so it is no saved flow expert")
+    return json.loads(path.read_text()).get("format")

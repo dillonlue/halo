@@ -1,15 +1,18 @@
 """A VLM flow expert on native LIBERO through the shared LIBERO conversion: the decision its prompt writes from a
 LIBERO payload (both cameras turned as LIBERO's datasets turned MuJoCo's render, lerobot's 8-D state, the instruction),
-the observation tensors built from payloads alike for training rows and rollouts, and the binding that records each
-decision's denoising path with the fingerprints and numerics it was sampled at."""
+the observation tensors built from payloads alike for training rows and rollouts, the binding that records each
+decision's denoising path with the fingerprints and numerics it was sampled at, and the family that trains and loads
+these experts on LIBERO."""
 
-from collections.abc import Mapping, Sequence
+import functools
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 import torch
 
+from halo.model_loading.dtype import cast_parameters_to_run_dtype
 from halo.robotics.artifacts import ImageStore, TensorStore, canonical_json, file_sha256, sha256_hex
 from halo.robotics.libero import (
     LEROBOT_LIBERO_STATE_LAYOUT,
@@ -20,10 +23,23 @@ from halo.robotics.libero import (
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.inference_numerics import forward_numerics
-from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase, build_libero_embodiment, read_libero_frames
+from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, read_flow_expert_format
+from halo.robotics.policies.libero_policy import (
+    LiberoFlowPolicyBase,
+    build_libero_embodiment,
+    libero_demonstration_bounds,
+    read_libero_frames,
+)
 from halo.robotics.policies.vlm_conditioning.adapter import FlowChatPrompt, VlmConditioningAdapter
-from halo.robotics.policies.vlm_conditioning.checkpoints import FLOW_HEADS_FILE
-from halo.robotics.schema import PolicyFingerprints
+from halo.robotics.policies.vlm_conditioning.checkpoints import (
+    CONDITIONING_FORMAT,
+    FLOW_HEADS_FILE,
+    load_vlm_backbone,
+    load_vlm_flow_expert,
+    read_vlm_flow_record,
+    save_vlm_flow_expert,
+)
+from halo.robotics.schema import PolicyFingerprints, RobotTrajectory
 
 LIBERO_FLOW_PROMPT = FlowChatPrompt(
     system_prompt="You control a robot arm. Read the task, the camera images and the arm's state.",
@@ -123,3 +139,100 @@ class VlmFlowLiberoPolicy(LiberoFlowPolicyBase):
             fingerprints=fingerprints,
             latent_shape=(config.chunk_size, config.action_dim),
         )
+
+
+class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
+    """The VLM flow experts, Ministral 3 and Neso-4B among them, on native LIBERO: a backbone loaded by name, revision,
+    dtype and attention, :data:`LIBERO_FLOW_PROMPT` padded to the family's token budget, and normalization with the
+    BOUNDS_Q99 of the training demonstrations. A saved expert is named by its directory."""
+
+    name = "vlm"
+    record_format = CONDITIONING_FORMAT
+    binding_class = VlmFlowLiberoPolicy
+    expert_config_class = FlowExpertConfig
+
+    def build_policy(
+        self,
+        model_name: str,
+        expert_config: FlowExpertConfig,
+        *,
+        revision: str | None,
+        attn_implementation: str | None,
+        dtype: torch.dtype,
+        device: str | torch.device,
+        demonstrations: Iterable[RobotTrajectory],
+    ) -> FlowExpertPolicy:
+        backbone, processor = load_vlm_backbone(
+            model_name, revision=revision, dtype=dtype, attn_implementation=attn_implementation, device=device
+        )
+        state_bounds, action_bounds = libero_demonstration_bounds(demonstrations)
+        adapter = VlmConditioningAdapter(
+            backbone.config,
+            processor,
+            LIBERO_FLOW_PROMPT,
+            proprio_bounds=state_bounds,
+            action_bounds=action_bounds,
+            max_length=LIBERO_FLOW_TOKEN_BUDGETS[backbone.config.model_type],
+        )
+        policy = FlowExpertPolicy(expert_config, backbone, adapter).to(device)
+        policy.backbone.requires_grad_(False)
+        return policy
+
+    def observations(
+        self, policy: FlowExpertPolicy, *, device: str | torch.device
+    ) -> Callable[[Sequence[Mapping[str, Any]]], dict[str, torch.Tensor]]:
+        return functools.partial(build_libero_flow_observations, policy.adapter, device=device)
+
+    def action_normalizer(self, policy: FlowExpertPolicy) -> Callable[[torch.Tensor], torch.Tensor]:
+        return policy.adapter.normalize_actions
+
+    def processing_class(self, policy: FlowExpertPolicy) -> Any:
+        return policy.adapter.processor.tokenizer
+
+    def save_expert(
+        self, policy: FlowExpertPolicy, directory: str | Path, *, model_name: str, model_revision: str | None
+    ) -> Path:
+        return save_vlm_flow_expert(policy, directory, backbone_name=model_name, backbone_revision=model_revision)
+
+    def resolve(self, model: str | Path) -> Path:
+        record_format = read_flow_expert_format(model)
+        if record_format != self.record_format:
+            raise ValueError(f"{model} holds a {record_format!r} flow expert, not a {self.record_format} one")
+        return Path(model)
+
+    def load(
+        self, model: str | Path, *, device: str | torch.device, dtype: torch.dtype | None = None
+    ) -> tuple[FlowExpertPolicy, Path]:
+        directory = self.resolve(model)
+        saved = read_vlm_flow_record(directory)["backbone"]
+        backbone, processor = load_vlm_backbone(
+            saved["name"],
+            revision=saved["revision"],
+            dtype=getattr(torch, saved["dtype"]),
+            attn_implementation={f"{tower}_config": kernel for tower, kernel in saved["attn_implementation"].items()},
+            device=device,
+        )
+        policy = load_vlm_flow_expert(directory, backbone, processor).eval()
+        if dtype is not None:
+            cast_parameters_to_run_dtype(policy, dtype)
+        return policy, directory
+
+    def binding(
+        self,
+        model: str | Path,
+        policy: FlowExpertPolicy,
+        checkpoint_dir: Path,
+        images: ImageStore,
+        tensors: TensorStore,
+    ) -> VlmFlowLiberoPolicy:
+        return VlmFlowLiberoPolicy(
+            f"vlm_flow:{model}",
+            images,
+            tensors,
+            config=policy.config,
+            prompt=policy.adapter.prompt,
+            fingerprints=vlm_flow_libero_fingerprints(checkpoint_dir, read_vlm_flow_record(checkpoint_dir)),
+        )
+
+    def numerics(self, policy: FlowExpertPolicy, *, batch_size: int) -> dict[str, Any]:
+        return vlm_flow_numerics(policy, batch_size=batch_size)

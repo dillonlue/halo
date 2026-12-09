@@ -1,5 +1,6 @@
-"""Script arguments of the robot-policy entry points: SFT on RoboCasa demonstrations and a policy update on recorded
-RoboCasa rollouts, both over a trajectory store, and a chat policy's environmental GRPO over an episode cohort."""
+"""Script arguments of the robot-policy entry points: SFT on RoboCasa or LIBERO demonstrations and a policy update on
+recorded RoboCasa rollouts, all over a trajectory store, and a chat policy's environmental GRPO over an episode
+cohort."""
 
 from dataclasses import dataclass, field
 from typing import ClassVar
@@ -33,6 +34,51 @@ class Gem4SFTScriptArguments(CommonScriptArguments):
         owner = type(self).__name__
         require_int(owner, ge=1, decision_stride=self.decision_stride)
         require_int(owner, ge=0, growth_seed=self.growth_seed)
+
+
+@dataclass
+class LiberoFlowSFTScriptArguments(CommonScriptArguments):
+    """``dataset`` names one train split manifest per LIBERO suite, trained on together; their trajectories are read
+    from ``demonstration_store``. ``flow_family`` names the LIBERO flow family whose policy trains."""
+
+    PROJECT_NAME: ClassVar[str] = "libero-flow-sft"
+
+    flow_family: str = field(
+        default="vlm",
+        metadata={"help": "LIBERO flow family of the policy (LIBERO_FLOW_FAMILIES): vlm for Ministral 3 and Neso-4B."},
+    )
+
+    demonstration_store: str = field(
+        default="/path/to/store", metadata={"help": "Trajectory store the split manifests were written over."}
+    )
+    eval_manifests: list[str] | None = field(
+        default=None,
+        metadata={
+            "help": "Validation split manifest of each train manifest in `dataset`, in its order, scored at each "
+            "evaluation; unset = no evaluation."
+        },
+    )
+    decision_stride: int = field(
+        default=1, metadata={"help": "Demonstration steps between training windows; 1 trains on every step."}
+    )
+    eval_decision_stride: int = field(
+        default=1, metadata={"help": "Demonstration steps between validation windows; 1 scores every step."}
+    )
+    flow_expert: dict[str, int] = field(
+        default_factory=dict,
+        metadata={"help": "FlowExpertConfig sizes to set, by field (YAML only); the rest keep its defaults."},
+    )
+
+    def _validate_fields(self) -> None:
+        super()._validate_fields()
+        owner = type(self).__name__
+        require_int(owner, ge=1, decision_stride=self.decision_stride, eval_decision_stride=self.eval_decision_stride)
+        train = [self.dataset] if isinstance(self.dataset, str) else self.dataset
+        if self.eval_manifests is not None and len(self.eval_manifests) != len(train):
+            raise ValueError(
+                f"{owner}.eval_manifests names {len(self.eval_manifests)} validation manifests for "
+                f"{len(train)} train manifests in dataset; give one per train manifest, in its order"
+            )
 
 
 @dataclass

@@ -762,6 +762,21 @@ fields below ([RoboCasa SFT → GEM-4-VLA](../robotics/robocasa-sft.md#gem-4-vla
 | `decision_stride` | `int` | `1` | Demonstration steps between training chunks, `>= 1`; 1 trains on every step. |
 | `growth_seed` | `int` | `0` | Seed of the RoboCasa row grown onto a release checkpoint, `>= 0`; unused on a fine-tuned one. |
 
+### LiberoFlowSFTScriptArguments
+
+The fields of [CommonScriptArguments](#commonscriptarguments), with `dataset` naming one train split manifest per
+LIBERO suite, plus the fields below ([Flow expert → On native LIBERO](../robotics/flow-expert.md#on-native-libero)).
+**Source:** `halo/configs/robotics.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `flow_family` | `str` | `"vlm"` | LIBERO flow family of the policy, a key of `LIBERO_FLOW_FAMILIES`: `vlm` for Ministral 3 and Neso-4B. |
+| `demonstration_store` | `str` | `"/path/to/store"` | Trajectory store the split manifests were written over. |
+| `eval_manifests` | `list[str] \| None` | `None` | Validation split manifest of each train manifest in `dataset`, in its order, scored at each evaluation; unset = no evaluation rows. Another count than `dataset`'s is refused. |
+| `decision_stride` | `int` | `1` | Demonstration steps between training windows, `>= 1`; 1 trains on every step. |
+| `eval_decision_stride` | `int` | `1` | Demonstration steps between validation windows, `>= 1`; 1 scores every step. |
+| `flow_expert` | `dict[str, int]` | `{}` | The family's expert config sizes to set by field (for `FlowExpertConfig`: `chunk_size`, `hidden_size`, `num_layers`, `num_heads`, `intermediate_size`, `num_action_queries`); YAML only, the rest keep their defaults. The script refuses any other key. |
+
 ### Gem4RLScriptArguments
 
 The fields of [CommonScriptArguments](#commonscriptarguments), whose `dataset` the script refuses off its default, plus

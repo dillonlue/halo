@@ -219,7 +219,7 @@ changes.
 | `halo/robotics/update_receipts.py` | `agent-docs/robotics/robocasa-sft.md` |
 | `halo/robotics/policies/distributions/` | `agent-docs/robotics/flow-sde.md` |
 | `halo/robotics/policies/smolvla/` | `agent-docs/robotics/smolvla.md` |
-| `halo/robotics/policies/flow_expert/`, `halo/robotics/policies/flow_policy.py`, `halo/robotics/policies/time_embedding.py`, `halo/robotics/policies/value_head.py` | `agent-docs/robotics/flow-expert.md` |
+| `halo/robotics/policies/flow_expert/`, `halo/robotics/policies/flow_policy.py`, `halo/robotics/policies/time_embedding.py`, `halo/robotics/policies/value_head.py`, `halo/robotics/policies/libero_flow_family.py`, `halo/robotics/policies/libero_flow_families.py`, `scripts/training/libero_flow_sft.py` | `agent-docs/robotics/flow-expert.md` |
 | `halo/robotics/policies/vlm_conditioning/` | `agent-docs/robotics/vlm-conditioning.md` |
 | `halo/robotics/policies/normalization.py` | `agent-docs/robotics/README.md` |
 | `halo/robotics/policies/fingerprints.py` | `agent-docs/robotics/rl.md` |

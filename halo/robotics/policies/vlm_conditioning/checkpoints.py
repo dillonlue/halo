@@ -1,20 +1,24 @@
-"""A trained flow expert, with its value head when it has one, saved beside everything it trained under: the adapter's
-record, the backbone's identity and numerics, and its own dtype. It loads back over a backbone and processor only
-when they would condition it the same way."""
+"""A VLM flow expert's backbone as a run loads it, and the trained expert, with its value head when it has one, saved
+beside everything it trained under: the adapter's record, the backbone's identity and numerics, and its own dtype. It
+loads back over a backbone and processor only when they would condition it the same way."""
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import torch
 from safetensors.torch import load_file, save_file
-from transformers import PreTrainedModel, ProcessorMixin
+from transformers import AutoModelForImageTextToText, AutoProcessor, PreTrainedModel, ProcessorMixin
 
 from halo.checkpoint.config_export import save_model_config
 from halo.distributed.fsdp import reshard_fsdp2_modules
+from halo.model_loading.dtype import cast_parameters_to_run_dtype
+from halo.model_loading.finalization import finalize_loaded_model
 from halo.robotics.policies.fingerprints import weights_fingerprint
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
+from halo.robotics.policies.libero_flow_family import FLOW_EXPERT_RECORD_FILE
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.vlm_conditioning.adapter import FlowChatPrompt, VlmConditioningAdapter
 from halo.runtime.consensus import barrier_on_exit
@@ -23,7 +27,6 @@ from halo.runtime.filesystem import is_fs_save_rank
 
 # Every weight outside the backbone: the expert's, and the value head's when the policy has one.
 FLOW_HEADS_FILE = "flow_heads.safetensors"
-CONDITIONING_FILE = "conditioning.json"
 # Bumped when the conditioning record changes meaning, so an older record is refused instead of misread.
 CONDITIONING_FORMAT = "halo-vlm-flow-expert/3"
 
@@ -86,17 +89,36 @@ def save_vlm_flow_expert(
             directory.mkdir(parents=True, exist_ok=True)
             save_file({name: tensor.contiguous() for name, tensor in heads.items()}, directory / FLOW_HEADS_FILE)
             save_model_config(policy, str(directory))
-            (directory / CONDITIONING_FILE).write_text(json.dumps(record, indent=1, sort_keys=True))
+            (directory / FLOW_EXPERT_RECORD_FILE).write_text(json.dumps(record, indent=1, sort_keys=True))
     return directory
 
 
 def read_vlm_flow_record(directory: str | Path) -> dict[str, Any]:
     """The conditioning record :func:`save_vlm_flow_expert` wrote into ``directory``; raises for another format."""
-    path = Path(directory) / CONDITIONING_FILE
+    path = Path(directory) / FLOW_EXPERT_RECORD_FILE
     record = json.loads(path.read_text())
     if record.get("format") != CONDITIONING_FORMAT:
         raise ValueError(f"{path} is not a {CONDITIONING_FORMAT} record")
     return record
+
+
+def load_vlm_backbone(
+    name: str,
+    *,
+    revision: str | None,
+    dtype: torch.dtype,
+    attn_implementation: str | Mapping[str, str] | None,
+    device: str | torch.device,
+) -> tuple[PreTrainedModel, ProcessorMixin]:
+    """A VLM flow expert's backbone and processor: ``name`` at ``revision``, every parameter at ``dtype``, with
+    ``attn_implementation`` (one kernel, or one per sub-config as ``{"text_config": ..., "vision_config": ...}``), on
+    ``device`` and finalized."""
+    backbone = AutoModelForImageTextToText.from_pretrained(
+        name, revision=revision, dtype=dtype, attn_implementation=attn_implementation
+    ).to(device)
+    cast_parameters_to_run_dtype(backbone, dtype)
+    finalize_loaded_model(backbone)
+    return backbone, AutoProcessor.from_pretrained(name, revision=revision)
 
 
 def load_vlm_flow_expert(
