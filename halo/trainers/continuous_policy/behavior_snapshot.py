@@ -3,11 +3,15 @@ came from (each row's old log-densities, values, advantages and returns), the se
 of every row it belongs to. It is written beside the run's checkpoints before the first step, and a resume restores it
 rather than rescoring the rows with partly trained weights."""
 
+import dataclasses
+import hashlib
 import json
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
+
+import torch
 
 from halo.checkpoint.atomic import staged_file
 from halo.checkpoint.parallel.reading import consensus_read
@@ -19,8 +23,9 @@ from halo.runtime.ranks import is_global_main_process
 logger = logging.getLogger(__name__)
 
 SNAPSHOT_FILE = "behavior_snapshot.json"
-# Format 2 holds the old means and log standard deviation the analytic KL reads; format 1 holds neither.
-SNAPSHOT_FORMAT = 2
+# Format 3 records the likelihood unit, kl_coef, the evaluator's settings and the reference, and digests tensor and
+# dataclass row fields; format 2 records none of them.
+SNAPSHOT_FORMAT = 3
 # The targets a snapshot holds beside the fields the policy's evaluator freezes: what the trainer attaches before its
 # first step under the value estimator, and the advantages a script attaches before it. A row's digest covers every
 # field neither names.
@@ -40,6 +45,7 @@ SNAPSHOT_SETTINGS = (
     "behavior_gap_tolerance",
     "mask_constant_action_dims",
     "loss_reduction",
+    "kl_coef",
 )
 # Logged on global rank 0 when a resume restores a snapshot.
 RESTORED_LOG = "Restored the behavior snapshot"
@@ -47,17 +53,43 @@ RESTORED_LOG = "Restored the behavior snapshot"
 
 def _digested(value: Any) -> Any:
     """A row value as its digest reads it: a string naming a file counts by its file name, the image store's content
-    digest, so the same frames read through another path still match."""
-    return os.path.basename(value) if isinstance(value, str) and os.path.isfile(value) else value
+    digest, so the same frames read through another path still match; a tensor by the sha256 of its dtype, shape and
+    bytes; a dataclass by its fields."""
+    if isinstance(value, str) and os.path.isfile(value):
+        return os.path.basename(value)
+    if isinstance(value, torch.Tensor):
+        data = value.detach().cpu().contiguous()
+        content = hashlib.sha256(f"{data.dtype}:{list(data.shape)}:".encode())
+        content.update(data.reshape(-1).view(torch.uint8).numpy().tobytes())
+        return {"tensor": content.hexdigest()}
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return dataclasses.asdict(value)
+    return value
 
 
 def row_digest(row: dict[str, Any], frozen: Sequence[str]) -> str:
-    """The sha256 of the row's canonical JSON without its ``frozen`` fields, files named by their file names."""
+    """The sha256 of the row's canonical JSON without its ``frozen`` fields, each value as :func:`_digested` reads
+    it."""
     return sha256_hex(canonical_json({key: _digested(value) for key, value in row.items() if key not in frozen}))
 
 
-def snapshot_settings(args) -> dict[str, Any]:
-    return {name: getattr(args, name) for name in SNAPSHOT_SETTINGS}
+def weights_digest(model: torch.nn.Module) -> str:
+    """The sha256 of every state-dict entry's name and :func:`_digested` tensor digest, in state-dict order: what the
+    snapshot names a frozen reference policy by."""
+    return sha256_hex(canonical_json([[name, _digested(tensor)] for name, tensor in model.state_dict().items()]))
+
+
+def snapshot_settings(
+    args, *, logprob_level: str, evaluator: Mapping[str, Any], reference: str | None
+) -> dict[str, Any]:
+    """The config fields of :data:`SNAPSHOT_SETTINGS`, the likelihood unit ``logprob_level`` resolves to, the
+    evaluator's own ``evaluator`` settings, and the digest of the frozen ``reference`` policy's weights, None without
+    one."""
+    return {name: getattr(args, name) for name in SNAPSHOT_SETTINGS} | {
+        "logprob_level": logprob_level,
+        "evaluator": dict(evaluator),
+        "reference": reference,
+    }
 
 
 def build_behavior_snapshot(
@@ -95,7 +127,7 @@ def _mismatch(
     if snapshot.get("format") != SNAPSHOT_FORMAT:
         return (
             f"it has format {snapshot.get('format')!r}, and this trainer reads only format {SNAPSHOT_FORMAT}, which "
-            "also freezes the old means and log standard deviation the analytic KL reads"
+            "also records the likelihood unit, kl_coef, the evaluator's settings and the reference policy"
         )
     # JSON reads a tuple back as a list.
     if canonical_json(snapshot["settings"]) != canonical_json(settings):

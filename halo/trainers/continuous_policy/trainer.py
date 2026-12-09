@@ -19,8 +19,10 @@ from transformers import PreTrainedConfig, PreTrainedModel, PreTrainedTokenizerB
 from transformers.trainer_callback import TrainerCallback
 from transformers.trainer_utils import SaveStrategy
 
+from halo.config_validation import reject_non_default_args
 from halo.configs.continuous_policy import ContinuousPolicyConfig
 from halo.distributed.parallelism_config import ParallelismConfig
+from halo.model_loading.dtype import resolve_training_dtype
 from halo.optimizers.param_groups import split_param_groups
 from halo.robotics.rl.policy_evaluation import PolicyEvaluation, PolicyEvaluatorBase
 from halo.runtime.collectives import collective_device
@@ -33,6 +35,7 @@ from halo.trainers.continuous_policy.behavior_snapshot import (
     restore_behavior_snapshot,
     save_behavior_snapshot,
     snapshot_settings,
+    weights_digest,
 )
 from halo.trainers.continuous_policy.objective import clipped_policy_objective, trajectory_unit_weights
 from halo.trainers.continuous_policy.value_targets import attach_value_targets
@@ -58,6 +61,18 @@ def _sum_across_ranks(values: torch.Tensor) -> list[float]:
         values = values.to(collective_device())
         dist.all_reduce(values)
     return values.tolist()
+
+
+def _verify_reference_dtype(reference: nn.Module, compute_dtype: torch.dtype) -> None:
+    """Raises unless every floating parameter of ``reference`` is in ``compute_dtype``, the dtype the policy computes
+    in: the reference runs unwrapped, so in any other dtype its transitions would differ from the policy's by rounding
+    alone, and the KL would carry that floor."""
+    dtypes = sorted({str(p.dtype) for p in reference.parameters() if p.is_floating_point()})
+    if dtypes != [str(compute_dtype)]:
+        raise ValueError(
+            f"reference_model holds {dtypes} parameters and the policy computes in {compute_dtype}: load the "
+            f"reference in {compute_dtype}, so its transitions round as the policy's do"
+        )
 
 
 def _reject_train_mode_noise(model: nn.Module) -> None:
@@ -92,13 +107,15 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
     (``decisions_to_end``), what each primitive step it executed earned (``step_rewards``) and whether its rollout
     terminated (``terminated``), and each rollout its horizon cut has a value-only row in ``value_bootstrap_rows``:
     the inputs of the observation it stopped on, under its ``trajectory_index``. ``loss_reduction: trajectory`` reads
-    ``trajectory_index`` too. Under the value estimator the evaluator reads the policy's critic."""
+    ``trajectory_index`` too. Under the value estimator the evaluator reads the policy's critic. Under ``kl_coef``
+    above 0, ``reference_model`` is the frozen policy whose closed-form KL the loss adds."""
 
     POLICY_GRADIENT_LOSS = True
     LOSS_IS_OWN_MEAN = True
     PP_REFUSAL = (
-        "GEM-4-VLA's action head reads hidden states from decoder layers across the whole stack, so no pipeline stage "
-        "holds what its log-densities need"
+        "a decision's log-density reads the whole policy: GEM-4-VLA's action head reads hidden states from decoder "
+        "layers across the stack, and a flow policy runs its velocity on the whole conditioning at every denoising "
+        "step, so no pipeline stage holds what the log-densities need"
     )
 
     def __init__(
@@ -113,13 +130,25 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         value_bootstrap_rows: Sequence[dict[str, Any]] = (),
         *,
         evaluator: PolicyEvaluatorBase,
+        reference_model: nn.Module | None = None,
         **kwargs,
     ):
-        if args.logprob_level not in evaluator.LOGPROB_LEVELS:
+        self.logprob_level = args.logprob_level or evaluator.LOGPROB_LEVELS[0]
+        if self.logprob_level not in evaluator.LOGPROB_LEVELS:
             raise ValueError(
-                f"logprob_level={args.logprob_level!r} is no likelihood unit {type(evaluator).__name__} scores; it "
+                f"logprob_level={self.logprob_level!r} is no likelihood unit {type(evaluator).__name__} scores; it "
                 f"scores {list(evaluator.LOGPROB_LEVELS)}"
             )
+        reject_non_default_args(
+            f"ContinuousPolicyTrainer with {type(evaluator).__name__}", args, *evaluator.UNREAD_SETTINGS
+        )
+        if (args.kl_coef > 0) != (reference_model is not None):
+            raise ValueError(
+                f"kl_coef={args.kl_coef} with {'a' if reference_model is not None else 'no'} reference_model: the KL "
+                "term reads a frozen reference policy exactly when kl_coef is above 0"
+            )
+        if reference_model is not None:
+            _verify_reference_dtype(reference_model, resolve_training_dtype(args))
         dist_kwargs = self._init_distributed_config(
             kwargs, training_args=args, parallelism_config=parallelism_config, model=model
         )
@@ -127,6 +156,8 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         _reject_train_mode_noise(model)
         self.evaluator = evaluator
         self._frozen_fields = (*evaluator.FROZEN_FIELDS, *TARGET_FIELDS)
+        self.reference_model = reference_model
+        self._reference_digest = None if reference_model is None else weights_digest(reference_model)
         grouped = args.advantage_estimator == "group"
         needed = ("advantages",) if grouped else ("trajectory_index", "step_rewards", "terminated")
         if args.loss_reduction == "trajectory":
@@ -167,7 +198,12 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         resolved to the checkpoint's path, restores the snapshot of that checkpoint's run instead, since the weights
         it loads are partly trained."""
         rows = [self.train_dataset[index] for index in range(len(self.train_dataset))]
-        settings = snapshot_settings(self.args)
+        settings = snapshot_settings(
+            self.args,
+            logprob_level=self.logprob_level,
+            evaluator=self.evaluator.snapshot_settings(),
+            reference=self._reference_digest,
+        )
         if resume_from_checkpoint is not None:
             source = os.path.dirname(os.path.abspath(resume_from_checkpoint))
             restore_behavior_snapshot(rows, source, settings, self._frozen_fields)
@@ -178,8 +214,10 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         else:
             self._verify_behavior_parity(len(rows), *self._score_before_update(rows))
             save_behavior_snapshot(self.args.output_dir, build_behavior_snapshot(rows, settings, self._frozen_fields))
+        if self.reference_model is not None:
+            self._attach_reference_means(rows)
         if self.args.loss_reduction == "trajectory":
-            units = [self.evaluator.row_units(row, self.args.logprob_level) for row in rows]
+            units = [self.evaluator.row_units(row, self.logprob_level) for row in rows]
             weights = trajectory_unit_weights(units, [row["trajectory_index"] for row in rows])
             for row, weight in zip(rows, weights, strict=True):
                 row["unit_weight"] = weight
@@ -199,13 +237,19 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         non-finite or past ``max_log_ratio`` enters no term, and :meth:`_get_grad_norm` skips its step."""
         args = self.args
         evaluation = self.evaluator.evaluate(
-            model, inputs, level=args.logprob_level, with_values=args.advantage_estimator == "value"
+            model, inputs, level=self.logprob_level, with_values=args.advantage_estimator == "value"
         )
-        units, decisions = self.evaluator.unit_mask(inputs, args.logprob_level), self.evaluator.decision_mask(inputs)
+        units, decisions = self.evaluator.unit_mask(inputs, self.logprob_level), self.evaluator.decision_mask(inputs)
         if not (torch.equal(evaluation.unit_mask, units) and torch.equal(evaluation.decision_mask, decisions)):
             raise ValueError(
                 f"{type(self.evaluator).__name__} scored other units or decisions than its masks count for the "
                 "step's divisor; build each evaluation from the evaluator's own term_mask and decision_mask"
+            )
+        if args.kl_coef > 0 and evaluation.reference_kl is None:
+            raise ValueError(
+                f"kl_coef={args.kl_coef} and the batch holds no reference_means, so its loss would leave out the KL: "
+                "the trainer attaches them to every row before the first step and on every resume, and the collator "
+                "stacks them; check that the dataset hands back the rows it holds"
             )
         parts = clipped_policy_objective(evaluation, inputs, args)
         if num_items_in_batch is None:
@@ -217,6 +261,8 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
             # the gradients over the ranks; the scale undoes both, leaving the step's sum over its total.
             scale = self.current_gradient_accumulation_steps * self.parallelism_config.data_parallel_size
         loss = parts.policy_sum * scale / max(unit_total, 1.0)
+        if parts.reference_sum is not None:
+            loss = loss + args.kl_coef * parts.reference_sum * scale / max(unit_total, 1.0)
         if parts.value_sum is not None:
             loss = loss + args.value_loss_coef * parts.value_sum * scale / max(row_total, 1.0)
         self.store_metrics(parts.metrics, train_eval="train")
@@ -241,7 +287,7 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         every rank: fp64 ``[units, rows]``."""
         counts = torch.zeros(2, dtype=torch.float64)
         for batch in batches:
-            units = self.evaluator.unit_mask(batch, self.args.logprob_level)
+            units = self.evaluator.unit_mask(batch, self.logprob_level)
             rows = self.evaluator.decision_mask(batch)
             counts += torch.tensor([float(units.sum()), float(rows.sum())], dtype=torch.float64)
         return torch.tensor(_sum_across_ranks(counts), dtype=torch.float64)
@@ -362,7 +408,7 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
             batch = self._prepare_inputs(self.data_collator(chunk))
             with self.compute_loss_context_manager():
                 evaluation, frozen = self.evaluator.score_before_update(
-                    self.model, batch, level=args.logprob_level, with_values=with_values
+                    self.model, batch, level=self.logprob_level, with_values=with_values
                 )
             gap = evaluation.log_probs - evaluation.behavior_log_probs
             term_gap = max(term_gap, _largest(gap.abs()[evaluation.term_mask]))
@@ -375,7 +421,7 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
                         f"{type(self.evaluator).__name__}.score_before_update froze {unknown}, which its FROZEN_FIELDS "
                         "do not name, so the behavior snapshot would not hold them; declare them there"
                     )
-                if (self.evaluator.row_units(row, args.logprob_level) > 0) != has_unit:
+                if (self.evaluator.row_units(row, self.logprob_level) > 0) != has_unit:
                     raise ValueError(
                         f"{type(self.evaluator).__name__}.row_units disagrees with its evaluation on whether a row "
                         "counts any unit, so the trajectory weights would weigh other units than the loss counts"
@@ -395,6 +441,23 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
             )
             self.store_metrics(targets, train_eval="train")
         return term_gap, unit_gap
+
+    @torch.no_grad()
+    def _attach_reference_means(self, rows: list[dict[str, Any]]) -> None:
+        """Every rank runs every row, in order, through the frozen reference at training's batch shape and gives each
+        row what the evaluator's KL term reads. They are computed again on a resume and never stored: the reference is
+        frozen and the states recorded, so they come out the same."""
+        reference = self.reference_model.to(self.args.device).eval()
+        size = self.args.per_device_train_batch_size
+        for start in range(0, len(rows), size):
+            chunk = rows[start : start + size]
+            batch = self._prepare_inputs(self.data_collator(chunk))
+            with self.compute_loss_context_manager():
+                means = self.evaluator.reference_means(reference, batch)[: len(chunk)].cpu()
+            for row, mean in zip(chunk, means, strict=True):
+                row["reference_means"] = mean
+        # Off the accelerator for the update: the means hold all the KL term reads.
+        reference.to("cpu")
 
     @torch.no_grad()
     def _bootstrap_values(self) -> dict[int, float]:
@@ -420,14 +483,14 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         if is_global_main_process():
             logger.info(
                 f"Behavior parity over {decisions} decisions: the trainer's pre-update log-densities sit at most "
-                f"{term_gap:.3g} nats per {term} and {unit_gap:.3g} per {args.logprob_level} from the worker's "
+                f"{term_gap:.3g} nats per {term} and {unit_gap:.3g} per {self.logprob_level} from the worker's "
                 f"(behavior_gap_tolerance {args.behavior_gap_tolerance}{'' if gated else ', not enforced'})."
             )
         reason = None
         if gated and max(term_gap, unit_gap) > args.behavior_gap_tolerance:
             reason = (
                 f"The trainer scores the recorded samples up to {term_gap:.3g} nats per {term} and {unit_gap:.3g} "
-                f"per {args.logprob_level} from the densities the worker recorded, past behavior_gap_tolerance="
+                f"per {self.logprob_level} from the densities the worker recorded, past behavior_gap_tolerance="
                 f"{args.behavior_gap_tolerance}, so the worker's densities are no denominator for this policy. Update "
                 "the checkpoint that sampled, at the worker's dtype, attention kernel and batch shape; or set "
                 "old_log_prob_source: trainer, with behavior_correction and a tolerance that admits the gap"

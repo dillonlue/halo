@@ -6,6 +6,7 @@ import hashlib
 
 import torch
 from torch import nn
+from transformers import PreTrainedConfig, PreTrainedModel
 
 from halo.robotics.artifacts import TensorStore, canonical_json, sha256_hex
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
@@ -73,17 +74,39 @@ def reaching_reward(final_positions: torch.Tensor, targets: torch.Tensor) -> tor
     return -(final_positions - targets).square().sum(dim=-1)
 
 
-class ReachingFlowPolicy(nn.Module):
+class Fp32InputVelocityNet(nn.Sequential):
+    """The velocity MLP of a policy whose forward takes the noisy chunk and its times in fp32 whatever its weights'
+    dtype, so Halo's FSDP2 wrap leaves its forward-input cast off."""
+
+    _fp32_interlayer_residual = True
+
+
+class ReachingFlowConfig(PreTrainedConfig):
+    """Every MLP layer of the toy policy is ``hidden`` wide; ``fp32_inputs`` makes its velocity MLP a
+    :class:`Fp32InputVelocityNet`."""
+
+    model_type = "reaching_flow"
+
+    hidden: int = 64
+    fp32_inputs: bool = False
+
+
+class ReachingFlowPolicy(PreTrainedModel):
     """The conditioning is an MLP of the state (position, then target); the velocity an MLP of the flattened noisy chunk
     ``[B, CHUNK, ACTION_DIM]``, its time features and the conditioning; the critic an MLP of the conditioning alone.
-    Each method is one call of the module, which computes in its parameters' dtype and returns fp32."""
+    Each method is one call of the module, which computes in its parameters' dtype and returns fp32. A
+    ``PreTrainedModel``, so a trainer checkpoints it; its weights are drawn from ``seed``."""
 
-    def __init__(self, seed: int, hidden: int = 64):
-        super().__init__()
+    config_class = ReachingFlowConfig
+    base_model_prefix = "reaching_flow"
+
+    def __init__(self, seed: int, hidden: int = 64, *, fp32_inputs: bool = False):
+        super().__init__(ReachingFlowConfig(hidden=hidden, fp32_inputs=fp32_inputs))
+        velocity_net = Fp32InputVelocityNet if fp32_inputs else nn.Sequential
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             self.encoder = nn.Sequential(nn.Linear(2 * ACTION_DIM, hidden), nn.SiLU(), nn.Linear(hidden, hidden))
-            self.velocity_net = nn.Sequential(
+            self.velocity_net = velocity_net(
                 nn.Linear(CHUNK * ACTION_DIM + 3 + hidden, hidden),
                 nn.SiLU(),
                 nn.Linear(hidden, hidden),
@@ -91,6 +114,10 @@ class ReachingFlowPolicy(nn.Module):
                 nn.Linear(hidden, CHUNK * ACTION_DIM),
             )
             self.value_head = nn.Sequential(nn.Linear(hidden, hidden), nn.SiLU(), nn.Linear(hidden, 1))
+        self.post_init()
+
+    def _init_weights(self, module: nn.Module) -> None:
+        """Draws nothing: the constructor drew every weight from its seed."""
 
     def forward(self, state=None, noisy_actions=None, timesteps=None, conditioning=None, value=False):
         dtype = self.encoder[0].weight.dtype
@@ -125,7 +152,7 @@ def reaching_fingerprints(policy: nn.Module) -> PolicyFingerprints:
     """The checkpoint fingerprint hashes the weights' bytes; the toy has no processor or normalization to change."""
     weights = hashlib.sha256()
     for name, tensor in sorted(policy.state_dict().items()):
-        weights.update(name.encode() + tensor.detach().cpu().contiguous().numpy().tobytes())
+        weights.update(name.encode() + tensor.detach().cpu().contiguous().view(torch.uint8).numpy().tobytes())
     return PolicyFingerprints(
         checkpoint=weights.hexdigest(),
         processor=sha256_hex(b"reaching-state-v1"),
@@ -216,10 +243,12 @@ def collect_reaching_rollouts(
     *,
     policy_version: int,
     generator: torch.Generator,
+    numerics: dict | None = None,
 ) -> list[RobotTrajectory]:
     """``group_size`` rollouts per seed, sampled together and recorded as schema 1.3 policy rollouts: each decision's
     path, grid and behavior log-densities put in ``tensors``, its input digest as :class:`ReachingRobotPolicy` builds
-    it, and the policy's current fingerprints. A step records its squared distance to the target."""
+    it, the policy's current fingerprints, and the sampler's ``numerics`` as the provenance's ``inference`` when
+    given. A step records its squared distance to the target."""
     targets = reaching_targets(seeds).repeat_interleave(group_size, dim=0)
     positions, traces = sample_reaching(policy, targets, schedule, generator)
     fingerprints, adapter = reaching_fingerprints(policy), ReachingRobotPolicy()
@@ -278,7 +307,7 @@ def collect_reaching_rollouts(
                 success=success,
                 decisions=tuple(decisions),
                 initial_state_digest=start_digest,
-                provenance=REACHING_PROVENANCE,
+                provenance=REACHING_PROVENANCE | ({} if numerics is None else {"inference": numerics}),
             )
         )
     return rollouts

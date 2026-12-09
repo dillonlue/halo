@@ -31,13 +31,14 @@ from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator, _terms, policy_forward_inputs
-from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator, verify_behavior_policy
+from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator
 from halo.robotics.rl.policy_evaluation import PolicyEvaluation
 from halo.robotics.rl.recorded_likelihoods import (
     gem4_action_logprobs,
     prepare_recorded,
     recorded_numerics,
     sampled_action_std,
+    verify_behavior_policy,
 )
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rollouts.policy_loading import load_gem4_policy
@@ -113,6 +114,11 @@ def _update(store, policy, config, **reward_weights) -> tuple[list[dict], list[d
 
 def _rows(store, policy, config, **reward_weights) -> list[dict]:
     return _update(store, policy, config, **reward_weights)[0]
+
+
+def _settings(config) -> dict:
+    """The snapshot settings GEM-4's trainer records under ``config``."""
+    return snapshot_settings(config, logprob_level=config.logprob_level or "chunk", evaluator={}, reference=None)
 
 
 def _trainer(model, tokenizer, rows, config, bootstrap_rows=()) -> ContinuousPolicyTrainer:
@@ -678,28 +684,28 @@ def test_a_snapshot_refuses_rows_or_settings_it_was_not_computed_for(recorded, t
     for row in moved_frames:
         for key in ("scene_image", "wrist_image"):
             row[key] = str(tmp_path / "moved" / Path(row[key]).relative_to(store.images.root))
-    restore_behavior_snapshot(moved_frames, run_dir, snapshot_settings(config), _FROZEN)
+    restore_behavior_snapshot(moved_frames, run_dir, _settings(config), _FROZEN)
     with pytest.raises(ValueError, match="computed under"):
-        changed = {**snapshot_settings(config), "discount": 0.5}
+        changed = {**_settings(config), "discount": 0.5}
         restore_behavior_snapshot(copy.deepcopy(rows), run_dir, changed, _FROZEN)
     for changed in ({"old_log_prob_source": "trainer"}, {"behavior_gap_tolerance": 1.0}):
         with pytest.raises(ValueError, match="computed under"):
-            settings = snapshot_settings(_config(tmp_path, **changed))
+            settings = _settings(_config(tmp_path, **changed))
             restore_behavior_snapshot(copy.deepcopy(rows), run_dir, settings, _FROZEN)
     moved = copy.deepcopy(rows)
     moved[3]["rollout_log_probs"][0][0] += 1.0
     with pytest.raises(ValueError, match="row 3 differs"):
-        restore_behavior_snapshot(moved, run_dir, snapshot_settings(config), _FROZEN)
+        restore_behavior_snapshot(moved, run_dir, _settings(config), _FROZEN)
     reweighted = [{key: value for key, value in row.items() if key != "old_log_probs"} for row in rows]
     reweighted[0]["advantages"] += 1.0
     with pytest.raises(ValueError, match=r"row 0 arrives with other \['advantages'\]"):
-        restore_behavior_snapshot(reweighted, run_dir, snapshot_settings(config), _FROZEN)
-    # A format-1 snapshot holds no old means, which the analytic KL reads.
+        restore_behavior_snapshot(reweighted, run_dir, _settings(config), _FROZEN)
+    # A format-2 snapshot records neither the likelihood unit nor the evaluator's settings.
     path = Path(run_dir) / SNAPSHOT_FILE
-    older = json.loads(path.read_text()) | {"format": 1}
+    older = json.loads(path.read_text()) | {"format": 2}
     path.write_text(json.dumps(older))
-    with pytest.raises(ValueError, match="it has format 1, and this trainer reads only format 2"):
-        restore_behavior_snapshot(copy.deepcopy(rows), run_dir, snapshot_settings(config), _FROZEN)
+    with pytest.raises(ValueError, match="it has format 2, and this trainer reads only format 3"):
+        restore_behavior_snapshot(copy.deepcopy(rows), run_dir, _settings(config), _FROZEN)
 
 
 @pytest.mark.parametrize("changed", [{"truncation": "terminal"}, {"discount_unit": "decision"}, {"action_std": 0.2}])
@@ -711,10 +717,10 @@ def test_a_snapshot_refuses_a_resume_under_other_ppo_targets(recorded, tmp_path,
     config = _config(tmp_path, advantage_estimator="value")
     rows, bootstrap_rows = _update(store, policy, config)
     _trainer(model, tokenizer, rows, config, bootstrap_rows).train()
-    restore_behavior_snapshot(copy.deepcopy(rows), config.output_dir, snapshot_settings(config), _FROZEN)
+    restore_behavior_snapshot(copy.deepcopy(rows), config.output_dir, _settings(config), _FROZEN)
     other = _config(tmp_path, advantage_estimator="value", **changed)
     with pytest.raises(ValueError, match="computed under"):
-        restore_behavior_snapshot(copy.deepcopy(rows), config.output_dir, snapshot_settings(other), _FROZEN)
+        restore_behavior_snapshot(copy.deepcopy(rows), config.output_dir, _settings(other), _FROZEN)
 
 
 def test_units_sum_only_the_scored_elements_and_never_read_a_masked_nan():
@@ -1038,7 +1044,7 @@ def test_the_evaluation_seam_reproduces_the_gaussian_objective_bit_for_bit(recor
     stored = []
     trainer.store_metrics = lambda metrics, train_eval, rows=1: stored.append((metrics, rows))
     step_counts = trainer._step_counts([batch])
-    plain = reference_gaussian_objective(model, batch, config)
+    plain = reference_gaussian_objective(model, batch, config, level=trainer.logprob_level)
     assert step_counts.tolist() == [float(plain.unit_count), float(plain.row_count)]
     for num_items_in_batch, accumulation in ((None, 1), (torch.tensor([11.0, 7.0], dtype=torch.float64), 3)):
         trainer.current_gradient_accumulation_steps = accumulation
@@ -1051,7 +1057,12 @@ def test_the_evaluation_seam_reproduces_the_gaussian_objective_bit_for_bit(recor
         gradients = {name: p.grad.clone() for name, p in model.named_parameters() if p.grad is not None}
         model.zero_grad(set_to_none=True)
         reference = reference_gaussian_objective(
-            model, batch, config, num_items_in_batch=num_items_in_batch, scale=float(accumulation)
+            model,
+            batch,
+            config,
+            level=trainer.logprob_level,
+            num_items_in_batch=num_items_in_batch,
+            scale=float(accumulation),
         )
         reference.loss.backward()
         assert torch.equal(loss, reference.loss)
@@ -1122,9 +1133,24 @@ def test_row_units_agree_with_the_evaluation_on_a_row_that_counts_nothing(record
         trainer._score_before_update(rows)
 
 
+def test_gem4_refuses_a_kl_coef_it_has_no_reference_kl_for(recorded, tmp_path):
+    store, policy, model, tokenizer = recorded
+    config = _config(tmp_path, kl_coef=0.1)
+    with pytest.raises(ValueError, match="kl_coef"):
+        ContinuousPolicyTrainer(
+            model=model,
+            args=config,
+            train_dataset=Gem4Rows(_rows(store, policy, config)),
+            data_collator=Gem4UpdateCollator(tokenizer, model.config.prompt_max_len),
+            parallelism_config=ParallelismConfig(),
+            evaluator=Gem4GaussianEvaluator(),
+            reference_model=copy.deepcopy(model),
+        )
+
+
 def test_a_logprob_level_the_evaluator_does_not_score_is_refused(recorded, tmp_path):
     store, policy, model, tokenizer = recorded
-    assert set(Gem4GaussianEvaluator.LOGPROB_LEVELS) == set(get_args(LogprobLevel))
+    assert set(Gem4GaussianEvaluator.LOGPROB_LEVELS) < set(get_args(LogprobLevel))
 
     class ChunkOnly(Gem4GaussianEvaluator):
         LOGPROB_LEVELS = ("chunk",)

@@ -1,7 +1,8 @@
-"""Recorded Flow-SDE decisions scored under the policy being trained, one likelihood unit per denoising transition:
-each decision's observation encoded once, the velocity run once per step on the recorded states, and each recorded
-transition's density taken in fp32 outside the policy's forward. A path is never sampled anew, and a decision sampled
-under another schedule or with other files than the policy loaded is refused."""
+"""Recorded Flow-SDE decisions scored under the policy being trained, one likelihood unit per denoising transition or
+one per path: each decision's observation encoded once, the velocity run once per step on the recorded states, and each
+recorded transition's density taken in fp32 outside the policy's forward, with its closed-form KL to a frozen
+reference's transition at the same state. A path is never sampled anew, and a decision sampled under another schedule
+or with other files than the policy loaded is refused."""
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -11,9 +12,14 @@ from typing import Any
 import torch
 from torch import nn
 
-from halo.robotics.policies.distributions.flow_sde import FlowSdeTrace, rescore_flow_trace
+from halo.robotics.policies.distributions.flow_sde import (
+    FlowSdeTrace,
+    RescoredTrace,
+    rescore_flow_trace,
+    transition_kl,
+)
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
-from halo.robotics.rl.policy_evaluation import PolicyEvaluation
+from halo.robotics.rl.policy_evaluation import PolicyEvaluation, PolicyEvaluatorBase
 from halo.robotics.schema import PolicyFingerprints
 
 # The keywords a flow policy's forward receives the noisy chunk and its times by; both must reach it in fp32.
@@ -89,31 +95,11 @@ def _require_one_forward(
     return calls[-1]
 
 
-def evaluate_flow_rows(
-    policy: nn.Module,
-    batch: Mapping[str, Any],
-    *,
-    schedule: FlowSdeSchedule,
-    fingerprints: PolicyFingerprints,
-    with_values: bool = False,
-) -> PolicyEvaluation:
-    """The recorded transitions of a :class:`FlowUpdateCollator` batch scored under ``policy``, one unit of one term
-    per transition: ``log_probs [N, K, 1]`` carrying the policy's gradient, the rows' ``rollout_log_probs`` as the
-    behavior log-densities, every transition of a real decision counted and every padding decision masked, and under
-    ``with_values`` the critic's value of each pre-action state. ``fingerprints`` names the files the policy being
-    trained was loaded from.
-
-    ``policy`` is the module a wrap such as FSDP2 shards in place: a
-    :class:`~halo.robotics.policies.flow_policy.FlowPolicy`, with ``state_values`` beside it under ``with_values``,
-    that runs each of these methods as exactly one call of itself, so the wrap's hooks unshard what it reads:
-    ``encode_observation(observations)``, once per batch, returns the conditioning; ``state_values(conditioning)``
-    returns fp32 ``[N]``; ``velocity(noisy_actions, timesteps, conditioning)``, once per step, passes the fp32
-    ``noisy_actions [N, *latent]`` and ``timesteps [N]`` to that call by keyword and leaves the conditioning
-    unchanged. The values are taken before any velocity call, so they never see a sampled action. Raises when a method
-    runs other than one forward, when the velocity's forward receives either input in another dtype than fp32 or not by
-    keyword, and on a row sampled under another schedule, on another grid or with another checkpoint, processor or
-    normalization than ``fingerprints`` names."""
-    _verify_sampled_with(batch, schedule, fingerprints)
+def _rescored(
+    policy: nn.Module, batch: Mapping[str, Any], schedule: FlowSdeSchedule, with_values: bool
+) -> tuple[RescoredTrace, torch.Tensor | None]:
+    """The batch's recorded transitions under ``policy``, and under ``with_values`` its critic's values, each method a
+    single watched call of the module."""
     trace = FlowSdeTrace(
         states=batch["flow_states"],
         times=batch["flow_times"][0],
@@ -140,11 +126,132 @@ def evaluate_flow_rows(
                 )
             return predicted
 
-        log_probs = rescore_flow_trace(velocity, trace, schedule)[..., None]
+        return rescore_flow_trace(velocity, trace, schedule), values
+
+
+def _path_units(terms: torch.Tensor | None) -> torch.Tensor | None:
+    """``[N, K, 1]`` transition terms as one ``[N, 1, K]`` unit per path."""
+    return None if terms is None else terms.reshape(terms.shape[0], 1, -1)
+
+
+def _grouped(terms: torch.Tensor | None, level: str) -> torch.Tensor | None:
+    """``[N, K, 1]`` transition terms grouped into ``level`` units; raises on a level no flow policy scores."""
+    if level == "transition":
+        return terms
+    if level == "path":
+        return _path_units(terms)
+    raise ValueError(f"a Flow-SDE decision groups its transitions per transition or per path, not per {level!r}")
+
+
+def _flow_term_mask(batch: Mapping[str, Any], level: str) -> torch.Tensor:
+    """The terms a :class:`FlowUpdateCollator` batch's evaluation counts at ``level``: every transition of a real
+    decision, none of a padding one, ``[N, K, 1]`` or ``[N, 1, K]``."""
+    steps = batch["flow_diffusion"].shape[1]
+    return _grouped(batch["decision_mask"][:, None, None].expand(-1, steps, 1), level)
+
+
+def evaluate_flow_rows(
+    policy: nn.Module,
+    batch: Mapping[str, Any],
+    *,
+    schedule: FlowSdeSchedule,
+    fingerprints: PolicyFingerprints,
+    with_values: bool = False,
+    level: str = "transition",
+) -> PolicyEvaluation:
+    """The recorded transitions of a :class:`FlowUpdateCollator` batch scored under ``policy``: at ``transition``
+    level one unit of one term per transition, ``log_probs [N, K, 1]``, and at ``path`` level one unit of K terms per
+    decision, ``[N, 1, K]``, carrying the policy's gradient. The rows' ``rollout_log_probs`` are the behavior
+    log-densities, every transition of a real decision counts and every padding decision is masked, and under
+    ``with_values`` the critic values each pre-action state. A batch holding the trainer's ``old_log_probs [N, K]``
+    gives them as the trainer's scores, and one holding a frozen reference's ``reference_means [N, K, *latent]`` gives
+    each transition's closed-form KL to it, ``|m - m_ref|^2 / (2 g_k^2 Δ)``. ``fingerprints`` names the files the policy
+    being trained was loaded from.
+
+    ``policy`` is the module a wrap such as FSDP2 shards in place: a
+    :class:`~halo.robotics.policies.flow_policy.FlowPolicy`, with ``state_values`` beside it under ``with_values``,
+    that runs each of these methods as exactly one call of itself, so the wrap's hooks unshard what it reads:
+    ``encode_observation(observations)``, once per batch, returns the conditioning; ``state_values(conditioning)``
+    returns fp32 ``[N]``; ``velocity(noisy_actions, timesteps, conditioning)``, once per step, passes the fp32
+    ``noisy_actions [N, *latent]`` and ``timesteps [N]`` to that call by keyword and leaves the conditioning
+    unchanged. The values are taken before any velocity call, so they never see a sampled action. Raises when a method
+    runs other than one forward, when the velocity's forward receives either input in another dtype than fp32 or not by
+    keyword, and on a row sampled under another schedule, on another grid or with another checkpoint, processor or
+    normalization than ``fingerprints`` names."""
+    _verify_sampled_with(batch, schedule, fingerprints)
+    rescored, values = _rescored(policy, batch, schedule, with_values)
+    log_probs = rescored.log_densities[..., None]
+    old = batch.get("old_log_probs")
+    reference_kl = None
+    if "reference_means" in batch:
+        reference = batch["reference_means"].float()
+        reference_kl = torch.stack(
+            [transition_kl(rescored.means[:, k], reference[:, k], std) for k, std in enumerate(rescored.stds)], dim=1
+        )[..., None]
     return PolicyEvaluation(
-        log_probs=log_probs,
-        behavior_log_probs=batch["rollout_log_probs"][..., None],
-        term_mask=batch["decision_mask"][:, None, None].expand_as(log_probs),
+        log_probs=_grouped(log_probs, level),
+        behavior_log_probs=_grouped(batch["rollout_log_probs"][..., None], level),
+        term_mask=_flow_term_mask(batch, level),
         decision_mask=batch["decision_mask"],
+        old_log_probs=_grouped(None if old is None else old.float()[..., None], level),
         values=values,
+        reference_kl=_grouped(reference_kl, level),
     )
+
+
+class FlowSdeEvaluator(PolicyEvaluatorBase):
+    """:func:`evaluate_flow_rows` over :class:`~halo.robotics.rl.flow_update_rows.FlowUpdateCollator` batches of
+    decisions sampled under ``schedule`` by the files ``fingerprints`` names. A ``transition`` unit is one denoising
+    transition and a ``path`` unit a decision's whole path, the sum of its transitions' terms."""
+
+    LOGPROB_LEVELS = ("transition", "path")
+    TERM = "transition"
+    FROZEN_FIELDS = ("old_log_probs",)
+    # GEM-4's Gaussian exploration and action-dimension settings.
+    UNREAD_SETTINGS = ("action_std", "action_std_trainable", "action_std_bounds", "mask_constant_action_dims")
+
+    def __init__(self, schedule: FlowSdeSchedule, fingerprints: PolicyFingerprints):
+        self.schedule = schedule
+        self.fingerprints = fingerprints
+
+    def evaluate(
+        self, model: nn.Module, batch: Mapping[str, Any], *, level: str, with_values: bool
+    ) -> PolicyEvaluation:
+        return evaluate_flow_rows(
+            model,
+            batch,
+            schedule=self.schedule,
+            fingerprints=self.fingerprints,
+            with_values=with_values,
+            level=level,
+        )
+
+    def score_before_update(
+        self, model: nn.Module, batch: Mapping[str, Any], *, level: str, with_values: bool
+    ) -> tuple[PolicyEvaluation, list[dict[str, Any]]]:
+        """Also freezes each decision's per-transition ``old_log_probs [K]``."""
+        evaluation = self.evaluate(model, batch, level=level, with_values=with_values)
+        scored = evaluation.log_probs.detach().reshape(len(evaluation.decision_mask), -1).cpu()
+        return evaluation, [{"old_log_probs": log_probs.tolist()} for log_probs in scored]
+
+    def state_values(self, model: nn.Module, batch: Mapping[str, Any]) -> torch.Tensor:
+        return model.state_values(model.encode_observation(batch["observations"]))
+
+    def term_mask(self, batch: Mapping[str, Any], level: str) -> torch.Tensor:
+        return _flow_term_mask(batch, level)
+
+    def decision_mask(self, batch: Mapping[str, Any]) -> torch.Tensor:
+        return batch["decision_mask"]
+
+    def row_units(self, row: Mapping[str, Any], level: str) -> int:
+        return _grouped(torch.ones(1, len(row["flow_diffusion"]), 1), level).shape[1]
+
+    def reference_means(self, model: nn.Module, batch: Mapping[str, Any]) -> torch.Tensor:
+        """The fp32 ``[N, K, *latent]`` mean of each recorded transition under the frozen reference ``model`` at the
+        recorded states, its methods called and checked as the policy's are; its files are not the rows'. The
+        reference computes in its own dtype, unwrapped: the trainer holds it to the policy's compute dtype."""
+        with torch.no_grad():
+            return _rescored(model, batch, self.schedule, with_values=False)[0].means
+
+    def snapshot_settings(self) -> dict[str, Any]:
+        return {"schedule": self.schedule.fingerprint}

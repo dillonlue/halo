@@ -21,12 +21,14 @@ _LOG_RATIO_QUANTILES = {"log_ratio_p01": 0.01, "log_ratio_p50": 0.5, "log_ratio_
 @dataclass(frozen=True)
 class ObjectiveParts:
     """One micro-batch's objective before its division by the step's counts. ``policy_sum`` is the weighted clipped
-    surrogate summed over its usable units and ``value_sum`` the value loss summed over its decisions, None without a
+    surrogate summed over its usable units, ``reference_sum`` the weighted KL to the frozen reference summed over its
+    active units, None without a reference, and ``value_sum`` the value loss summed over its decisions, None without a
     critic. ``metrics`` are means over its decisions or active units; ``usable_metrics`` are means over its usable
     units, which ``usable_weight`` stores at 0 where it has none. ``counts`` holds its refused units, units carrying
     a gradient, approx KL sum and usable units, in fp64."""
 
     policy_sum: torch.Tensor
+    reference_sum: torch.Tensor | None
     value_sum: torch.Tensor | None
     metrics: dict[str, torch.Tensor]
     usable_metrics: dict[str, torch.Tensor]
@@ -69,8 +71,10 @@ def clipped_policy_objective(
     """The objective of one micro-batch from its evaluation and the ``targets`` its rows carry: ``advantages``, under
     ``loss_reduction: trajectory`` ``unit_weight``, and under the value estimator ``returns`` and ``old_values``. A
     unit's log-ratio against ``old_log_prob_source`` is masked before any exponent; a unit whose log-ratio is
-    non-finite or past ``max_log_ratio`` enters no term and counts as refused. Raises on an evaluation without the
-    trainer's pre-update scores, which the rollout gap and the correction read."""
+    non-finite or past ``max_log_ratio`` enters no surrogate term and counts as refused. Every active unit's KL to the
+    reference, where the evaluation holds one, takes the unit's trajectory weight too, and under ``kl_coef`` every
+    active unit carries a gradient. Raises on an evaluation without the trainer's pre-update scores, which the rollout
+    gap and the correction read."""
     if evaluation.old_log_probs is None:
         raise ValueError(
             "clipped_policy_objective needs the trainer's pre-update old_log_probs on every batch: the trainer "
@@ -87,8 +91,9 @@ def clipped_policy_objective(
     if args.behavior_correction:
         # Both densities are the snapshot's, so the weight carries no gradient.
         surrogate = gap.exp() * surrogate
-    if args.loss_reduction == "trajectory":
-        surrogate = targets["unit_weight"].float().view_as(advantages) * surrogate
+    weight = targets["unit_weight"].float().view_as(advantages) if args.loss_reduction == "trajectory" else None
+    if weight is not None:
+        surrogate = weight * surrogate
     policy_loss = _masked_mean(surrogate, usable)
     policy_sum = torch.where(usable, surrogate, torch.zeros_like(surrogate)).sum()
     approx_kl = ratio - 1 - log_ratio
@@ -116,7 +121,16 @@ def clipped_policy_objective(
         "rollout_gap": _masked_mean(gap.abs(), units).detach(),
         "advantage": _masked_mean(targets["advantages"].float(), rows),
     }
+    reference_sum = None
+    if evaluation.reference_kl is not None:
+        reference_kl = evaluation.unit_sums(evaluation.reference_kl)
+        metrics["reference_kl"] = _masked_mean(reference_kl, units).detach()
+        weighted = reference_kl if weight is None else weight * reference_kl
+        reference_sum = torch.where(units, weighted, torch.zeros_like(weighted)).sum()
     counted = [(units & ~usable).sum(), carrying.sum(), (approx_kl * usable).sum().detach(), usable.sum()]
+    if reference_sum is not None and args.kl_coef > 0:
+        # The KL term reaches every active unit, whatever its advantage or clip.
+        counted[1] = counted[1] + units.sum()
     value_sum = None
     if args.advantage_estimator == "value":
         values, returns = evaluation.values, targets["returns"].float()
@@ -132,6 +146,7 @@ def clipped_policy_objective(
         metrics |= {"value_loss": _masked_mean(per_row, rows).detach(), "value": _masked_mean(values, rows).detach()}
     return ObjectiveParts(
         policy_sum=policy_sum,
+        reference_sum=reference_sum,
         value_sum=value_sum,
         metrics=metrics,
         usable_metrics=usable_metrics,

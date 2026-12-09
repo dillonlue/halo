@@ -40,6 +40,8 @@ class Gem4GaussianEvaluator(PolicyEvaluatorBase):
     LOGPROB_LEVELS = ("chunk", "action", "element")
     TERM = "element"
     FROZEN_FIELDS = ("old_log_probs", "old_means", "old_log_std")
+    # GEM-4's Gaussian has no closed-form KL to a reference policy.
+    UNREAD_SETTINGS = ("kl_coef",)
 
     def evaluate(
         self, model: nn.Module, batch: Mapping[str, Any], *, level: str, with_values: bool
@@ -72,6 +74,9 @@ class Gem4GaussianEvaluator(PolicyEvaluatorBase):
         """A row with an executed step at ``chunk`` level, and each executed step below it: every step holds the same
         elements, so at ``element`` level its steps stand in proportion to its units."""
         return int(any(row["action_mask"])) if level == "chunk" else sum(row["action_mask"])
+
+    def snapshot_settings(self) -> dict[str, Any]:
+        return {}
 
     def _score(
         self, model: nn.Module, batch: Mapping[str, Any], level: str, with_values: bool

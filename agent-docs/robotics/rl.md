@@ -160,8 +160,10 @@ version or another state distribution, and the gate's tolerance bounds the weigh
 The trainer's scores, and under `value` the values, advantages and returns computed from them, are frozen before the
 first step in `behavior_snapshot.json` in `output_dir` (`behavior_snapshot.py`), with a digest of each row and the
 settings that computed them or decided what divides the ratio: `advantage_estimator`, `discount`, `discount_unit`,
-`gae_lambda`, `truncation`, `action_std`, `action_std_bounds`, `old_log_prob_source`, `behavior_correction`, `behavior_gap_tolerance`,
-`mask_constant_action_dims` and `loss_reduction`. A resume restores the snapshot of its checkpoint's run directory and
+`gae_lambda`, `truncation`, `action_std`, `action_std_bounds`, `old_log_prob_source`, `behavior_correction`,
+`behavior_gap_tolerance`, `mask_constant_action_dims`, `loss_reduction` and `kl_coef`, the resolved `logprob_level`,
+the evaluator's own settings and the digest of the reference's weights. Its format is 3, and a format-2 snapshot is
+refused by name. A resume restores the snapshot of its checkpoint's run directory and
 rescores nothing. The weights it loads are partly trained: their scores would fail the parity gate, or under `trainer`
 put the ratio back at 1 and reset the trust region.
 
@@ -211,7 +213,8 @@ A `PolicyEvaluation` holds `N` decisions of `U` likelihood units of `E` log-dens
 - `term_mask [N, U, E]`, the terms that count, and `decision_mask [N]`, the decisions that are not padding; a
   padding decision counts no term, and the evaluation raises on one that does;
 - `values [N]`, the critic's value of each decision's pre-action state, or None;
-- `old_kl [N, U, E]`, the closed-form KL from the policy before the update per term, or None.
+- `old_kl [N, U, E]`, the closed-form KL from the policy before the update per term, or None;
+- `reference_kl [N, U, E]`, the closed-form KL to a frozen reference policy per term, or None.
 
 `log_ratios(denominator)` is each unit's log-ratio against `behavior` or `trainer`: the sum over its counted terms of
 each term's difference, taken before the sum, and exactly 0 on a unit with none. Summed first, a chunk of large
@@ -298,10 +301,16 @@ advantages before normalization (`advantage_std_raw`) and the share of rollouts 
 
 ## Flow-SDE decisions
 
-A flow policy's decision is scored transition by transition: each of its K stochastic denoising steps is one
-likelihood unit of one term ([Densities and ratios](flow-sde.md#densities-and-ratios)), in the
-[`PolicyEvaluation`](#the-evaluation-seam) the trainer's objective reads. `ContinuousPolicyTrainer` has no flow
-evaluator: `Gem4GaussianEvaluator` is the only `PolicyEvaluatorBase`.
+A flow policy's decision is scored transition by transition: each of its K stochastic denoising steps carries one
+log-density term ([Densities and ratios](flow-sde.md#densities-and-ratios)). `FlowSdeEvaluator(schedule,
+fingerprints)` (`flow_evaluation.py`) is its [`PolicyEvaluatorBase`](#the-evaluation-seam), so
+`ContinuousPolicyTrainer` trains it on GEM-4's objective, advantages, critic, reductions and step verdicts. It freezes
+each decision's per-transition `old_log_probs` before the first step, whatever the level. GEM-4's Gaussian settings
+(`action_std`, `action_std_trainable`, `action_std_bounds`, `mask_constant_action_dims`) are its `UNREAD_SETTINGS`,
+which the trainer refuses off their defaults. Its
+`logprob_level` is `transition`, the default, one unit of one term per transition, `[N, K, 1]`; or `path`, one unit
+of K terms per decision, `[N, 1, K]`, whose ratio is the product of its transitions'. No entry script trains a flow
+policy: a caller builds the trainer with this evaluator.
 
 `flow_update_rows` (`flow_update_rows.py`) makes one row per decision of a rollout. A row holds the prepared payload,
 checked against the recorded digest as GEM-4's rows are. It also holds the recorded path (`flow_states`,
@@ -312,20 +321,22 @@ stochastic flow path, and on a changed input.
 
 `FlowUpdateCollator` stacks rows and builds the policy's observation tensors through the policy's own
 `build_observations`. With `decisions_per_batch`, it pads a short batch with copies of its last row that
-`decision_mask` marks False. `outer_targets.py` attaches the outer targets for the whole
-decision: `attach_group_advantages` gives every row its rollout's group-relative advantage, and `attach_gae_inputs`
-gives the `trajectory_index` and `rewards` GAE reads.
+`decision_mask` marks False. `outer_targets.py` attaches the outer targets for the whole decision, which every
+transition of the decision takes: `attach_group_advantages` gives every row its rollout's group-relative advantage and
+`trajectory_index`, and `attach_gae_inputs` gives the `trajectory_index`, `step_rewards` and `terminated` that
+[PPO targets](#ppo-targets) read, the rollout's reward on its last executed step.
 
-`evaluate_flow_rows(policy, batch, *, schedule, fingerprints, with_values=False)` (`flow_evaluation.py`) rescores
-the recorded transitions with `rescore_flow_trace`, never on a resampled path. It returns `log_probs [N, K, 1]` and
-the rows' `rollout_log_probs` as the behavior log-densities. Every transition of a real decision counts, and every
-padding decision is masked. The policy is a [`FlowPolicy`](flow-expert.md#the-flowpolicy-interface), the module a
-wrap such as FSDP2 shards in place. Each of its methods runs as exactly one call of the module itself, `self(...)`,
-so the wrap's hooks unshard what it reads:
+`evaluate_flow_rows(policy, batch, *, schedule, fingerprints, with_values=False, level="transition")`
+(`flow_evaluation.py`) rescores the recorded transitions with `rescore_flow_trace`, never on a resampled path. It
+returns the log-densities carrying the policy's gradient and the rows' `rollout_log_probs` as the behavior
+log-densities, with the trainer's frozen `old_log_probs` when the batch holds them. Every transition of a real
+decision counts, and every padding decision is masked. The policy is a
+[`FlowPolicy`](flow-expert.md#the-flowpolicy-interface), the module a wrap such as FSDP2 shards in place. Each of its
+methods runs as exactly one call of the module itself, `self(...)`, so the wrap's hooks unshard what it reads:
 
 - `encode_observation(observations)` runs once per batch and returns the conditioning;
 - `state_values(conditioning)`, under `with_values`, values the pre-action state from the conditioning alone,
-  before any velocity call;
+  before any velocity call: PPO's critic never sees a sampled action or a denoising state;
 - `velocity(noisy_actions, timesteps, conditioning)` runs once per step, passes both inputs to that call by
   keyword and leaves the conditioning unchanged.
 
@@ -333,11 +344,51 @@ A forward pre-hook, which runs after FSDP2's input cast, checks every call. It r
 `noisy_actions` or `timesteps` arrives in a dtype other than fp32, and the evaluator raises when a method runs no
 forward or several or the velocity passes its inputs positionally. FSDP2's `cast_forward_inputs` rounds τ=0.7 to
 0.6992 in bf16, and Halo's FSDP2 wrap sets it unless a layer class declares `FP32_INTERLAYER_RESIDUAL_ATTR`, so a
-flow policy needs that cast off before it trains under FSDP2.
+flow policy needs that cast off before it trains under FSDP2. SmolVLA's and the flow expert's layers declare it. On two
+gloo ranks the toy below, sampled at the bf16 numerics a bf16 FSDP2 update computes at, scores its just-sampled
+transitions at ratio 1 with both inputs fp32 at the wrapped forward. Sampled in fp32, its transitions sit 0.002 nats
+from the bf16 update's, and the parity gate refuses them.
 
 A row sampled under another schedule fingerprint or time grid also raises, and so does one sampled with another
 checkpoint, processor or normalization fingerprint than `fingerprints`, which names the files the trained policy
 loaded. The densities are fp32, computed outside the policy's forward.
+
+### The flow surrogate
+
+Each unit `u` of decision `d` takes the decision's outer advantage `A_d`: its rollout's group-relative advantage, or
+its GAE advantage normalized over the update. With `r_u` the unit's ratio against `old_log_prob_source`, `w_u` its
+weight (1 under `loss_reduction: decision`; under `trajectory`, the mean units per rollout over its own rollout's) and
+`U` the step's active units on every rank, a step minimizes
+
+`(1/U) Σ_u w_u [max(-A_d r_u, -A_d clip(r_u, 1 - ε_low, 1 + ε_high)) + kl_coef · KL_u]
++ value_loss_coef · (1/D) Σ_d huber(V_d)`,
+
+where the surrogate term counts usable units only, `D` is the step's real decisions and the value term is PPO's
+clipped Huber loss. Under `decision` every transition weighs 1, and every decision holds K of them, so every decision
+weighs the same. `group_rollouts` refuses groups of unequal size and `drop_tied_groups` drops whole groups, so under
+`trajectory` every group weighs the same too, and under `decision` a group weighs its decisions.
+
+`kl_coef` above 0 adds the closed-form KL from the policy's transition to a frozen reference's at the same recorded
+state, `KL_u = Σ_k |m_θ,k - m_ref,k|² / (2 g_k² Δ)` over the unit's transitions, and the trainer then needs a
+`reference_model`, refusing one at 0. The reference runs unwrapped, so it must hold its weights in the dtype the policy
+computes in (bf16 under `bf16`), and the trainer refuses another: in any other dtype its transitions would differ from
+the policy's by rounding alone. Before the first step, and again on a resume, every rank runs every row through the
+reference without gradient (`FlowSdeEvaluator.reference_means`) and holds each row's transition means in memory.
+They are never stored: the reference is frozen and the states recorded, so a resume computes them alike, and a batch
+without them raises rather than leave the KL out. The step logs their mean as `reference_kl`. Against a reference
+equal to the starting weights the first step's KL is exactly 0, on two bf16 FSDP2 ranks too. Every active unit then
+carries a gradient, so a step whose advantages are all 0 still applies the KL's. GEM-4's evaluator reads no
+`kl_coef`, and the trainer refuses one off its default. The flow path logs no analytic
+KL to the old policy, whose transition means the snapshot would have to hold; `approx_kl` drives `target_kl` on both
+paths.
+
+Under `old_log_prob_source: behavior` the parity gate holds the trainer's pre-update transition densities against the
+recorded ones, per transition and per unit, as it holds GEM-4's per element. `verify_behavior_policy`
+(`recorded_likelihoods.py`) compares the numerics a store recorded in its provenance's `inference` with the update's
+and refuses a store at other numerics, or under the behavior denominator one recording none; an entry script calls it
+before building rows, whatever the policy. The behavior snapshot records the resolved `logprob_level`, `kl_coef`, the
+evaluator's schedule fingerprint and the digest of the reference's weights, and a flow row's digest covers its path
+tensors and fingerprints.
 
 `tests/common/target_reaching.py` is a toy with a known optimum. A point starts at the origin and takes 4 steps, in
 chunks of 2, toward a target in [-0.75, 0.75]²; the reward is minus the final squared distance, and a constant
@@ -345,7 +396,9 @@ action reaches 0. A small flow policy implements the interface, and its rollouts
 each path in a `TensorStore`. `tests/cpu/robotics/test_flow_rl.py` runs a reference GRPO loop, which is not the
 trainer: rows, Halo's `group_relative_advantages` and the evaluator's clipped per-transition surrogate. At a
 `sqrt_tau` schedule of scale 0.4 over 4 steps, 25 rounds of 8 groups of 8 rollouts raise the expected reward on
-held-out targets from -0.64 to -0.26. Negated advantages lower it.
+held-out targets from -0.64 to -0.26. Negated advantages lower it. `tests/cpu/robotics/test_flow_sde_update.py` trains
+the toy through `ContinuousPolicyTrainer` instead, two epochs a round: 25 rounds raise the same reward to -0.26 under
+GRPO and to -0.27 under PPO, and 10 rounds of negated advantages lower it to -0.84.
 
 ## Synchronous rounds
 

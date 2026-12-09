@@ -210,10 +210,14 @@ def test_outer_targets_follow_hand_computed_group_advantages(recorded):
     torch.testing.assert_close(advantages, by_hand, rtol=1e-4, atol=0)
     grpo = attach_group_advantages([[dict(row) for row in rows_of] for rows_of in rows], advantages)
     assert [row["advantages"] for row in grpo] == [a for a in advantages.tolist() for _ in range(2)]
-    ppo = attach_gae_inputs([[dict(row) for row in rows_of] for rows_of in rows], rewards)
-    assert [(row["trajectory_index"], row["rewards"]) for row in ppo] == [
-        (index, reward * last) for index, reward in enumerate(rewards.tolist()) for last in (0, 1)
+    assert [row["trajectory_index"] for row in grpo] == [index for index in range(6) for _ in range(2)]
+    ended = [index % 2 == 0 for index in range(6)]
+    ppo = attach_gae_inputs([[dict(row) for row in rows_of] for rows_of in rows], rewards, ended)
+    assert [(row["trajectory_index"], row["step_rewards"], row["terminated"]) for row in ppo] == [
+        (index, [0.0, reward * last], ended[index]) for index, reward in enumerate(rewards.tolist()) for last in (0, 1)
     ]
+    with pytest.raises(ValueError, match="one flag per rollout"):
+        attach_gae_inputs(rows, rewards, ended[:5])
     with pytest.raises(ValueError, match=r"one value per rollout: \[6\]"):
         attach_group_advantages(rows, advantages[:4])
 

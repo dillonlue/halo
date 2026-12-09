@@ -4,6 +4,7 @@ its Gaussian. The decision's context is rebuilt from the trajectory and must has
 ids the rollout recorded, so the trainer scores exactly the input the policy acted on."""
 
 from collections.abc import Iterable
+from dataclasses import fields
 from typing import Any
 
 import torch
@@ -12,7 +13,7 @@ from halo.robotics.artifacts import TensorStore, canonical_json
 from halo.robotics.policies.gem4.action_distribution import gaussian_log_density
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.rollouts.policy_workers import gem4_inputs, render_chat_inputs
-from halo.robotics.schema import PolicyDecision, RobotTrajectory
+from halo.robotics.schema import PolicyDecision, PolicyFingerprints, RobotTrajectory
 
 
 def decision_context(
@@ -183,3 +184,54 @@ def gem4_action_logprobs(
     actions = torch.tensor(policy_actions, dtype=torch.float32, device=model.device)
     output = model(**gem4_inputs(model, tokenizer, [prepared.payload] * batch_size))
     return gaussian_log_density(actions, output.mean_actions[0], output.action_log_std)
+
+
+def verify_behavior_policy(
+    trajectories: Iterable[RobotTrajectory],
+    fingerprints: PolicyFingerprints | None,
+    numerics: dict[str, Any],
+    *,
+    required: bool,
+) -> None:
+    """Raises when a sampled decision names other weights, processor or normalization statistics than
+    ``fingerprints`` (None, as for a resume's partly trained weights, compares none), or, when ``required``, when its
+    rollout's worker computed the log-densities at other ``numerics`` (dtype, attention, batch shape, decoder
+    precision) than the update scores them at. A rollout recorded without either raises only when ``required``."""
+    for trajectory in trajectories:
+        recorded = (trajectory.provenance or {}).get("inference")
+        if required and recorded is None:
+            raise ValueError(
+                f"{trajectory.trajectory_id} records no inference numerics, so nothing shows its log-densities were "
+                "computed as this update computes them; collect it again, or set old_log_prob_source: trainer"
+            )
+        if required and recorded != numerics:
+            differing = sorted(
+                name for name in numerics.keys() | recorded.keys() if numerics.get(name) != recorded.get(name)
+            )
+            raise ValueError(
+                f"{trajectory.trajectory_id} was sampled at {recorded}, this update scores at {numerics}: "
+                f"{differing} differ, and each rounds the density another way. Load the update as the worker ran, "
+                "or collect at the update's numerics, its batch size among them"
+            )
+        for decision in trajectory.decisions:
+            if fingerprints is None or decision.output.trace_kind != "gaussian":
+                continue
+            sampled_with = decision.output.fingerprints
+            if sampled_with is None:
+                if required:
+                    raise ValueError(
+                        f"{trajectory.trajectory_id} decision {decision.decision_index} names no policy "
+                        "fingerprints; collect it again, or set old_log_prob_source: trainer"
+                    )
+                continue
+            differing = [
+                spec.name
+                for spec in fields(fingerprints)
+                if getattr(sampled_with, spec.name) != getattr(fingerprints, spec.name)
+            ]
+            if differing:
+                raise ValueError(
+                    f"{trajectory.trajectory_id} decision {decision.decision_index} was sampled with another "
+                    f"{differing} than this update loaded: it would rescore another policy than the one that "
+                    "sampled. Update the checkpoint the rollouts came from, with its tokenizer and the store's bounds"
+                )

@@ -204,13 +204,14 @@ def test_a_sampled_trace_rescores_to_ratio_one(policy):
         )
         fresh = policy.encode_observation(observations)
         assert torch.equal(
-            rescore_flow_trace(lambda x, t: policy.velocity(x, t, fresh), trace, STOCHASTIC), trace.log_densities
+            rescore_flow_trace(lambda x, t: policy.velocity(x, t, fresh), trace, STOCHASTIC).log_densities,
+            trace.log_densities,
         )
         other = policy.encode_observation(tiny_observations([3, 2, 3], seed=1))
-        moved = rescore_flow_trace(lambda x, t: policy.velocity(x, t, other), trace, STOCHASTIC)
+        moved = rescore_flow_trace(lambda x, t: policy.velocity(x, t, other), trace, STOCHASTIC).log_densities
     assert not torch.equal(moved, trace.log_densities)
     conditioning = policy.encode_observation(observations)
-    rescored = rescore_flow_trace(lambda x, t: policy.velocity(x, t, conditioning), trace, STOCHASTIC)
+    rescored = rescore_flow_trace(lambda x, t: policy.velocity(x, t, conditioning), trace, STOCHASTIC).log_densities
     assert torch.equal(path_log_ratio(rescored, trace.log_densities), torch.zeros(len(TASKS)))
     rescored.sum().backward()
     for parameter in (policy.backbone.embed_tokens.weight, policy.expert.feature_proj.weight):

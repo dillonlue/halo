@@ -65,12 +65,12 @@ def reference_gaussian_objective(
     inputs: dict[str, Any],
     args: ContinuousPolicyConfig,
     *,
+    level: str,
     num_items_in_batch: torch.Tensor | None = None,
     scale: float = 1.0,
 ) -> ReferenceObjective:
-    """``inputs`` scored by ``model``'s forward and divided by the step's ``num_items_in_batch`` (units, rows) times
-    ``scale``, or by the batch's own counts at scale 1."""
-    level = args.logprob_level
+    """``inputs`` scored by ``model``'s forward at ``level`` and divided by the step's ``num_items_in_batch`` (units,
+    rows) times ``scale``, or by the batch's own counts at scale 1."""
     outputs = model(**policy_forward_inputs(inputs), perturb_head_input=False)
     mean, log_std = outputs.mean_actions.float(), outputs.action_log_std
     elements, rows = inputs["element_mask"], inputs["row_mask"]

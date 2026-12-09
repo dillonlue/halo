@@ -409,7 +409,7 @@ def _sampled_and_rescored(policy, inputs) -> tuple[torch.Tensor, ...]:
             return policy.velocity(x, tau, conditioning)
 
         trace = sample_flow_trace(velocity, STOCHASTIC, _noise(policy, 2, 3), torch.Generator().manual_seed(2))
-        rescored = rescore_flow_trace(velocity, trace, STOCHASTIC)
+        rescored = rescore_flow_trace(velocity, trace, STOCHASTIC).log_densities
     return (*conditioning.prefix_keys, *conditioning.prefix_values, trace.states, rescored)
 
 

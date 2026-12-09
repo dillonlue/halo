@@ -224,16 +224,31 @@ def _verify_trace_schedule(trace: FlowSdeTrace, schedule: FlowSdeSchedule) -> No
         )
 
 
-def rescore_flow_trace(velocity_fn: VelocityFn, trace: FlowSdeTrace, schedule: FlowSdeSchedule) -> torch.Tensor:
-    """fp32 ``[B, K]`` log-densities of the recorded transitions ``states[:, k] -> states[:, k+1]`` under
-    ``velocity_fn``, never resampled; the gradient reaches the velocity and nothing else. Raises for a ``zero``
-    schedule, which has no density, and for a trace another schedule sampled."""
+@dataclass(frozen=True, eq=False)
+class RescoredTrace:
+    """A recorded trace under a velocity: each transition's fp32 ``log_densities [B, K]`` of the recorded next state,
+    and the fp32 ``means [B, K, *latent]`` and ``stds`` (one per step, ``g_k·√Δ``) of the Gaussian it was taken
+    under; the tensors carry the velocity's gradient."""
+
+    log_densities: torch.Tensor
+    means: torch.Tensor
+    stds: tuple[float, ...]
+
+
+def rescore_flow_trace(velocity_fn: VelocityFn, trace: FlowSdeTrace, schedule: FlowSdeSchedule) -> RescoredTrace:
+    """The recorded transitions ``states[:, k] -> states[:, k+1]`` under ``velocity_fn``, never resampled; the gradient
+    reaches the velocity and nothing else. Raises for a ``zero`` schedule, which has no density, and for a trace
+    another schedule sampled."""
     if schedule.kind == "zero":
         raise ValueError("rescore_flow_trace: the 'zero' schedule is deterministic and has no transition density")
     _verify_trace_schedule(trace, schedule)
-    log_densities = []
+    log_densities, means, stds = [], [], []
     for step, (tau, diffusion) in enumerate(zip(schedule.start_times, schedule.diffusion_scales, strict=True)):
         x = trace.states[:, step]
         mean, std = transition_moments(x, _step_velocity(velocity_fn, x, tau), tau, schedule.step_size, diffusion)
         log_densities.append(transition_log_density(trace.states[:, step + 1], mean, std))
-    return torch.stack(log_densities, dim=1)
+        means.append(mean)
+        stds.append(std)
+    return RescoredTrace(
+        log_densities=torch.stack(log_densities, dim=1), means=torch.stack(means, dim=1), stds=tuple(stds)
+    )

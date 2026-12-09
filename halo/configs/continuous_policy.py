@@ -9,7 +9,7 @@ from transformers import TrainingArguments
 from halo.config_validation import ValidatedConfig, reject_non_default_args, require_finite, require_int
 
 AdvantageEstimator = Literal["group", "value"]
-LogprobLevel = Literal["chunk", "action", "element"]
+LogprobLevel = Literal["chunk", "action", "element", "transition", "path"]
 OldLogProbSource = Literal["behavior", "trainer"]
 LossReduction = Literal["decision", "trajectory"]
 DiscountUnit = Literal["primitive_step", "decision"]
@@ -40,11 +40,13 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
             "state. 'value': PPO, GAE over the decisions with a value head the value loss trains."
         },
     )
-    logprob_level: LogprobLevel = field(
-        default="chunk",
+    logprob_level: LogprobLevel | None = field(
+        default=None,
         metadata={
-            "help": "What one ratio covers: 'chunk' sums the log-densities over a decision's executed steps and action "
-            "dimensions, 'action' over one step's dimensions, 'element' keeps each element (RLinf's logprob_type)."
+            "help": "What one ratio covers. GEM-4's Gaussian: 'chunk' sums the log-densities over a decision's "
+            "executed steps and action dimensions, 'action' over one step's dimensions, 'element' keeps each element "
+            "(RLinf's logprob_type). A Flow-SDE policy: 'transition', one denoising transition; 'path', a decision's "
+            "whole path. Unset takes the policy's first: 'chunk' for GEM-4, 'transition' for a flow policy."
         },
     )
     old_log_prob_source: OldLogProbSource = field(
@@ -102,6 +104,13 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
             "help": "A step's loss divides by its unit count on every rank. 'decision': each ratio unit weighs the "
             "same, so a rollout weighs in proportion to its units. 'trajectory': a unit weighs the mean units per "
             "rollout over its own rollout's, so every rollout weighs the same."
+        },
+    )
+    kl_coef: float = field(
+        default=0.0,
+        metadata={
+            "help": "Weight of the closed-form KL from the policy to a frozen reference policy, per unit under the "
+            "loss's weights and divisor; above 0 the trainer needs the reference_model. Flow-SDE policies only."
         },
     )
     clip_epsilon_low: float = field(default=0.2, metadata={"help": "The ratio's lower clip: 1 - epsilon."})
@@ -219,6 +228,7 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
         require_finite(owner, gt=0, le=1, discount=self.discount)
         require_finite(owner, ge=0, le=1, gae_lambda=self.gae_lambda)
         require_finite(owner, ge=0, advantage_std_floor=self.advantage_std_floor)
+        require_finite(owner, ge=0, kl_coef=self.kl_coef)
         if self.action_std is not None:
             require_finite(owner, gt=0, action_std=self.action_std)
         require_finite(

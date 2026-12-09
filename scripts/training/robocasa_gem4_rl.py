@@ -39,9 +39,8 @@ from halo.robotics.rl.gem4_update_rows import (
     Gem4UpdateCollator,
     gem4_bootstrap_row,
     gem4_update_rows,
-    verify_behavior_policy,
 )
-from halo.robotics.rl.recorded_likelihoods import recorded_numerics, sampled_action_std
+from halo.robotics.rl.recorded_likelihoods import recorded_numerics, sampled_action_std, verify_behavior_policy
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rollouts.policy_loading import GEM4_BOUNDS_FILE, read_gem4_bounds
 from halo.runtime.consensus import reject_across_ranks

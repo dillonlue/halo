@@ -222,7 +222,7 @@ def test_path_density_and_ratios_follow_the_recorded_transitions():
     generator = torch.Generator().manual_seed(9)
     trace = sample_flow_trace(old, schedule, torch.randn(5, 2, 3, generator=generator), generator)
     with torch.no_grad():
-        rescored = rescore_flow_trace(new, trace, schedule)
+        rescored = rescore_flow_trace(new, trace, schedule).log_densities
     references = {}
     for name, velocity in (("old", old), ("new", new)):
         steps = []
@@ -256,7 +256,7 @@ def test_rescoring_a_fresh_trace_under_its_own_velocity_reproduces_its_densities
     generator = torch.Generator().manual_seed(11)
     trace = sample_flow_trace(velocity, schedule, torch.randn(5, 4, 3, generator=generator), generator)
     recorded = trace.states.clone()
-    rescored = rescore_flow_trace(velocity, trace, schedule)
+    rescored = rescore_flow_trace(velocity, trace, schedule).log_densities
     assert torch.equal(rescored.detach(), trace.log_densities)
     assert torch.equal(path_log_ratio(rescored, trace.log_densities), torch.zeros(5))
     assert torch.equal(trace.states, recorded)
@@ -270,7 +270,8 @@ def test_rescored_gradient_reaches_the_velocity_only_and_matches_finite_differen
     gain = torch.tensor(1.0, requires_grad=True)
 
     def objective(value: torch.Tensor) -> torch.Tensor:
-        return path_log_density(rescore_flow_trace(lambda x, tau: value * velocity(x, tau), trace, schedule)).sum()
+        rescored = rescore_flow_trace(lambda x, tau: value * velocity(x, tau), trace, schedule)
+        return path_log_density(rescored.log_densities).sum()
 
     objective(gain).backward()
     with torch.no_grad():
@@ -279,7 +280,7 @@ def test_rescored_gradient_reaches_the_velocity_only_and_matches_finite_differen
             2 * step
         )
     assert gain.grad.item() == pytest.approx(central.item(), rel=1e-3)
-    frozen = rescore_flow_trace(lambda x, tau: velocity(x, tau).detach(), trace, schedule)
+    frozen = rescore_flow_trace(lambda x, tau: velocity(x, tau).detach(), trace, schedule).log_densities
     assert not frozen.requires_grad
 
 
@@ -295,7 +296,7 @@ def test_rescoring_feeds_the_velocity_the_recorded_states_detached():
         return velocity(x, tau)
 
     # The velocity's parameters carry gradient, so a state rebuilt from a rescored mean would carry it too.
-    path_log_density(rescore_flow_trace(recording, trace, schedule)).sum().backward()
+    path_log_density(rescore_flow_trace(recording, trace, schedule).log_densities).sum().backward()
     assert len(inputs) == schedule.num_steps
     for step, x in enumerate(inputs):
         assert not x.requires_grad and torch.equal(x, trace.states[:, step])
@@ -314,7 +315,7 @@ def test_a_velocity_writing_into_its_input_changes_neither_the_noise_nor_the_tra
     assert torch.equal(noise, original)
     assert torch.equal(trace.states, reference.states) and torch.equal(trace.log_densities, reference.log_densities)
     recorded = trace.states.clone()
-    assert torch.equal(rescore_flow_trace(in_place, trace, schedule), trace.log_densities)
+    assert torch.equal(rescore_flow_trace(in_place, trace, schedule).log_densities, trace.log_densities)
     assert torch.equal(trace.states, recorded)
 
 
@@ -332,7 +333,7 @@ def test_score_function_gradient_matches_the_pathwise_derivative():
     pathwise = ((final_states(theta + 0.1, 15) - final_states(theta - 0.1, 15)) / 0.2).mean().item()
     trace = sample_flow_trace(lambda x, tau: theta + x, schedule, noise, torch.Generator().manual_seed(16))
     per_row = torch.full((count, 1), theta, requires_grad=True)
-    path_log_density(rescore_flow_trace(lambda x, tau: per_row + x, trace, schedule)).sum().backward()
+    path_log_density(rescore_flow_trace(lambda x, tau: per_row + x, trace, schedule).log_densities).sum().backward()
     final = trace.states[:, -1, 0].double()
     terms = (final - final.mean()) * per_row.grad[:, 0].double()
     standard_error = terms.std().item() / math.sqrt(count)

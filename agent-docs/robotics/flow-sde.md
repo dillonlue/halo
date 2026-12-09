@@ -90,8 +90,9 @@ trace nor the caller's noise. `generator` draws the transition noise, and the ca
 The trace refuses a non-fp32 or attached tensor, mismatched shapes, and densities under zero diffusion or none under
 nonzero diffusion.
 
-`rescore_flow_trace(velocity_fn, trace, schedule)` returns the fp32 `[B, K]` log-densities of the recorded
-transitions `states[:, k] -> states[:, k+1]` under the given velocity. It never draws a new state. The gradient
+`rescore_flow_trace(velocity_fn, trace, schedule)` returns a `RescoredTrace`: the fp32 `[B, K]` log-densities of the
+recorded transitions `states[:, k] -> states[:, k+1]` under the given velocity, and the `[B, K, *latent]` means they
+were taken under, which the KL to a reference reads. It never draws a new state. The gradient
 reaches the velocity and nothing else. It raises for a `zero` schedule and for a trace whose fingerprint, times or
 diffusion differ from the schedule's. Rescoring a fresh trace under the velocity that sampled it reproduces
 `log_densities` bit for bit, and the first ratio is exactly 1, only if that velocity is deterministic and runs on the

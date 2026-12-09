@@ -22,7 +22,9 @@ class PolicyEvaluation:
     ``decision_mask [N]`` bool, the decisions that are not padding, none of whose terms counts; ``old_log_probs`` fp32
     and detached, the trainer's own scores from before the update, or None before it has them; ``values [N]`` fp32, the
     critic's value of each decision's pre-action state, or None without a critic; ``old_kl`` fp32, each term of the
-    closed-form KL from the policy before the update to the one being trained, or None where the policy has none.
+    closed-form KL from the policy before the update to the one being trained, or None where the policy has none;
+    ``reference_kl`` fp32, each term of the closed-form KL from the policy being trained to a frozen reference policy,
+    carrying the policy's gradient, or None without a reference.
     Raises on other shapes or dtypes, on a recorded tensor that carries a gradient, and on a counted term of a padding
     decision, which reads the masks to the host."""
 
@@ -33,12 +35,13 @@ class PolicyEvaluation:
     old_log_probs: torch.Tensor | None = None
     values: torch.Tensor | None = None
     old_kl: torch.Tensor | None = None
+    reference_kl: torch.Tensor | None = None
 
     def __post_init__(self):
         shape = tuple(self.log_probs.shape)
         if len(shape) != 3 or min(shape) < 1:
             raise ValueError(f"PolicyEvaluation.log_probs must be [N, U, E] with N, U, E >= 1, got {shape}")
-        for name in ("log_probs", "behavior_log_probs", "old_log_probs", "old_kl"):
+        for name in ("log_probs", "behavior_log_probs", "old_log_probs", "old_kl", "reference_kl"):
             tensor = getattr(self, name)
             if tensor is not None and (tensor.dtype != torch.float32 or tuple(tensor.shape) != shape):
                 raise ValueError(
@@ -97,14 +100,17 @@ class PolicyEvaluation:
 class PolicyEvaluatorBase(ABC):
     """How one kind of policy scores the batches of its update rows for the continuous-policy update.
     ``LOGPROB_LEVELS`` names the likelihood units it can group a decision's terms into, the values of the update's
-    ``logprob_level`` it accepts; ``TERM`` is what one log-density term is, as messages name it; ``FROZEN_FIELDS`` are
-    the row fields :meth:`score_before_update` freezes, which the behavior snapshot holds. Every evaluation it returns
-    counts the terms :meth:`term_mask` reads from the batch and the decisions :meth:`decision_mask` reads. ``model`` is
-    always the module a wrap such as FSDP2 shards in place, called as a module so the wrap's hooks run."""
+    ``logprob_level`` it accepts, the first when that is unset. ``TERM`` is what one log-density term is, as messages
+    name it. ``FROZEN_FIELDS`` are the row fields :meth:`score_before_update` freezes, which the behavior snapshot
+    holds. ``UNREAD_SETTINGS`` are the update config's fields this policy reads none of, which the trainer refuses off
+    their defaults. Every evaluation it returns counts the terms :meth:`term_mask` reads from the batch and the
+    decisions :meth:`decision_mask` reads. ``model`` is always the module a wrap such as FSDP2 shards in place, called
+    as a module so the wrap's hooks run."""
 
     LOGPROB_LEVELS: tuple[str, ...]
     TERM: str
     FROZEN_FIELDS: tuple[str, ...]
+    UNREAD_SETTINGS: tuple[str, ...]
 
     @abstractmethod
     def evaluate(
@@ -141,3 +147,15 @@ class PolicyEvaluatorBase(ABC):
     def row_units(self, row: Mapping[str, Any], level: str) -> int:
         """An update row's share of its rollout's units at ``level``, read without a forward: its count of units, or
         a count every unit of the store's rows holds in one proportion to, and 0 exactly when the row counts none."""
+
+    @abstractmethod
+    def snapshot_settings(self) -> dict[str, Any]:
+        """What the evaluator scores under beyond the update's config, JSON values the behavior snapshot freezes."""
+
+    def reference_means(self, model: nn.Module, batch: Mapping[str, Any]) -> torch.Tensor:
+        """What :meth:`evaluate` reads a frozen reference ``model`` through to take ``reference_kl``, per decision of
+        the batch. Raises here: a policy without a closed-form KL to a reference has none."""
+        raise ValueError(
+            f"{type(self).__name__} has no closed-form KL to a reference policy; set kl_coef: 0 and pass no "
+            "reference_model"
+        )

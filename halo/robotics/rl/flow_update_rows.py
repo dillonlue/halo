@@ -78,7 +78,8 @@ class FlowUpdateCollator:
     """Stacks flow update rows into what :func:`~halo.robotics.rl.flow_evaluation.evaluate_flow_rows` reads: the
     policy's ``observations``, which ``build_observations`` makes from the rows' payloads; the recorded
     ``flow_states``, ``flow_times``, ``flow_diffusion`` and ``rollout_log_probs``; the rows' ``schedule_fingerprints``
-    and ``policy_fingerprints``; ``decision_mask``; and the targets the trainer attached. ``decisions_per_batch`` pads
+    and ``policy_fingerprints``; ``decision_mask``; the targets the trainer attached; and the frozen reference's
+    ``reference_means`` when the rows carry them. ``decisions_per_batch`` pads
     a shorter batch with copies of its last row that ``decision_mask`` marks False, so every batch has one shape and
     padding counts for nothing."""
 
@@ -106,4 +107,6 @@ class FlowUpdateCollator:
         for target in UPDATE_TARGETS:
             if target in rows[0]:
                 batch[target] = torch.tensor([row[target] for row in rows], dtype=torch.float32)
+        if "reference_means" in rows[0]:
+            batch["reference_means"] = torch.stack([row["reference_means"] for row in rows])
         return batch

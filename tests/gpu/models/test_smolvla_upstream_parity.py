@@ -203,13 +203,17 @@ def run(ctx) -> dict:
                 lambda x, tau: model.velocity(x, tau, sampled), STOCHASTIC_SCHEDULE, noise, generator
             )
             fresh = model.encode_observation(observation)
-            rescored = rescore_flow_trace(lambda x, tau: model.velocity(x, tau, fresh), trace, STOCHASTIC_SCHEDULE)
+            rescored = rescore_flow_trace(
+                lambda x, tau: model.velocity(x, tau, fresh), trace, STOCHASTIC_SCHEDULE
+            ).log_densities
         assert torch.equal(rescored, trace.log_densities), _max_diff(rescored, trace.log_densities)
         # lerobot's trainable set: the expert, the state projection and the action and time projections.
         for module in (model.vision_model, model.connector, model.embed_tokens, model.text_layers):
             module.requires_grad_(False)
         trained = model.encode_observation(observation)
-        graded = rescore_flow_trace(lambda x, tau: model.velocity(x, tau, trained), trace, STOCHASTIC_SCHEDULE)
+        graded = rescore_flow_trace(
+            lambda x, tau: model.velocity(x, tau, trained), trace, STOCHASTIC_SCHEDULE
+        ).log_densities
         metrics["grad_rescore_log_ratio_max_abs"] = float(path_log_ratio(graded, trace.log_densities).abs().max())
         graded.sum().backward()
         assert torch.equal(graded.detach(), trace.log_densities), metrics["grad_rescore_log_ratio_max_abs"]
