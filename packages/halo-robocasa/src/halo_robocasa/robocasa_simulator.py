@@ -23,6 +23,8 @@ from robocasa.utils.dataset_registry import ATOMIC_TASK_DATASETS, COMPOSITE_TASK
 from robocasa.utils.dataset_registry_utils import get_task_horizon
 from robocasa.utils.env_utils import create_env
 
+from halo_robocasa.region_order import patch_counter_region_order
+
 # PandaOmron's composite controller order inside RoboCasa kitchens, plus the trailing base/arm mode dimension.
 _EXPECTED_PARTS = ("right", "right_gripper", "base", "torso")
 # qpos/qvel alone leave the solver's warm start behind, and a restored episode then drifts by about 1e-5 within a few
@@ -47,6 +49,8 @@ def build_robocasa_release() -> SimulatorRelease:
 
 class RoboCasaSimulator(SimulatorBase):
     def __init__(self, request: EpisodeRequest, video_dir: str | Path | None):
+        # A seed must place the objects on the same side of a fixture in every process.
+        patch_counter_region_order()
         self.simulator_key = request.simulator_key
         self._cameras = request.cameras
         self.env = create_env(

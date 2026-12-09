@@ -180,8 +180,12 @@ trainer asks for the 16-D state RoboCasa's datasets record, which is also the se
 
 ## Reproducibility
 
-- A seed reproduces an episode's start exactly: the same scene, state digest and pixels, in a reused simulator
-  or a fresh one.
+- A seed reproduces an episode's start exactly, its objects' placement included: the same scene, state digest and
+  pixels, in a reused simulator or a fresh one, under any `PYTHONHASHSEED`. RoboCasa 1.0.1 orders a counter's
+  candidate reset regions through `set()` over ElementTree elements, which hash by identity, so one seed could put an
+  object on either side of a sink in two processes. Every simulator puts them in geom-name order first
+  (`patch_counter_region_order`). The start digest hashes `[time, qpos, qvel]` after the reset, the objects' poses
+  among them, so a spec's pin refuses a start whose objects landed elsewhere.
 - `ep_meta` alone fixes the kitchen and its objects, but not where reset places them. Starting a recorded episode
   exactly also takes its `initial_state`, the `[time, qpos, qvel]` vector RoboCasa's datasets record. The state
   then matches exactly. The eye-in-hand frame came back pixel-identical on CloseFridge, while the two agentview

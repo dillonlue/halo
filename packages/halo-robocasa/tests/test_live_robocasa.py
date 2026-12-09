@@ -7,6 +7,8 @@ import gzip
 import json
 import logging
 import os
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -211,3 +213,43 @@ def test_official_demonstration_ends_in_success_and_replays():
     # Open-loop replay drifts as RoboCasa's own playback does (contact dynamics, no recorded warm start), so its
     # success is reported, not required.
     logger.info("open-loop replay of episode 0: %s", report)
+
+
+# A left_right task: TurnOnSinkFaucet's distractors land on either side of the sink. Without the region-order patch,
+# hash seeds 0 and 3 put them on opposite sides for this start.
+_START_IN_A_FRESH_PROCESS = """
+import json, sys
+from halo_robocasa.robocasa_simulator import RoboCasaSimulator
+from halo_simulator_server.protocol import EpisodeRequest
+from halo_simulator_server.server import state_digest
+request = EpisodeRequest(
+    episode_id="hash-seed", task="TurnOnSinkFaucet", scene_split="target", seed=0, horizon=10,
+    cameras=("robot0_eye_in_hand",), image_height=16, image_width=16, scene=None,
+    state_keys=("robot0_base_pos",), record_video=False,
+)
+simulator = RoboCasaSimulator(request, video_dir=None)
+started = simulator.start(request)
+regions = [cfg.get("reset_region") for cfg in started.scene.get("object_cfgs", [])]
+print(json.dumps({"digest": state_digest(started.initial_state), "regions": regions}, default=str))
+"""
+
+
+def test_two_processes_with_different_hash_seeds_place_a_left_right_task_alike():
+    """Set order follows the hash seed and the heap; the start, objects included, must not."""
+
+    def start(hash_seed: str) -> subprocess.Popen:
+        return subprocess.Popen(
+            [sys.executable, "-c", _START_IN_A_FRESH_PROCESS],
+            stdout=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "PYTHONHASHSEED": hash_seed},
+        )
+
+    runs = [start(seed) for seed in ("0", "3")]
+    starts = []
+    for run in runs:
+        out, _ = run.communicate(timeout=1200)
+        assert run.returncode == 0
+        starts.append(json.loads(out.strip().splitlines()[-1]))
+    assert starts[0]["regions"] == starts[1]["regions"]
+    assert starts[0]["digest"] == starts[1]["digest"]
