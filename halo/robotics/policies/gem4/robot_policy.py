@@ -21,6 +21,19 @@ GEM4_WRIST_CAMERA = "robot0_eye_in_hand"
 _FRAME_KEYS = ("scene_image", "wrist_image")
 
 
+def gem4_sample_record(raw: dict[str, Any], fingerprints: PolicyFingerprints | None) -> dict[str, Any]:
+    """What an output keeps of a GEM-4 worker's ``raw`` answer: the normalized chunk as ``policy_actions``, and
+    ``raw["log_probs"]``, its per-element log-densities when sampled, as ``action_log_probs`` beside the
+    ``fingerprints`` of what sampled it: what an update rescores."""
+    if raw.get("log_probs") is None:
+        return {"policy_actions": tuple(tuple(float(v) for v in row) for row in raw["actions"])}
+    return {
+        "policy_actions": tuple(tuple(float(v) for v in row) for row in raw["actions"]),
+        "action_log_probs": tuple(tuple(float(v) for v in row) for row in raw["log_probs"]),
+        "fingerprints": fingerprints,
+    }
+
+
 class Gem4RobotPolicy(RobotPolicyBase):
     """``action_bounds`` and ``proprio_bounds`` are the q01/q99 statistics the policy was trained with, and
     ``fingerprints``, recorded on every sampled output, name the weights, processor and statistics it samples with. A
@@ -109,15 +122,8 @@ class Gem4RobotPolicy(RobotPolicyBase):
         return {}
 
     def _sample_record(self, raw: dict[str, Any], sampling: dict[str, Any]) -> dict[str, Any]:
-        """The normalized chunk as ``policy_actions``, and ``raw["log_probs"]``, its per-element log-densities when
-        sampled, as ``action_log_probs`` beside the policy's ``fingerprints``: what an update rescores."""
-        if raw.get("log_probs") is None:
-            return {"policy_actions": tuple(tuple(float(v) for v in row) for row in raw["actions"])}
-        return {
-            "policy_actions": tuple(tuple(float(v) for v in row) for row in raw["actions"]),
-            "action_log_probs": tuple(tuple(float(v) for v in row) for row in raw["log_probs"]),
-            "fingerprints": self.fingerprints,
-        }
+        """:func:`gem4_sample_record` of ``raw`` with the policy's ``fingerprints``."""
+        return gem4_sample_record(raw, self.fingerprints)
 
     def _robot_actions(self, actions: torch.Tensor) -> torch.Tensor:
         """PandaOmron's actions ``[..., 12]`` for the policy's denormalized ones: on RoboCasa's row, the same."""

@@ -249,9 +249,16 @@ decoding, as upstream's evaluation (`LIBEROSimRobot` and `XVLAAdapterPolicy`) do
 - State: `lerobot_libero_state`, the served world-frame eef position with no offset, then BOUNDS_Q99 with the release's
   proprio statistics.
 - Instruction: the benchmark's language as the server reports it.
-- Action: the release's 8-step mean chunk denormalized with its action statistics, the gripper turned into LIBERO's
+- Action: the release's 8-step chunk denormalized with its action statistics, the gripper turned into LIBERO's
   command by `libero_gripper_command`. Upstream runs each chunk whole before it decides again, as a cohort frozen with
-  `--executed-steps 8`, the release's `action_chunk_len`, or none does. Temperature 0 only; a sampled chunk raises.
+  `--executed-steps 8`, the release's `action_chunk_len`, or none does.
+- Sampling: temperature is a mode, as on RoboCasa's row ([RL → Exploration](rl.md#exploration)): 0 decodes the mean
+  chunk, as upstream's evaluation does, and 1 draws from the Gaussian at the exploration standard deviation
+  `--gem4-action-std` sets, every sampling forward at `--gem4-batch-size` rows. A draw keeps `policy_actions`, their
+  per-element log-densities and the release's `gem4_fingerprints`, and every rollout the worker's `gem4_numerics`.
+  `gem4_update_rows` rebuilds a decision's LIBERO payload, and `Gem4UpdateCollator` with `build_batch` set to the
+  binding's `build_gem4_libero_batch` collates it as the worker built it, so `Gem4GaussianEvaluator` scores a draw at
+  log-ratio 0 against the behavior densities. The LIBERO adapter on RoboCasa still decodes the mean chunk only.
 
 `LiberoRelease` reads any LIBERO suite's release and refuses one whose `meta.json` names another data layout than one
 suite's `libero_rlds` set (its two cameras, 8-D state and 7-D action). `load_gem4_native_libero_policy` loads the

@@ -293,7 +293,13 @@ def _load_policy(
         )
     if policy_class is Gem4NativeLiberoPolicy:
         return load_gem4_native_libero_policy(
-            args.model, store.images, device=args.device, policy_version=args.policy_version
+            args.model,
+            store.images,
+            device=args.device,
+            policy_version=args.policy_version,
+            fp32_action_decoder=args.gem4_fp32_action_decoder,
+            action_std=sampling.get("action_std"),
+            **({} if args.gem4_batch_size is None else {"max_batch": args.gem4_batch_size}),
         )
     if policy_class is Gem4LiberoPolicy:
         return load_gem4_libero_policy(
@@ -349,18 +355,19 @@ def _reject_gem4_flags(
     specs: list[EpisodeSpec],
     settings: RolloutSettings,
 ) -> None:
-    """Raises, before any model loads, for GEM-4 flags this run cannot honour: adapter, camera and sampling-forward
-    flags off GEM-4's RoboCasa row, the orientation flag off the LIBERO adapter, a LIBERO release (on LIBERO or through
-    the adapter) beside bounds, a checkpoint other than the release, a revision or sampling, a temperature other than 0
-    or 1, an exploration std off temperature 1, and a camera some episode does not render."""
+    """Raises, before any model loads, for GEM-4 flags this run cannot honour: adapter and camera flags off GEM-4,
+    sampling-forward flags off GEM-4's RoboCasa row and native LIBERO, the orientation flag off the LIBERO adapter, a
+    LIBERO release (on LIBERO or through the adapter) beside bounds, a checkpoint other than the release or a revision,
+    sampling through the adapter, a temperature other than 0 or 1, an exploration std off temperature 1, and a camera
+    some episode does not render."""
     libero_release = policy_class in (Gem4LiberoPolicy, Gem4NativeLiberoPolicy)
     if args.policy != "gem4" and args.gem4_adapter is not None:
         raise SystemExit("--gem4-adapter chooses how a GEM-4 policy reads the robot; give --policy gem4")
     sampling_flags = args.gem4_batch_size is not None or args.gem4_fp32_action_decoder or args.gem4_action_std
-    if policy_class is not Gem4RobotPolicy and sampling_flags:
+    if policy_class not in (Gem4RobotPolicy, Gem4NativeLiberoPolicy) and sampling_flags:
         raise SystemExit(
             "--gem4-batch-size, --gem4-fp32-action-decoder and --gem4-action-std set how a GEM-4 policy samples on "
-            "RoboCasa's row; give --policy gem4 on RoboCasa with --gem4-adapter robocasa"
+            "RoboCasa's row or native LIBERO; give --policy gem4 there, without --gem4-adapter libero"
         )
     if policy_class not in (Gem4RobotPolicy, Gem4LiberoPolicy) and args.gem4_scene_camera is not None:
         raise SystemExit(
@@ -396,10 +403,10 @@ def _reject_gem4_flags(
                 f"{policy_class.__name__} loads the release directory {args.model} as it is, and --revision names a "
                 "Hub commit; drop --revision"
             )
-        if settings.sampling.get("temperature", 0.0) > 0:
+        if policy_class is Gem4LiberoPolicy and settings.sampling.get("temperature", 0.0) > 0:
             raise SystemExit(
-                f"{policy_class.__name__} decodes the release's mean chunk; this run samples at {settings.sampling}. "
-                "Give --temperature 0, or a cohort frozen at temperature 0."
+                f"the LIBERO adapter decodes the release's mean chunk; this run samples at {settings.sampling}. Give "
+                "--temperature 0, or a cohort frozen at temperature 0."
             )
     temperature = settings.sampling.get("temperature", 0.0)
     if temperature not in (0, 1):

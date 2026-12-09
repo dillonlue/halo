@@ -2,6 +2,7 @@
 recorded digest, the chunk as sampled in the policy's normalized space with its recorded log-densities, and which of
 its steps the environment executed, and the value-only row of the observation a rollout stopped on."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,7 +10,7 @@ import torch
 from transformers import PreTrainedTokenizerBase
 
 from halo.robotics.policies.gem4.processing import build_gem4_batch
-from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
+from halo.robotics.policies.policy_base import RobotPolicyBase
 from halo.robotics.rl.recorded_likelihoods import prepare_after_last_step, prepare_recorded
 from halo.robotics.schema import RobotTrajectory
 
@@ -17,9 +18,10 @@ from halo.robotics.schema import RobotTrajectory
 UPDATE_TARGETS = ("old_log_probs", "old_means", "old_log_std", "advantages", "returns", "old_values", "unit_weight")
 
 
-def gem4_update_rows(trajectory: RobotTrajectory, policy: Gem4RobotPolicy, *, policy_version: int) -> list[dict]:
-    """One row per sampled decision. ``decisions_to_end`` counts the decisions after this one, so GAE can order a
-    rollout's rows. Raises on a decision another policy version sampled, or one recorded without its sample."""
+def gem4_update_rows(trajectory: RobotTrajectory, policy: RobotPolicyBase, *, policy_version: int) -> list[dict]:
+    """One row per sampled decision of a GEM-4 binding ``policy`` (RoboCasa's row or native LIBERO), its payload as
+    ``policy`` prepares it. ``decisions_to_end`` counts the decisions after this one, so GAE can order a rollout's
+    rows. Raises on a decision another policy version sampled, or one recorded without its sample."""
     rows = []
     for decision in trajectory.decisions:
         output = decision.output
@@ -46,7 +48,7 @@ def gem4_update_rows(trajectory: RobotTrajectory, policy: Gem4RobotPolicy, *, po
     return rows
 
 
-def gem4_bootstrap_row(trajectory: RobotTrajectory, policy: Gem4RobotPolicy) -> dict:
+def gem4_bootstrap_row(trajectory: RobotTrajectory, policy: RobotPolicyBase) -> dict:
     """The policy's input at the observation the rollout stopped on, after its last executed step, beside a chunk of
     zeros none of whose steps ran: a row the policy's value is read from and no ratio is taken over."""
     chunk = trajectory.decisions[-1].output.policy_actions
@@ -61,16 +63,18 @@ def gem4_bootstrap_row(trajectory: RobotTrajectory, policy: Gem4RobotPolicy) -> 
 
 @dataclass(frozen=True)
 class Gem4UpdateCollator:
-    """Stacks update rows into GEM-4's forward inputs through :func:`build_gem4_batch`, the builder the inference
-    worker uses, plus the recorded sample, the worker's log-densities of it, the executed-step mask and whatever the
-    trainer attached. With ``batch_size`` set, a short batch is padded to it with copies of its last row that execute
-    no step, the shape the worker sampled at; ``row_mask`` marks the real rows. ``element_mask`` ``[B, T, D]`` marks
-    the executed steps' elements in the dimensions ``scored_dims`` keeps, every dimension when it is None."""
+    """Stacks update rows into GEM-4's forward inputs through ``build_batch(tokenizer, rows, prompt_max_len)``, the
+    builder the inference worker uses (by default :func:`build_gem4_batch`, RoboCasa's), plus the recorded sample, the
+    worker's log-densities of it, the executed-step mask and whatever the trainer attached. With ``batch_size`` set, a
+    short batch is padded to it with copies of its last row that execute no step, the shape the worker sampled at;
+    ``row_mask`` marks the real rows. ``element_mask`` ``[B, T, D]`` marks the executed steps' elements in the
+    dimensions ``scored_dims`` keeps, every dimension when it is None."""
 
     tokenizer: PreTrainedTokenizerBase
     prompt_max_len: int
     batch_size: int | None = None
     scored_dims: tuple[bool, ...] | None = None
+    build_batch: Callable[..., dict[str, torch.Tensor]] = build_gem4_batch
 
     def __call__(self, rows: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
         real = len(rows)
@@ -79,7 +83,7 @@ class Gem4UpdateCollator:
                 raise ValueError(f"Gem4UpdateCollator pads to batch_size={self.batch_size}, got {real} rows")
             padding = {**rows[-1], "action_mask": [False] * len(rows[-1]["action_mask"])}
             rows = rows + [padding] * (self.batch_size - real)
-        batch = build_gem4_batch(self.tokenizer, rows, self.prompt_max_len)
+        batch = self.build_batch(self.tokenizer, rows, self.prompt_max_len)
         batch["policy_actions"] = torch.tensor([row["policy_actions"] for row in rows], dtype=torch.float32)
         batch["rollout_log_probs"] = torch.tensor([row["rollout_log_probs"] for row in rows], dtype=torch.float32)
         batch["action_mask"] = torch.tensor([row["action_mask"] for row in rows], dtype=torch.bool)

@@ -1,10 +1,12 @@
 """GEM-4's LIBERO releases on native LIBERO: the release read from its meta.json, of any suite and refused on another
 data layout; agentview and the wrist frame each turned as LIBERO's datasets turned the render and resized as upstream's
 evaluation does; LeRobot's 8-D state in the world frame, its axis-angle from the served quaternion, normalized with the
-release's statistics; the 7-D mean chunk denormalized with the gripper as upstream commands it; each chunk run whole;
+release's statistics; the 7-D chunk denormalized with the gripper as upstream commands it; each chunk run whole;
 collect_rollouts.py picking the binding from the simulator a cohort or split names and refusing what it cannot run."""
 
+import asyncio
 import dataclasses
+import functools
 import json
 import math
 
@@ -12,27 +14,37 @@ import numpy as np
 import pytest
 import torch
 
+from halo.configs.continuous_policy import ContinuousPolicyConfig
+from halo.distributed.parallelism_config import ParallelismConfig
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.evaluation.cohorts import read_cohort
 from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_CAMERAS, LIBERO_SCENE_CAMERA, LIBERO_WRIST_CAMERA
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
+from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, build_gem4_libero_batch
 from halo.robotics.policies.gem4.normalization import BoundsQ99, normalize
+from halo.robotics.policies.gem4.processing import Gem4Rows
+from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.smolvla.libero import SmolVLALiberoPolicy
+from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator
+from halo.robotics.rl.gem4_update_rows import Gem4UpdateCollator, gem4_update_rows
+from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_loading import load_gem4_native_libero_policy
+from halo.robotics.rollouts.policy_workers import Gem4ModelWorker
 from halo.robotics.schema import RobotObservation
+from halo.trainers.continuous_policy.trainer import ContinuousPolicyTrainer
 from tests.common.gem4_libero_evaluation import (
     pooled_pixels,
     synthetic_libero_render,
     upstream_eval_pixels,
     upstream_gripper_command,
 )
-from tests.common.gem4_policy import PROMPT_WORDS, patch_tiny_release_loads, write_release_dir
+from tests.common.gem4_policy import PROMPT_WORDS, libero_tiny_gem4_config, patch_tiny_release_loads, write_release_dir
 from tests.common.repo import REPO_ROOT, load_script_module
-from tests.common.simulator_servers import LIBERO_FAKE
+from tests.common.simulator_servers import LIBERO, LIBERO_FAKE
 from tests.common.tiny_models import word_level_tokenizer
 
 COLLECT = load_script_module("scripts/robocasa/collect_rollouts.py")
@@ -67,6 +79,8 @@ SPATIAL_META = {
     },
 }
 SIZE = 32
+# The worker's sampling batch, the update's per-device batch.
+BATCH = 4
 # Upstream's LIBEROSimRobot and XVLAAdapterPolicy on LIBERO-Object's release, run in upstream's environment by
 # tests/gpu/models/gem4_libero_upstream_reference.py --synthetic: states native LIBERO served at five starts (four
 # LIBERO-Spatial, one LIBERO-Object), stand-in renders, and a fixed normalized chunk decoded.
@@ -217,8 +231,11 @@ def test_the_mean_chunk_denormalizes_with_the_release_statistics_and_commands_th
     np.testing.assert_array_equal(chunk[:, 6], upstream_gripper_command(np.asarray(grippers, dtype=np.float32)))
     np.testing.assert_array_equal(chunk[:, 6], [-1, -1, -1, -1, 1, 1, 1, 1])
     assert output.policy_actions is None and output.action_log_probs is None
-    with pytest.raises(ValueError, match="mean chunk"):
-        binding.interpret(None, {**raw, "log_probs": raw["actions"]}, policy_version=0, sampling={"temperature": 1.0})
+    sampled = binding.interpret(
+        None, {**raw, "log_probs": raw["actions"]}, policy_version=0, sampling={"temperature": 1.0}
+    )
+    assert sampled.action_chunk == output.action_chunk and sampled.trace_kind == "gaussian"
+    assert sampled.policy_actions == tuple(tuple(row) for row in raw["actions"])
 
 
 def test_the_binding_records_its_release_suite_and_reads_libero_s_cameras(store):
@@ -262,6 +279,85 @@ def test_the_binding_feeds_and_decodes_the_release_as_upstream_s_libero_evaluati
         None, {"actions": UPSTREAM["stub_chunk"]}, policy_version=0, sampling={"temperature": 0}
     )
     assert np.array_equal(np.asarray(output.action_chunk, dtype=np.float32), np.asarray(case["actions"], np.float32))
+
+
+def test_a_sampled_native_decision_rescores_at_ratio_one_through_the_update_rows(store, tmp_path):
+    """At temperature 1 and a fixed exploration std, every sampling forward holds the worker's batch, a decision keeps
+    its draw, log-densities and fingerprints, and every rollout the worker's numerics. The decisions' update rows,
+    rebuilt from the binding's LIBERO payloads and collated through the worker's builder at its batch, score as drawn:
+    log-ratio 0 under the behavior denominator, and a first trainer step at ratio 1."""
+    torch.manual_seed(0)
+    model, tokenizer = Gem4Policy(libero_tiny_gem4_config()).eval(), word_level_tokenizer(PROMPT_WORDS)
+    model.set_action_std(0.2)
+    release = LiberoRelease.from_meta(SPATIAL_META)
+    build_batch = functools.partial(build_gem4_libero_batch, release=release)
+    binding = Gem4NativeLiberoPolicy(
+        "gem4:tiny",
+        store.images,
+        release=release,
+        fingerprints=gem4_fingerprints(model, tokenizer, release.action_bounds, release.proprio_bounds),
+    )
+    worker = Gem4ModelWorker(model, tokenizer, policy_version=0, max_batch=BATCH, build_batch=build_batch)
+    rows_seen = []
+    model.register_forward_pre_hook(
+        lambda _m, _a, kwargs: rows_seen.append(len(kwargs["domain_id"])), with_kwargs=True
+    )
+    sampling = {"temperature": 1.0, "action_std": 0.2}
+    episode = LIBERO.episode(seed=2, horizon=10, image_height=SIZE, image_width=SIZE)
+
+    async def collect():
+        async with LIBERO.pool(store.root / "images", launch=LIBERO.launch(num_workers=2)) as pool:
+            try:
+                settings = RolloutSettings(sampling=sampling, executed_steps=4)
+                return await collect_rollouts(pool, [episode, episode], binding, worker, settings)
+            finally:
+                await worker.close()
+
+    trajectories = asyncio.run(collect())
+    assert set(rows_seen) == {BATCH}
+    rows = []
+    for index, trajectory in enumerate(trajectories):
+        assert trajectory.provenance["inference"] == gem4_numerics(model, batch_size=BATCH)
+        for decision in trajectory.decisions:
+            assert decision.output.trace_kind == "gaussian" and decision.output.fingerprints == binding.fingerprints
+        decision_rows = gem4_update_rows(trajectory, binding, policy_version=0)
+        for row in decision_rows:
+            row["advantages"] = 1.0 if index == 0 else -1.0
+        rows += decision_rows
+    collator = Gem4UpdateCollator(tokenizer, model.config.prompt_max_len, batch_size=BATCH, build_batch=build_batch)
+    for start in range(0, len(rows), BATCH):
+        with torch.no_grad():
+            evaluation = Gem4GaussianEvaluator().evaluate(
+                model, collator(rows[start : start + BATCH]), level="element", with_values=False
+            )
+        assert torch.equal(evaluation.log_ratios("behavior"), torch.zeros_like(evaluation.log_ratios("behavior")))
+    config = ContinuousPolicyConfig(
+        output_dir=str(tmp_path / "run"),
+        use_cpu=True,
+        bf16=False,
+        per_device_train_batch_size=BATCH,
+        max_steps=1,
+        logging_steps=1,
+        learning_rate=1e-6,
+        lr_scheduler_type="constant",
+        save_strategy="no",
+        dataloader_num_workers=0,
+        report_to="none",
+        disable_tqdm=True,
+        seed=0,
+    )
+    trainer = ContinuousPolicyTrainer(
+        model=model,
+        args=config,
+        train_dataset=Gem4Rows(rows),
+        processing_class=tokenizer,
+        data_collator=collator,
+        parallelism_config=ParallelismConfig(),
+        evaluator=Gem4GaussianEvaluator(),
+    )
+    trainer.train()
+    logged = trainer.state.log_history[0]
+    assert logged["ratio"] == pytest.approx(1.0, abs=1e-6) and logged["rollout_gap"] == pytest.approx(0.0, abs=1e-6)
 
 
 def _cohort_flags(url, out, *extra):
@@ -314,9 +410,17 @@ def test_load_refuses_a_directory_that_is_not_a_release_before_weights_load(monk
         load_gem4_native_libero_policy(str(multidomain), store.images, device="cpu")
     assert loads == [], "a refused release loaded its weights"
     policy, worker = load_gem4_native_libero_policy(
-        str(write_release_dir(tmp_path / "spatial", SPATIAL_META)), store.images, device="cpu"
+        str(write_release_dir(tmp_path / "spatial", SPATIAL_META)),
+        store.images,
+        device="cpu",
+        action_std=0.2,
+        max_batch=3,
     )
     assert type(policy) is Gem4NativeLiberoPolicy and worker.model.config.num_domains == 13
+    assert worker.model.holds_action_std(0.2) and worker.max_batch == 3
+    release = LiberoRelease.from_meta(SPATIAL_META)
+    expected = gem4_fingerprints(worker.model, worker.tokenizer, release.action_bounds, release.proprio_bounds)
+    assert policy.fingerprints == expected
 
 
 def _args(*flags):
@@ -349,11 +453,15 @@ _NATIVE = ("--policy", "gem4", "--scene-split", "libero_spatial", "--temperature
         ((*_NATIVE, "--gem4-adapter", "libero"), "runs natively"),
         ((*_NATIVE, "--gem4-adapter", "robocasa"), "runs natively"),
         (("--policy", "chat", "--scene-split", "libero_spatial"), "no binding to halo-libero"),
-        (("--policy", "gem4", "--scene-split", "libero_spatial", "--temperature", "1"), "mean chunk"),
+        (("--policy", "gem4", "--scene-split", "libero_spatial", "--temperature", "0.5"), "would scale neither"),
+        ((*_NATIVE, "--gem4-action-std", "0.2"), "needs --temperature 1"),
         ((*_NATIVE, "--gem4-scene-camera", "robot0_eye_in_hand"), "on LIBERO it reads agentview"),
         ((*_NATIVE, "--gem4-scene-orientation", "none"), "give --gem4-adapter libero"),
         ((*_NATIVE, "--gem4-bounds", "bounds.json"), "drop --gem4-bounds"),
-        ((*_NATIVE, "--gem4-batch-size", "4"), "on RoboCasa"),
+        (
+            ("--policy", "gem4", "--scene-split", "target", "--gem4-adapter", "libero", "--gem4-action-std", "0.2"),
+            "without --gem4-adapter libero",
+        ),
         ((*_NATIVE, "--revision", "f98b2d62"), "drop --revision"),
         ((*_NATIVE, "--model", "unloaded"), "not the release's directory"),
     ],

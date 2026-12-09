@@ -211,13 +211,22 @@ def load_gem4_libero_policy(
 
 
 def load_gem4_native_libero_policy(
-    release_dir: str, images: ImageStore, *, device: str, policy_version: int = 0, max_batch: int = 8
+    release_dir: str,
+    images: ImageStore,
+    *,
+    device: str,
+    policy_version: int = 0,
+    max_batch: int = 8,
+    fp32_action_decoder: bool = False,
+    action_std: float | None = None,
 ) -> tuple[Gem4NativeLiberoPolicy, Gem4ModelWorker]:
     """A LIBERO release of any suite on native LIBERO, on the domain row and statistics its ``meta.json`` names, its
-    worker building the model's inputs from LIBERO's shared payload. Raises, before any weight loads, for anything but
-    a release's own directory and for a release trained on other cameras, state or actions than one LIBERO suite's."""
+    worker building the model's inputs from LIBERO's shared payload, every sampling forward at ``max_batch`` rows.
+    ``fp32_action_decoder`` turns the fp32 action decoders on, and ``action_std`` sets the standard deviation every
+    action dimension samples at, None keeping the release's; the policy records the fingerprints of what it loaded on
+    every sampled output. Raises, before any weight loads, for anything but a release's own directory and for a release
+    trained on other cameras, state or actions than one LIBERO suite's."""
     release = _read_libero_release(release_dir)
-    policy = Gem4NativeLiberoPolicy(f"gem4:{release_dir}", images, release=release)
     worker = _load_libero_release_worker(
         release_dir,
         device=device,
@@ -225,7 +234,12 @@ def load_gem4_native_libero_policy(
         max_batch=max_batch,
         build_batch=functools.partial(build_gem4_libero_batch, release=release),
     )
-    return policy, worker
+    if action_std is not None:
+        worker.model.set_action_std(action_std)
+    if fp32_action_decoder:
+        worker.model.config.fp32_action_decoder = True
+    fingerprints = gem4_fingerprints(worker.model, worker.tokenizer, release.action_bounds, release.proprio_bounds)
+    return Gem4NativeLiberoPolicy(f"gem4:{release_dir}", images, release=release, fingerprints=fingerprints), worker
 
 
 def load_smolvla_libero_policy(
