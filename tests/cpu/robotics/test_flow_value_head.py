@@ -312,8 +312,9 @@ def test_the_experts_value_reads_its_unmasked_features_and_its_proprio():
 
 @pytest.mark.parametrize("name", POLICIES)
 def test_evaluate_flow_rows_values_each_decision_of_either_policy(name):
-    """A padding decision is valued like any row and masked by ``unit_mask.any(dim=1)``; a masked value loss trains
-    the head and the rescored log-densities the velocity, the values through one call of the module."""
+    """A padding decision is valued like any row and masked by ``decision_mask``, and none of its transitions counts;
+    a masked value loss trains the head and the rescored log-densities the velocity, the values through one call of
+    the module."""
     policy, observations = _policy(name)
     batch = _flow_batch(policy, observations, 5, 0)
     batch["decision_mask"][-1] = False
@@ -321,11 +322,12 @@ def test_evaluate_flow_rows_values_each_decision_of_either_policy(name):
     values = evaluation.values
     assert values.dtype == torch.float32 and values.shape == (_rows(observations),)
     assert torch.equal(values.detach(), _values(policy, observations))
-    assert torch.equal(evaluation.log_ratios(), torch.zeros_like(evaluation.log_probs))
-    counted = evaluation.unit_mask.any(dim=1)
+    assert torch.equal(evaluation.log_ratios("behavior"), torch.zeros_like(evaluation.log_probs[..., 0]))
+    counted = evaluation.decision_mask
     assert counted.tolist() == [True] * (len(counted) - 1) + [False]
+    assert torch.equal(evaluation.unit_mask.any(dim=1), counted)
     value_loss = torch.where(counted, (values - 1.0).square(), 0.0).sum()
-    (value_loss - evaluation.log_probs[evaluation.unit_mask].sum()).backward()
+    (value_loss - evaluation.log_probs[evaluation.term_mask].sum()).backward()
     assert policy.value_head.mlp[0].weight.grad.abs().sum() > 0
     velocity_head = policy.action_out_proj if name == "smolvla" else policy.expert.velocity_proj
     assert velocity_head.weight.grad.abs().sum() > 0
@@ -428,7 +430,7 @@ def test_neither_the_value_head_nor_the_hidden_states_it_reads_move_smolvlas_vel
     built.load_state_dict(policy.state_dict())
     for scored in (_sampled_and_rescored(policy, inputs), _sampled_and_rescored(built, inputs)):
         assert all(torch.equal(a, b) for a, b in zip(before, scored, strict=True))
-    assert torch.equal(evaluate_flow_rows(built, batch, **_scoring()).log_ratios(), torch.zeros(2, 4))
+    assert torch.equal(evaluate_flow_rows(built, batch, **_scoring()).log_ratios("behavior"), torch.zeros(2, 4))
 
 
 @pytest.mark.parametrize("name", POLICIES)

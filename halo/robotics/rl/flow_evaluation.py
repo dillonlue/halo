@@ -97,10 +97,11 @@ def evaluate_flow_rows(
     fingerprints: PolicyFingerprints,
     with_values: bool = False,
 ) -> PolicyEvaluation:
-    """The recorded transitions of a :class:`FlowUpdateCollator` batch scored under ``policy``: ``log_probs [N, K]``
-    carrying the policy's gradient, the rows' ``rollout_log_probs`` as the behavior log-densities, every transition of
-    a real decision unmasked and every padding decision masked, and under ``with_values`` the critic's value of each
-    pre-action state. ``fingerprints`` names the files the policy being trained was loaded from.
+    """The recorded transitions of a :class:`FlowUpdateCollator` batch scored under ``policy``, one unit of one term
+    per transition: ``log_probs [N, K, 1]`` carrying the policy's gradient, the rows' ``rollout_log_probs`` as the
+    behavior log-densities, every transition of a real decision counted and every padding decision masked, and under
+    ``with_values`` the critic's value of each pre-action state. ``fingerprints`` names the files the policy being
+    trained was loaded from.
 
     ``policy`` is the module a wrap such as FSDP2 shards in place: a
     :class:`~halo.robotics.policies.flow_policy.FlowPolicy`, with ``state_values`` beside it under ``with_values``,
@@ -139,10 +140,11 @@ def evaluate_flow_rows(
                 )
             return predicted
 
-        log_probs = rescore_flow_trace(velocity, trace, schedule)
+        log_probs = rescore_flow_trace(velocity, trace, schedule)[..., None]
     return PolicyEvaluation(
         log_probs=log_probs,
-        behavior_log_probs=batch["rollout_log_probs"],
-        unit_mask=batch["decision_mask"][:, None].expand_as(log_probs),
+        behavior_log_probs=batch["rollout_log_probs"][..., None],
+        term_mask=batch["decision_mask"][:, None, None].expand_as(log_probs),
+        decision_mask=batch["decision_mask"],
         values=values,
     )

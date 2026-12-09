@@ -1,39 +1,40 @@
-"""The continuous-action policy update over recorded rollouts: PPO's clipped surrogate on the ratio of a sampled action
-chunk's log-density, with GRPO's group-relative advantages or PPO's GAE and a clipped value loss, after RLinf's
-embodied PPO and GRPO (rlinf/algorithms/losses.py)."""
+"""The continuous-action policy update over recorded rollouts: each batch scored through the policy's evaluator and
+trained on the clipped objective of :mod:`~halo.trainers.continuous_policy.objective`, with GRPO's group-relative
+advantages or PPO's GAE, behind a behavior snapshot frozen before the first step and a step verdict every rank
+agrees."""
 
 import logging
 import math
 import os
 import types
 import weakref
-from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
 import torch
 import torch.distributed as dist
-import torch.nn.functional as F
 from torch import nn
 from torch.utils.data import Dataset
 from transformers import PreTrainedConfig, PreTrainedModel, PreTrainedTokenizerBase, Trainer
 from transformers.trainer_callback import TrainerCallback
 from transformers.trainer_utils import SaveStrategy
 
-from halo.configs.continuous_policy import ContinuousPolicyConfig, LogprobLevel
+from halo.configs.continuous_policy import ContinuousPolicyConfig
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.optimizers.param_groups import split_param_groups
-from halo.robotics.policies.gem4.action_distribution import gaussian_kl, gaussian_log_density
+from halo.robotics.rl.policy_evaluation import PolicyEvaluation, PolicyEvaluatorBase
 from halo.runtime.collectives import collective_device
 from halo.runtime.consensus import reject_across_ranks
 from halo.runtime.dtensor import materialize_dtensor
 from halo.runtime.ranks import is_global_main_process, is_multi_rank_run
 from halo.trainers.continuous_policy.behavior_snapshot import (
+    TARGET_FIELDS,
     build_behavior_snapshot,
     restore_behavior_snapshot,
     save_behavior_snapshot,
     snapshot_settings,
 )
+from halo.trainers.continuous_policy.objective import clipped_policy_objective, trajectory_unit_weights
 from halo.trainers.continuous_policy.value_targets import attach_value_targets
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
 from halo.trainers.metrics.stored_metrics import StoredMetricsMixin
@@ -42,73 +43,6 @@ logger = logging.getLogger(__name__)
 
 # torch's dropout modules: a training forward through any with p above 0 draws a new mask.
 _DROPOUT_MODULES = (nn.Dropout, nn.Dropout1d, nn.Dropout2d, nn.Dropout3d, nn.AlphaDropout, nn.FeatureAlphaDropout)
-
-# Batch fields the update reads; every other field of a batch is an input of the policy's forward.
-UPDATE_FIELDS = (
-    "policy_actions",
-    "rollout_log_probs",
-    "old_log_probs",
-    "old_means",
-    "old_log_std",
-    "action_mask",
-    "element_mask",
-    "row_mask",
-    "unit_weight",
-    "advantages",
-    "returns",
-    "old_values",
-)
-
-
-def policy_forward_inputs(batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-    return {name: value for name, value in batch.items() if name not in UPDATE_FIELDS}
-
-
-def _unit_mask(elements: torch.Tensor, level: LogprobLevel) -> torch.Tensor:
-    """Which ``level`` units of the ``[B, T, D]`` scored ``elements`` hold at least one."""
-    if level == "element":
-        return elements
-    return elements.any(-1) if level == "action" else elements.flatten(1).any(-1)
-
-
-def _unit_sums(values: torch.Tensor, elements: torch.Tensor, level: LogprobLevel) -> torch.Tensor:
-    """``values`` ``[B, T, D]`` summed to one per ``level`` unit over the scored ``elements``. Every other value is
-    replaced by 0 before any sum, so a NaN or inf there reaches no unit."""
-    kept = torch.where(elements, values, torch.zeros((), dtype=values.dtype, device=values.device))
-    if level == "element":
-        return kept
-    return kept.sum(-1) if level == "action" else kept.flatten(1).sum(-1)
-
-
-def _clipped_surrogate(
-    ratio: torch.Tensor, advantages: torch.Tensor, low: float, high: float
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """PPO's ``max(-A r, -A clip(r, low, high))`` per unit, and where the clip holds its gradient at 0: a ratio past
-    ``high`` under a positive advantage, or under ``low`` under a negative one."""
-    surrogate = torch.maximum(-advantages * ratio, -advantages * ratio.clamp(low, high))
-    flat = ((advantages > 0) & (ratio > high)) | ((advantages < 0) & (ratio < low))
-    return surrogate, flat
-
-
-def trajectory_unit_weights(rows: list[dict[str, Any]], level: LogprobLevel) -> list[float]:
-    """Each row's unit weight under ``loss_reduction: trajectory``: the mean number of units per trajectory over its
-    own trajectory's, so the units of every trajectory weigh the same in total and a unit weighs 1 on average. A unit
-    is a row with an executed step at ``chunk`` level, and an executed step below it, where every step holds the same
-    elements."""
-    units = [int(any(row["action_mask"])) if level == "chunk" else sum(row["action_mask"]) for row in rows]
-    per_trajectory: Counter = Counter()
-    for row, count in zip(rows, units, strict=True):
-        per_trajectory[row["trajectory_index"]] += count
-    mean = sum(units) / len(per_trajectory)
-    return [
-        mean / per_trajectory[row["trajectory_index"]] if count else 0.0
-        for row, count in zip(rows, units, strict=True)
-    ]
-
-
-def _masked_mean(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-    weights = mask.to(values.dtype)
-    return (values * weights).sum() / weights.sum().clamp_min(1.0)
 
 
 def _largest(values: torch.Tensor) -> float:
@@ -152,16 +86,13 @@ def _reject_train_mode_noise(model: nn.Module) -> None:
 
 
 class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Trainer):
-    """Over rows of recorded decisions: the policy's forward inputs, the sample as drawn (``policy_actions``
-    ``[T, D]``), the inference worker's per-element log-densities of it (``rollout_log_probs``) and the executed steps
-    (``action_mask``). Under ``advantage_estimator: group`` a row carries its ``advantages``; under ``value`` it names
-    its rollout (``trajectory_index``), its place from the end (``decisions_to_end``), what each primitive step it
-    executed earned (``step_rewards``) and whether its rollout terminated (``terminated``), and each rollout its horizon
-    cut has a value-only row in ``value_bootstrap_rows``: the inputs of the observation it stopped on, under its
-    ``trajectory_index``. ``loss_reduction: trajectory`` reads ``trajectory_index`` too. A batch's ``element_mask``
-    ``[B, T, D]`` marks the elements every log-density covers and ``row_mask`` the rows that are not padding. The
-    policy's forward takes ``perturb_head_input`` and returns ``mean_actions`` and the Gaussian's ``action_log_std``,
-    and under the value estimator ``state_values`` from its ``value_head``."""
+    """Over rows of recorded decisions, each holding what ``evaluator`` scores it from: the policy's inputs, the
+    sample as drawn and the behavior policy's recorded log-densities of it. Under ``advantage_estimator: group`` a row
+    carries its ``advantages``; under ``value`` it names its rollout (``trajectory_index``), its place from the end
+    (``decisions_to_end``), what each primitive step it executed earned (``step_rewards``) and whether its rollout
+    terminated (``terminated``), and each rollout its horizon cut has a value-only row in ``value_bootstrap_rows``:
+    the inputs of the observation it stopped on, under its ``trajectory_index``. ``loss_reduction: trajectory`` reads
+    ``trajectory_index`` too. Under the value estimator the evaluator reads the policy's critic."""
 
     POLICY_GRADIENT_LOSS = True
     LOSS_IS_OWN_MEAN = True
@@ -180,13 +111,22 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         callbacks: list[TrainerCallback] | None = None,
         parallelism_config: ParallelismConfig = None,
         value_bootstrap_rows: Sequence[dict[str, Any]] = (),
+        *,
+        evaluator: PolicyEvaluatorBase,
         **kwargs,
     ):
+        if args.logprob_level not in evaluator.LOGPROB_LEVELS:
+            raise ValueError(
+                f"logprob_level={args.logprob_level!r} is no likelihood unit {type(evaluator).__name__} scores; it "
+                f"scores {list(evaluator.LOGPROB_LEVELS)}"
+            )
         dist_kwargs = self._init_distributed_config(
             kwargs, training_args=args, parallelism_config=parallelism_config, model=model
         )
         model = dist_kwargs.pop("model")
         _reject_train_mode_noise(model)
+        self.evaluator = evaluator
+        self._frozen_fields = (*evaluator.FROZEN_FIELDS, *TARGET_FIELDS)
         grouped = args.advantage_estimator == "group"
         needed = ("advantages",) if grouped else ("trajectory_index", "step_rewards", "terminated")
         if args.loss_reduction == "trajectory":
@@ -230,14 +170,18 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         settings = snapshot_settings(self.args)
         if resume_from_checkpoint is not None:
             source = os.path.dirname(os.path.abspath(resume_from_checkpoint))
-            restore_behavior_snapshot(rows, source, settings)
+            restore_behavior_snapshot(rows, source, settings, self._frozen_fields)
             if source != os.path.abspath(self.args.output_dir):
-                save_behavior_snapshot(self.args.output_dir, build_behavior_snapshot(rows, settings))
+                save_behavior_snapshot(
+                    self.args.output_dir, build_behavior_snapshot(rows, settings, self._frozen_fields)
+                )
         else:
             self._verify_behavior_parity(len(rows), *self._score_before_update(rows))
-            save_behavior_snapshot(self.args.output_dir, build_behavior_snapshot(rows, settings))
+            save_behavior_snapshot(self.args.output_dir, build_behavior_snapshot(rows, settings, self._frozen_fields))
         if self.args.loss_reduction == "trajectory":
-            for row, weight in zip(rows, trajectory_unit_weights(rows, self.args.logprob_level), strict=True):
+            units = [self.evaluator.row_units(row, self.args.logprob_level) for row in rows]
+            weights = trajectory_unit_weights(units, [row["trajectory_index"] for row in rows])
+            for row, weight in zip(rows, weights, strict=True):
                 row["unit_weight"] = weight
         return super()._inner_training_loop(batch_size, args, resume_from_checkpoint, trial, ignore_keys_for_eval)
 
@@ -247,106 +191,60 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         inputs: dict[str, torch.Tensor | Any],
         return_outputs: bool = False,
         num_items_in_batch: int | None = None,
-    ) -> torch.Tensor | tuple[torch.Tensor, Any]:
+    ) -> torch.Tensor | tuple[torch.Tensor, PolicyEvaluation]:
         """The clipped surrogate summed over this batch's units, plus the weighted value loss under the value estimator,
         each divided by the step's count over every rank when ``num_items_in_batch`` holds it
-        (:meth:`get_batch_samples`), else by this batch's own. The forward returns the Gaussian's mean and log
-        standard deviation, and the recorded sample is scored against them in fp32 outside it, where a sharded model's
-        cast of its inputs cannot round the sample; the forward drops the head's train-time input noise, so a sample
-        scores as it was drawn. Each unit's log-ratio is the sum of its elements' differences, masked before any sum
-        or exponent; a unit whose log-ratio is non-finite or past ``max_log_ratio`` enters no term, and
-        :meth:`_get_grad_norm` skips its step."""
+        (:meth:`get_batch_samples`), else by this batch's own, from the batch's evaluation
+        (:func:`~halo.trainers.continuous_policy.objective.clipped_policy_objective`). A unit whose log-ratio is
+        non-finite or past ``max_log_ratio`` enters no term, and :meth:`_get_grad_norm` skips its step."""
         args = self.args
-        level = args.logprob_level
-        outputs = model(**policy_forward_inputs(inputs), perturb_head_input=False)
-        mean, log_std = outputs.mean_actions.float(), outputs.action_log_std
-        elements, rows = inputs["element_mask"], inputs["row_mask"]
-        # A sample outside the scored elements enters no density, so a NaN there leaves every gradient finite.
-        actions = torch.where(elements, inputs["policy_actions"], torch.zeros_like(inputs["policy_actions"]))
-        scored = gaussian_log_density(actions, mean, log_std)
-        behavior, trainer_old = inputs["rollout_log_probs"].float(), inputs["old_log_probs"].float()
-        denominator = behavior if args.old_log_prob_source == "behavior" else trainer_old
-        units = _unit_mask(elements, level)
-        log_ratio = _unit_sums(scored - denominator, elements, level)
-        usable = units & torch.isfinite(log_ratio) & (log_ratio.abs() <= args.max_log_ratio)
-        log_ratio = torch.where(usable, log_ratio, torch.zeros_like(log_ratio))
-        ratio = log_ratio.exp()
-        advantages = inputs["advantages"].float().view(-1, *([1] * (ratio.dim() - 1)))
-        surrogate, flat = _clipped_surrogate(ratio, advantages, 1 - args.clip_epsilon_low, 1 + args.clip_epsilon_high)
-        gap = _unit_sums(trainer_old - behavior, elements, level)
-        if args.behavior_correction:
-            # Both densities are the snapshot's, so the weight carries no gradient.
-            surrogate = gap.exp() * surrogate
-        if args.loss_reduction == "trajectory":
-            surrogate = inputs["unit_weight"].float().view_as(advantages) * surrogate
+        evaluation = self.evaluator.evaluate(
+            model, inputs, level=args.logprob_level, with_values=args.advantage_estimator == "value"
+        )
+        units, decisions = self.evaluator.unit_mask(inputs, args.logprob_level), self.evaluator.decision_mask(inputs)
+        if not (torch.equal(evaluation.unit_mask, units) and torch.equal(evaluation.decision_mask, decisions)):
+            raise ValueError(
+                f"{type(self.evaluator).__name__} scored other units or decisions than its masks count for the "
+                "step's divisor; build each evaluation from the evaluator's own term_mask and decision_mask"
+            )
+        parts = clipped_policy_objective(evaluation, inputs, args)
         if num_items_in_batch is None:
-            unit_total, row_total, scale = float(units.sum()), float(rows.sum()), 1.0
+            unit_total = float(evaluation.unit_mask.sum())
+            row_total, scale = float(evaluation.decision_mask.sum()), 1.0
         else:
             unit_total, row_total = num_items_in_batch.tolist()
             # The training step divides each micro-batch's loss by the window's micro-batches, and FSDP2 averages
             # the gradients over the ranks; the scale undoes both, leaving the step's sum over its total.
             scale = self.current_gradient_accumulation_steps * self.parallelism_config.data_parallel_size
-        policy_loss = _masked_mean(surrogate, usable)
-        loss = torch.where(usable, surrogate, torch.zeros_like(surrogate)).sum() * scale / max(unit_total, 1.0)
-        approx_kl = ratio - 1 - log_ratio
-        kl = gaussian_kl(inputs["old_means"].float(), inputs["old_log_std"].float().unsqueeze(1), mean, log_std)
-        kept = ratio[usable].detach()
-        carrying = usable & ~flat & (advantages != 0)
-        levels = torch.tensor([0.01, 0.5, 0.99], device=ratio.device)
-        quantiles = torch.quantile(log_ratio[usable].detach(), levels) if kept.numel() else torch.zeros_like(levels)
-        # Read over the usable units alone: a micro-batch with none stores them with no weight, so they keep the same
-        # keys on every rank and count for nothing in the step's mean.
-        over_usable = {
-            "policy_loss": policy_loss.detach(),
-            "ratio": _masked_mean(ratio, usable).detach(),
-            "clip_fraction": _masked_mean(flat.float(), usable).detach(),
-            "approx_kl": _masked_mean(approx_kl, usable).detach(),
-            # A usable ratio is at least exp(-max_log_ratio), so the denominator is above 0.
-            "ess_fraction": kept.sum().square() / (kept.numel() * kept.square().sum())
-            if kept.numel()
-            else torch.ones((), device=ratio.device),
-            **dict(zip(("log_ratio_p01", "log_ratio_p50", "log_ratio_p99"), quantiles, strict=True)),
-        }
-        metrics = {
-            # Over every active unit: the means stay finite where a log-ratio is refused.
-            "analytic_kl": _masked_mean(_unit_sums(kl, elements, level), units).detach(),
-            "refused_units": (units & ~usable).sum().float(),
-            "rollout_gap": _masked_mean(gap.abs(), units).detach(),
-            "advantage": _masked_mean(inputs["advantages"].float(), rows),
-        }
-        counted = [(units & ~usable).sum(), carrying.sum(), (approx_kl * usable).sum().detach(), usable.sum()]
-        if args.advantage_estimator == "value":
-            values, returns = outputs.state_values.float(), inputs["returns"].float()
-            old_values = inputs["old_values"].float()
-            moved = old_values + (values - old_values).clamp(-args.value_clip, args.value_clip)
-            per_row = torch.maximum(
-                F.huber_loss(values, returns, reduction="none", delta=args.value_huber_delta),
-                F.huber_loss(moved, returns, reduction="none", delta=args.value_huber_delta),
-            )
-            value_loss = _masked_mean(per_row, rows)
-            row_sum = torch.where(rows, per_row, torch.zeros_like(per_row)).sum()
-            loss = loss + args.value_loss_coef * row_sum * scale / max(row_total, 1.0)
-            # Every real row's value carries a gradient to the value head.
-            counted[1] = counted[1] + rows.sum()
-            metrics |= {"value_loss": value_loss.detach(), "value": _masked_mean(values, rows).detach()}
-        self.store_metrics(metrics, train_eval="train")
-        self.store_metrics(over_usable, train_eval="train", rows=int(kept.numel() > 0))
+        loss = parts.policy_sum * scale / max(unit_total, 1.0)
+        if parts.value_sum is not None:
+            loss = loss + args.value_loss_coef * parts.value_sum * scale / max(row_total, 1.0)
+        self.store_metrics(parts.metrics, train_eval="train")
+        # A micro-batch with no usable unit stores these with no weight, so they keep the same keys on every rank and
+        # count for nothing in the step's mean.
+        self.store_metrics(parts.usable_metrics, train_eval="train", rows=parts.usable_weight)
         # Only a training step's micro-batches decide its verdict, not a scoring pass run without gradients.
         if torch.is_grad_enabled():
-            counts = torch.stack([value.double() for value in counted])
+            counts = parts.counts
             self._window_counts = counts if self._window_counts is None else self._window_counts + counts
-        return (loss, outputs) if return_outputs else loss
+        return (loss, evaluation) if return_outputs else loss
 
     def get_batch_samples(self, epoch_iterator, num_batches, device):
         """COLLECTIVE. The step's micro-batches, with ``num_items_in_batch`` the step's ratio units and real rows
         summed over every rank: what :meth:`compute_loss` divides by, so a step's loss is one mean over its units and
         rows however they split over micro-batches, gradient accumulation and ranks."""
         batch_samples, _ = super().get_batch_samples(epoch_iterator, num_batches, device)
+        return batch_samples, self._step_counts(batch_samples)
+
+    def _step_counts(self, batches: list[dict[str, Any]]) -> torch.Tensor:
+        """COLLECTIVE. The ratio units and real rows of ``batches``, as the evaluator's masks count them, summed over
+        every rank: fp64 ``[units, rows]``."""
         counts = torch.zeros(2, dtype=torch.float64)
-        for batch in batch_samples:
-            units = _unit_mask(batch["element_mask"], self.args.logprob_level)
-            counts += torch.tensor([float(units.sum()), float(batch["row_mask"].sum())], dtype=torch.float64)
-        return batch_samples, torch.tensor(_sum_across_ranks(counts), dtype=torch.float64)
+        for batch in batches:
+            units = self.evaluator.unit_mask(batch, self.args.logprob_level)
+            rows = self.evaluator.decision_mask(batch)
+            counts += torch.tensor([float(units.sum()), float(rows.sum())], dtype=torch.float64)
+        return torch.tensor(_sum_across_ranks(counts), dtype=torch.float64)
 
     def create_optimizer(self, model=None):
         """The toolkit's optimizer, the value head moved into groups of its own at ``value_learning_rate`` when that
@@ -450,38 +348,41 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
 
     @torch.no_grad()
     def _score_before_update(self, rows: list[dict[str, Any]]) -> tuple[float, float]:
-        """COLLECTIVE. Every rank runs every row, in order, through the wrapped model at training's batch shape and in
-        its mode: each sample's pre-update log-densities, which the parity gate holds against the worker's and
-        ``old_log_prob_source: trainer`` divides by, the means and log standard deviation the analytic KL reads, and
-        under the value estimator the values GAE reads. Returns the largest gap to the worker's log-densities per
-        scored element and per ratio unit."""
+        """COLLECTIVE. Every rank runs every row, in order, through the evaluator on the wrapped model at training's
+        batch shape and in its mode, and freezes on each row what the evaluator hands back: its pre-update
+        log-densities, which the parity gate holds against the worker's and ``old_log_prob_source: trainer`` divides
+        by, and what the analytic KL reads; under the value estimator, the values GAE reads. Returns the largest gap to
+        the worker's log-densities per counted term and per ratio unit."""
         args = self.args
         self.model.train()
-        size, values, element_gap, unit_gap = args.per_device_train_batch_size, [], 0.0, 0.0
+        with_values = args.advantage_estimator == "value"
+        size, values, term_gap, unit_gap = args.per_device_train_batch_size, [], 0.0, 0.0
         for start in range(0, len(rows), size):
             chunk = rows[start : start + size]
             batch = self._prepare_inputs(self.data_collator(chunk))
             with self.compute_loss_context_manager():
-                outputs = self.model(**policy_forward_inputs(batch), perturb_head_input=False)
-            actions = torch.where(
-                batch["element_mask"], batch["policy_actions"], torch.zeros_like(batch["policy_actions"])
-            )
-            scored = gaussian_log_density(actions, outputs.mean_actions, outputs.action_log_std)
-            gap = scored - batch["rollout_log_probs"].float()
-            elements = batch["element_mask"] & batch["row_mask"].view(-1, 1, 1)
-            element_gap = max(element_gap, _largest(gap.abs()[elements]))
-            unit_gap = max(
-                unit_gap,
-                _largest(
-                    _unit_sums(gap, elements, args.logprob_level).abs()[_unit_mask(elements, args.logprob_level)]
-                ),
-            )
-            log_std = outputs.action_log_std.float().tolist()
-            means = outputs.mean_actions[: len(chunk)].float().cpu()
-            for row, log_probs, mean in zip(chunk, scored[: len(chunk)].cpu(), means, strict=True):
-                row |= {"old_log_probs": log_probs.tolist(), "old_means": mean.tolist(), "old_log_std": log_std}
-            if args.advantage_estimator == "value":
-                values.extend(outputs.state_values[: len(chunk)].float().cpu().tolist())
+                evaluation, frozen = self.evaluator.score_before_update(
+                    self.model, batch, level=args.logprob_level, with_values=with_values
+                )
+            gap = evaluation.log_probs - evaluation.behavior_log_probs
+            term_gap = max(term_gap, _largest(gap.abs()[evaluation.term_mask]))
+            unit_gap = max(unit_gap, _largest(evaluation.unit_sums(gap).abs()[evaluation.unit_mask]))
+            counted = evaluation.unit_mask[: len(chunk)].any(-1).tolist()
+            for row, fields, has_unit in zip(chunk, frozen[: len(chunk)], counted, strict=True):
+                unknown = sorted(fields.keys() - set(self.evaluator.FROZEN_FIELDS))
+                if unknown:
+                    raise ValueError(
+                        f"{type(self.evaluator).__name__}.score_before_update froze {unknown}, which its FROZEN_FIELDS "
+                        "do not name, so the behavior snapshot would not hold them; declare them there"
+                    )
+                if (self.evaluator.row_units(row, args.logprob_level) > 0) != has_unit:
+                    raise ValueError(
+                        f"{type(self.evaluator).__name__}.row_units disagrees with its evaluation on whether a row "
+                        "counts any unit, so the trajectory weights would weigh other units than the loss counts"
+                    )
+                row |= fields
+            if with_values:
+                values.extend(evaluation.values[: len(chunk)].cpu().tolist())
         if args.advantage_estimator == "value":
             targets = attach_value_targets(
                 rows,
@@ -493,7 +394,7 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
                 truncation=args.truncation,
             )
             self.store_metrics(targets, train_eval="train")
-        return element_gap, unit_gap
+        return term_gap, unit_gap
 
     @torch.no_grad()
     def _bootstrap_values(self) -> dict[int, float]:
@@ -504,27 +405,28 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
             chunk = self.value_bootstrap_rows[start : start + size]
             batch = self._prepare_inputs(self.data_collator(chunk))
             with self.compute_loss_context_manager():
-                outputs = self.model(**policy_forward_inputs(batch), perturb_head_input=False)
-            for row, value in zip(chunk, outputs.state_values[: len(chunk)].float().cpu().tolist(), strict=True):
+                scored = self.evaluator.state_values(self.model, batch)
+            for row, value in zip(chunk, scored[: len(chunk)].cpu().tolist(), strict=True):
                 values[row["trajectory_index"]] = value
         return values
 
-    def _verify_behavior_parity(self, decisions: int, element_gap: float, unit_gap: float) -> None:
-        """COLLECTIVE. Log the largest gap between the trainer's pre-update log-densities and the worker's, per scored
-        element and per ratio unit. Under the behavior denominator or its correction, raise on every rank when either
+    def _verify_behavior_parity(self, decisions: int, term_gap: float, unit_gap: float) -> None:
+        """COLLECTIVE. Log the largest gap between the trainer's pre-update log-densities and the worker's, per counted
+        term and per ratio unit. Under the behavior denominator or its correction, raise on every rank when either
         exceeds ``behavior_gap_tolerance``."""
         args = self.args
+        term = self.evaluator.TERM
         gated = args.old_log_prob_source == "behavior" or args.behavior_correction
         if is_global_main_process():
             logger.info(
                 f"Behavior parity over {decisions} decisions: the trainer's pre-update log-densities sit at most "
-                f"{element_gap:.3g} nats per element and {unit_gap:.3g} per {args.logprob_level} from the worker's "
+                f"{term_gap:.3g} nats per {term} and {unit_gap:.3g} per {args.logprob_level} from the worker's "
                 f"(behavior_gap_tolerance {args.behavior_gap_tolerance}{'' if gated else ', not enforced'})."
             )
         reason = None
-        if gated and max(element_gap, unit_gap) > args.behavior_gap_tolerance:
+        if gated and max(term_gap, unit_gap) > args.behavior_gap_tolerance:
             reason = (
-                f"The trainer scores the recorded samples up to {element_gap:.3g} nats per element and {unit_gap:.3g} "
+                f"The trainer scores the recorded samples up to {term_gap:.3g} nats per {term} and {unit_gap:.3g} "
                 f"per {args.logprob_level} from the densities the worker recorded, past behavior_gap_tolerance="
                 f"{args.behavior_gap_tolerance}, so the worker's densities are no denominator for this policy. Update "
                 "the checkpoint that sampled, at the worker's dtype, attention kernel and batch shape; or set "

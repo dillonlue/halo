@@ -194,6 +194,35 @@ store read through another path still matches. A run resumed into another `outpu
   ([PPO targets](#ppo-targets)). The advantages are normalized over all rows. The value loss is a clipped Huber loss
   (`value_clip`, `value_huber_delta`) weighted by `value_loss_coef`.
 
+### The evaluation seam
+
+`ContinuousPolicyTrainer` scores every batch through the evaluator its script passes as `evaluator`, a
+`PolicyEvaluatorBase` (`policy_evaluation.py`). `clipped_policy_objective`
+(`halo/trainers/continuous_policy/objective.py`) computes the loss, the metrics and the counts a step's verdict reads
+from the `PolicyEvaluation` the evaluator returns and the rows' targets alone. GEM-4's evaluator is
+`Gem4GaussianEvaluator` (`gem4_evaluation.py`): it runs the forward with `perturb_head_input=False` and takes the
+per-element Gaussian log-densities outside it.
+
+A `PolicyEvaluation` holds `N` decisions of `U` likelihood units of `E` log-density terms each:
+
+- `log_probs [N, U, E]`, fp32, under the policy being trained, carrying its gradient;
+- `behavior_log_probs`, fp32 and detached, as the behavior policy recorded them;
+- `old_log_probs`, fp32 and detached, the trainer's scores from before the first step, or None until it has them;
+- `term_mask [N, U, E]`, the terms that count, and `decision_mask [N]`, the decisions that are not padding; a
+  padding decision counts no term, and the evaluation raises on one that does;
+- `values [N]`, the critic's value of each decision's pre-action state, or None;
+- `old_kl [N, U, E]`, the closed-form KL from the policy before the update per term, or None.
+
+`log_ratios(denominator)` is each unit's log-ratio against `behavior` or `trainer`: the sum over its counted terms of
+each term's difference, taken before the sum, and exactly 0 on a unit with none. Summed first, a chunk of large
+log-densities would round the difference to the fp32 spacing of its sums. GEM-4's `chunk` is one unit of every
+element, `[N, 1, T·D]`; `action` is one unit per step, `[N, T, D]`; and `element` one unit per element, `[N, T·D, 1]`.
+An evaluator names the `logprob_level` values it scores in `LOGPROB_LEVELS`, and the trainer refuses any other.
+Every evaluation counts the terms the evaluator's `term_mask` reads from the batch without a forward, the same mask
+the step's divisor counts, and the trainer raises on a micro-batch whose evaluation counts other units or decisions.
+`FROZEN_FIELDS` names the row fields the evaluator freezes before the first step, which the behavior snapshot holds
+beside the targets, and the trainer refuses any field it froze unnamed.
+
 ### Exploration
 
 The Gaussian baseline learns the mean only, at a configured exploration standard deviation. GEM-4 reads `temperature`
@@ -270,19 +299,9 @@ advantages before normalization (`advantage_std_raw`) and the share of rollouts 
 ## Flow-SDE decisions
 
 A flow policy's decision is scored transition by transition: each of its K stochastic denoising steps is one
-likelihood unit ([Densities and ratios](flow-sde.md#densities-and-ratios)). `ContinuousPolicyTrainer` calls none of
-this yet: it still scores GEM-4's chunk density in its own forward.
-
-`PolicyEvaluation` (`policy_evaluation.py`) is what scoring hands the objective, for any policy:
-
-- `log_probs [N, U]`, fp32, under the policy being trained, carrying its gradient;
-- `behavior_log_probs [N, U]`, fp32 and detached, as the behavior policy recorded them;
-- `unit_mask [N, U]`, bool, the units the objective counts;
-- `values [N]`, fp32, the critic's value of each decision's pre-action state, or None.
-
-`log_ratios()` is `log_probs - behavior_log_probs` on counted units and exactly 0 on the others, so a masked NaN or
-inf gives a ratio of 1 and a zero gradient at its log-prob. A padding decision has no counted unit, and
-`unit_mask.any(dim=1)` masks its value.
+likelihood unit of one term ([Densities and ratios](flow-sde.md#densities-and-ratios)), in the
+[`PolicyEvaluation`](#the-evaluation-seam) the trainer's objective reads. `ContinuousPolicyTrainer` has no flow
+evaluator: `Gem4GaussianEvaluator` is the only `PolicyEvaluatorBase`.
 
 `flow_update_rows` (`flow_update_rows.py`) makes one row per decision of a rollout. A row holds the prepared payload,
 checked against the recorded digest as GEM-4's rows are. It also holds the recorded path (`flow_states`,
@@ -298,8 +317,8 @@ decision: `attach_group_advantages` gives every row its rollout's group-relative
 gives the `trajectory_index` and `rewards` GAE reads.
 
 `evaluate_flow_rows(policy, batch, *, schedule, fingerprints, with_values=False)` (`flow_evaluation.py`) rescores
-the recorded transitions with `rescore_flow_trace`, never on a resampled path. It returns `log_probs [N, K]` and the
-rows' `rollout_log_probs` as the behavior log-densities. Every transition of a real decision counts, and every
+the recorded transitions with `rescore_flow_trace`, never on a resampled path. It returns `log_probs [N, K, 1]` and
+the rows' `rollout_log_probs` as the behavior log-densities. Every transition of a real decision counts, and every
 padding decision is masked. The policy is a [`FlowPolicy`](flow-expert.md#the-flowpolicy-interface), the module a
 wrap such as FSDP2 shards in place. Each of its methods runs as exactly one call of the module itself, `self(...)`,
 so the wrap's hooks unshard what it reads:

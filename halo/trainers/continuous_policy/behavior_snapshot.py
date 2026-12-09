@@ -6,6 +6,7 @@ rather than rescoring the rows with partly trained weights."""
 import json
 import logging
 import os
+from collections.abc import Sequence
 from typing import Any
 
 from halo.checkpoint.atomic import staged_file
@@ -20,9 +21,10 @@ logger = logging.getLogger(__name__)
 SNAPSHOT_FILE = "behavior_snapshot.json"
 # Format 2 holds the old means and log standard deviation the analytic KL reads; format 1 holds neither.
 SNAPSHOT_FORMAT = 2
-# The row fields a snapshot holds: what the trainer attaches before its first step, and the advantages a script
-# attaches before it. A row's digest covers every other field.
-FROZEN_FIELDS = ("old_log_probs", "old_means", "old_log_std", "old_values", "advantages", "returns")
+# The targets a snapshot holds beside the fields the policy's evaluator freezes: what the trainer attaches before its
+# first step under the value estimator, and the advantages a script attaches before it. A row's digest covers every
+# field neither names.
+TARGET_FIELDS = ("old_values", "advantages", "returns")
 # The ContinuousPolicyConfig fields the frozen values depend on, or that decided how they were checked, which elements
 # count and what divides and weighs the ratio; a resume under other values raises.
 SNAPSHOT_SETTINGS = (
@@ -49,23 +51,23 @@ def _digested(value: Any) -> Any:
     return os.path.basename(value) if isinstance(value, str) and os.path.isfile(value) else value
 
 
-def row_digest(row: dict[str, Any]) -> str:
-    """The sha256 of the row's canonical JSON without its frozen fields, files named by their file names."""
-    return sha256_hex(
-        canonical_json({key: _digested(value) for key, value in row.items() if key not in FROZEN_FIELDS})
-    )
+def row_digest(row: dict[str, Any], frozen: Sequence[str]) -> str:
+    """The sha256 of the row's canonical JSON without its ``frozen`` fields, files named by their file names."""
+    return sha256_hex(canonical_json({key: _digested(value) for key, value in row.items() if key not in frozen}))
 
 
 def snapshot_settings(args) -> dict[str, Any]:
     return {name: getattr(args, name) for name in SNAPSHOT_SETTINGS}
 
 
-def build_behavior_snapshot(rows: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
+def build_behavior_snapshot(
+    rows: list[dict[str, Any]], settings: dict[str, Any], frozen: Sequence[str]
+) -> dict[str, Any]:
     return {
         "format": SNAPSHOT_FORMAT,
         "settings": settings,
         "rows": [
-            {"digest": row_digest(row), **{name: row[name] for name in FROZEN_FIELDS if name in row}} for row in rows
+            {"digest": row_digest(row, frozen), **{name: row[name] for name in frozen if name in row}} for row in rows
         ],
     }
 
@@ -86,7 +88,9 @@ def _read_snapshot(path: str) -> dict[str, Any]:
         return json.load(handle)
 
 
-def _mismatch(snapshot: dict[str, Any], rows: list[dict[str, Any]], settings: dict[str, Any]) -> str | None:
+def _mismatch(
+    snapshot: dict[str, Any], rows: list[dict[str, Any]], settings: dict[str, Any], frozen: Sequence[str]
+) -> str | None:
     """Why ``snapshot`` does not belong to ``rows`` under ``settings``, or None."""
     if snapshot.get("format") != SNAPSHOT_FORMAT:
         return (
@@ -96,19 +100,21 @@ def _mismatch(snapshot: dict[str, Any], rows: list[dict[str, Any]], settings: di
     # JSON reads a tuple back as a list.
     if canonical_json(snapshot["settings"]) != canonical_json(settings):
         return f"it was computed under {snapshot['settings']}, this run sets {settings}"
-    frozen = snapshot["rows"]
-    if len(frozen) != len(rows):
-        return f"it holds {len(frozen)} rows, this run built {len(rows)}"
-    for index, (row, record) in enumerate(zip(rows, frozen, strict=True)):
-        if row_digest(row) != record["digest"]:
+    records = snapshot["rows"]
+    if len(records) != len(rows):
+        return f"it holds {len(records)} rows, this run built {len(rows)}"
+    for index, (row, record) in enumerate(zip(rows, records, strict=True)):
+        if row_digest(row, frozen) != record["digest"]:
             return f"row {index} differs from the row the snapshot was computed for"
-        changed = [name for name in FROZEN_FIELDS if name in row and row[name] != record.get(name)]
+        changed = [name for name in frozen if name in row and row[name] != record.get(name)]
         if changed:
             return f"row {index} arrives with other {changed} than the snapshot froze"
     return None
 
 
-def restore_behavior_snapshot(rows: list[dict[str, Any]], directory: str, settings: dict[str, Any]) -> str:
+def restore_behavior_snapshot(
+    rows: list[dict[str, Any]], directory: str, settings: dict[str, Any], frozen: Sequence[str]
+) -> str:
     """COLLECTIVE. Set every row's frozen fields from the snapshot in ``directory``, the run directory of the
     checkpoint a resume reads. Raises on every rank when the snapshot is absent, unreadable, or was computed for other
     rows or settings. Returns the file's path."""
@@ -121,13 +127,13 @@ def restore_behavior_snapshot(rows: list[dict[str, Any]], directory: str, settin
     if snapshot is None:
         reason = f"{path} is missing, so nothing holds the old log-densities this update started from.{remedy}"
     else:
-        mismatch = _mismatch(snapshot, rows, settings)
+        mismatch = _mismatch(snapshot, rows, settings, frozen)
         reason = (
             None if mismatch is None else f"The behavior snapshot {path} does not fit this run: {mismatch}.{remedy}"
         )
     reject_across_ranks(reason, "Restoring the behavior snapshot", ValueError)
     for row, record in zip(rows, snapshot["rows"], strict=True):
-        row.update({name: record[name] for name in FROZEN_FIELDS if name in record})
+        row.update({name: record[name] for name in frozen if name in record})
     if is_global_main_process():
         logger.info(f"{RESTORED_LOG} of {len(rows)} rows from {path}; nothing is rescored on resume.")
     return path

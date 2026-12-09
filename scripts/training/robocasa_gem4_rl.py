@@ -34,6 +34,7 @@ from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.rl.episode_rewards import episode_reward
+from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator
 from halo.robotics.rl.gem4_update_rows import (
     Gem4UpdateCollator,
     gem4_bootstrap_row,
@@ -282,6 +283,7 @@ def main():
         ),
         callbacks=callbacks,
         value_bootstrap_rows=bootstrap_rows,
+        evaluator=Gem4GaussianEvaluator(),
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )
     reward_metrics = _reward_metrics(trajectories, args.reward_weights)

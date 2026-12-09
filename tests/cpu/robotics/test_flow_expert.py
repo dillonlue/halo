@@ -242,7 +242,7 @@ def test_evaluate_flow_rows_scores_the_expert_at_ratio_one(policy):
         "decision_mask": torch.ones(rows, dtype=torch.bool),
     }
     evaluation = evaluate_flow_rows(policy, batch, schedule=STOCHASTIC, fingerprints=fingerprints)
-    assert torch.equal(evaluation.log_ratios(), torch.zeros(rows, STOCHASTIC.num_steps))
+    assert torch.equal(evaluation.log_ratios("behavior"), torch.zeros(rows, STOCHASTIC.num_steps))
     evaluation.log_probs.sum().backward()
     assert policy.expert.velocity_proj.weight.grad.abs().sum() > 0
 

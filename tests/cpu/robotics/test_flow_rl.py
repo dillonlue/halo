@@ -88,7 +88,7 @@ def _reference_log_densities(policy: ReachingFlowPolicy, batch) -> torch.Tensor:
 
 def _clipped_surrogate_loss(evaluation: PolicyEvaluation, advantages: torch.Tensor) -> torch.Tensor:
     """PPO's clipped surrogate per transition, each taking its decision's advantage, averaged over counted units."""
-    ratio = evaluation.log_ratios().exp()
+    ratio = evaluation.log_ratios("behavior").exp()
     advantage = advantages[:, None]
     surrogate = torch.minimum(ratio * advantage, ratio.clamp(1 - CLIP, 1 + CLIP) * advantage)
     mask = evaluation.unit_mask.float()
@@ -97,17 +97,30 @@ def _clipped_surrogate_loss(evaluation: PolicyEvaluation, advantages: torch.Tens
 
 def test_the_contract_refuses_malformed_tensors(subtests):
     good = {
-        "log_probs": torch.zeros(3, 4),
-        "behavior_log_probs": torch.zeros(3, 4),
-        "unit_mask": torch.ones(3, 4, dtype=torch.bool),
+        "log_probs": torch.zeros(3, 4, 1),
+        "behavior_log_probs": torch.zeros(3, 4, 1),
+        "term_mask": torch.ones(3, 4, 1, dtype=torch.bool),
+        "decision_mask": torch.ones(3, dtype=torch.bool),
+        "old_log_probs": torch.zeros(3, 4, 1),
         "values": torch.zeros(3),
+        "old_kl": torch.zeros(3, 4, 1),
     }
+    padded = torch.tensor([True, True, False])
     cases = {
-        "bf16 log_probs": ("log_probs", torch.zeros(3, 4, dtype=torch.bfloat16), "log_probs must be fp32"),
-        "one dim": ("log_probs", torch.zeros(12), r"must be \[N, U\]"),
-        "behavior shape": ("behavior_log_probs", torch.zeros(3, 5), "behavior_log_probs must be fp32"),
-        "attached behavior": ("behavior_log_probs", torch.zeros(3, 4, requires_grad=True), "carry no gradient"),
-        "float mask": ("unit_mask", torch.ones(3, 4), "unit_mask must be bool"),
+        "bf16 log_probs": ("log_probs", torch.zeros(3, 4, 1, dtype=torch.bfloat16), "log_probs must be fp32"),
+        "units without terms": ("log_probs", torch.zeros(3, 4), r"must be \[N, U, E\]"),
+        "behavior shape": ("behavior_log_probs", torch.zeros(3, 5, 1), "behavior_log_probs must be fp32"),
+        "attached behavior": ("behavior_log_probs", torch.zeros(3, 4, 1, requires_grad=True), "carry no gradient"),
+        "attached old": ("old_log_probs", torch.zeros(3, 4, 1, requires_grad=True), "carry no gradient"),
+        "old shape": ("old_log_probs", torch.zeros(3, 4, 2), "old_log_probs must be fp32"),
+        "kl dtype": ("old_kl", torch.zeros(3, 4, 1, dtype=torch.float64), "old_kl must be fp32"),
+        "float mask": ("term_mask", torch.ones(3, 4, 1), "term_mask must be bool"),
+        "decision mask per unit": (
+            "decision_mask",
+            torch.ones(3, 4, dtype=torch.bool),
+            r"decision_mask must be bool \[3\]",
+        ),
+        "counted padding": ("decision_mask", padded, "counts a term of a padding decision"),
         "values per unit": ("values", torch.zeros(3, 4), r"values must be fp32 \[3\]"),
     }
     PolicyEvaluation(**good)
@@ -117,16 +130,32 @@ def test_the_contract_refuses_malformed_tensors(subtests):
 
 
 def test_log_ratios_mask_before_the_exp():
-    """A masked unit holding NaN or inf gives ratio 1 and a zero gradient at its log-prob, so it cannot poison the
-    loss."""
-    log_probs = torch.tensor([[-1.0, float("nan")], [float("inf"), -3.0]], requires_grad=True)
-    behavior = torch.tensor([[-1.5, 0.0], [0.0, -2.0]])
-    mask = torch.tensor([[True, False], [False, True]])
-    ratio = PolicyEvaluation(log_probs, behavior, mask).log_ratios().exp()
-    torch.testing.assert_close(ratio, torch.tensor([[0.5, 0.0], [0.0, -1.0]]).exp(), rtol=0, atol=0)
-    (ratio * mask).sum().backward()
+    """A masked term holding NaN or inf adds nothing to its unit and takes a zero gradient at its log-prob, so it
+    cannot poison the loss; a unit with no counted term has ratio 1."""
+    log_probs = torch.tensor([[[-1.0, float("nan")]], [[float("inf"), float("nan")]]], requires_grad=True)
+    behavior = torch.tensor([[[-1.5, 0.0]], [[0.0, -2.0]]])
+    mask = torch.tensor([[[True, False]], [[False, False]]])
+    evaluation = PolicyEvaluation(log_probs, behavior, mask, torch.ones(2, dtype=torch.bool))
+    ratio = evaluation.log_ratios("behavior").exp()
+    torch.testing.assert_close(ratio, torch.tensor([[0.5], [0.0]]).exp(), rtol=0, atol=0)
+    ratio.sum().backward()
     assert torch.isfinite(log_probs.grad).all()
-    torch.testing.assert_close(log_probs.grad, torch.tensor([[0.5, 0.0], [0.0, -1.0]]).exp() * mask)
+    torch.testing.assert_close(log_probs.grad, torch.tensor([[[0.5, 0.0]], [[0.0, 0.0]]]).exp() * mask)
+
+
+def test_log_ratios_sum_each_terms_difference_against_either_denominator():
+    """A unit's log-ratio is the sum of its terms' differences, taken before the sum; the trainer's own scores divide
+    only once they exist."""
+    log_probs = torch.tensor([[[300.0, 200.000015], [1.0, 2.0]]])
+    behavior = torch.tensor([[[300.0, 200.0], [0.5, 2.5]]])
+    old = torch.tensor([[[299.0, 200.0], [1.0, 2.0]]])
+    mask = torch.ones(1, 2, 2, dtype=torch.bool)
+    evaluation = PolicyEvaluation(log_probs, behavior, mask, torch.ones(1, dtype=torch.bool), old_log_probs=old)
+    assert torch.equal(evaluation.log_ratios("behavior"), (log_probs - behavior).sum(-1))
+    assert float(evaluation.log_ratios("behavior")[0, 0]) != float(log_probs[0, 0].sum() - behavior[0, 0].sum())
+    assert torch.equal(evaluation.log_ratios("trainer"), (log_probs - old).sum(-1))
+    with pytest.raises(ValueError, match="'trainer' once old_log_probs are set"):
+        PolicyEvaluation(log_probs, behavior, mask, torch.ones(1, dtype=torch.bool)).log_ratios("trainer")
 
 
 def test_rows_carry_the_recorded_path_densities_and_input(recorded):
@@ -193,8 +222,10 @@ def test_rescoring_fresh_rollouts_gives_ratio_one(recorded):
     policy, _tensors, rollouts, rows = recorded
     batch = _batch(rows)
     evaluation = evaluate_flow_rows(policy, batch, schedule=SCHEDULE, fingerprints=reaching_fingerprints(policy))
-    assert evaluation.log_probs.shape == (len(rollouts) * 2, SCHEDULE.num_steps) and evaluation.unit_mask.all()
-    torch.testing.assert_close(evaluation.log_ratios(), torch.zeros_like(evaluation.log_probs), rtol=0, atol=1e-5)
+    assert evaluation.log_probs.shape == (len(rollouts) * 2, SCHEDULE.num_steps, 1) and evaluation.unit_mask.all()
+    torch.testing.assert_close(
+        evaluation.log_ratios("behavior"), torch.zeros_like(evaluation.log_probs[..., 0]), rtol=0, atol=1e-5
+    )
 
 
 def test_scores_follow_an_independent_float64_transition(recorded):
@@ -204,8 +235,8 @@ def test_scores_follow_an_independent_float64_transition(recorded):
     evaluation = evaluate_flow_rows(moved, batch, schedule=SCHEDULE, fingerprints=reaching_fingerprints(policy))
     with torch.no_grad():
         reference = _reference_log_densities(moved, batch)
-    assert (evaluation.log_ratios().abs() > 0.05).float().mean() > 0.5
-    torch.testing.assert_close(evaluation.log_probs.double(), reference, rtol=0, atol=2e-4)
+    assert (evaluation.log_ratios("behavior").abs() > 0.05).float().mean() > 0.5
+    torch.testing.assert_close(evaluation.log_probs[..., 0].double(), reference, rtol=0, atol=2e-4)
     evaluation.log_probs.sum().backward()
     assert all(
         p.grad is not None and p.grad.abs().sum() > 0
