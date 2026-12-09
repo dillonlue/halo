@@ -2452,7 +2452,7 @@ MANIFEST: dict[str, TestSpec] = {
             "--method preference/smpo",
             "--method reward/reward-model",
             Row("--method robocasa-gem4-sft", markers=("gpu", "core", "2gpu", "gemma4")),
-            Row("--method robocasa-gem4-rl", markers=("gpu", "core", "2gpu", "gemma4")),
+            Row("--method robot-policy-rl", markers=("gpu", "core", "2gpu", "gemma4")),
             "--method sft",
             Row("--method sft --cp-size 2", markers=("gpu", "core", "2gpu", "cp", "qwen3")),
             *_rows(

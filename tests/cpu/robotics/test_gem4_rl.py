@@ -18,7 +18,7 @@ import torch
 from torch.distributions import Normal, kl_divergence
 
 from halo.configs.continuous_policy import ContinuousPolicyConfig, LogprobLevel
-from halo.configs.robotics import Gem4RLScriptArguments
+from halo.configs.robotics import RobotPolicyRLScriptArguments
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.optimizers.muon import build_muon_optimizer
 from halo.optimizers.param_groups import split_param_groups
@@ -66,7 +66,7 @@ VERSION = 3
 BATCH = 4
 # What GEM-4's update freezes in its behavior snapshot.
 _FROZEN = (*Gem4GaussianEvaluator.FROZEN_FIELDS, *TARGET_FIELDS)
-SCRIPT = load_script_module("scripts/training/robocasa_gem4_rl.py")
+SCRIPT = load_script_module("scripts/training/robot_policy_rl.py")
 COLLECT = load_script_module("scripts/robocasa/collect_rollouts.py")
 ROUNDS = load_script_module("scripts/robocasa/rl_rounds.py")
 
@@ -106,7 +106,7 @@ def _config(tmp_path, **overrides) -> ContinuousPolicyConfig:
 
 def _update(store, policy, config, **reward_weights) -> tuple[list[dict], list[dict]]:
     """The update rows and the value-only rows of the rollouts PPO continues."""
-    args = Gem4RLScriptArguments(
+    args = RobotPolicyRLScriptArguments(
         rollout_store=str(store.root), policy_version=VERSION, reward_weights=reward_weights or {"task_success": 1.0}
     )
     return SCRIPT._update_rows(args, config, store, policy)

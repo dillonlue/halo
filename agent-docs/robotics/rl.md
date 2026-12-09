@@ -56,8 +56,8 @@ with, since the format sets the system prompt and tools the digest covers.
 
 ## The policy update
 
-`scripts/training/robocasa_gem4_rl.py` (`halo launch robocasa-gem4-rl`) trains the checkpoint the rollouts in
-`rollout_store` were sampled from ([Gem4RLScriptArguments](../reference/configuration-reference.md#gem4rlscriptarguments),
+`scripts/training/robot_policy_rl.py` (`halo launch robot-policy-rl`) trains the checkpoint the rollouts in
+`rollout_store` were sampled from ([RobotPolicyRLScriptArguments](../reference/configuration-reference.md#robotpolicyrlscriptarguments),
 [ContinuousPolicyConfig](../reference/configuration-reference.md#continuouspolicyconfig)). `gem4_update_rows`
 (`gem4_update_rows.py`) makes one row per sampled decision and raises on any of these:
 
@@ -412,7 +412,7 @@ GRPO and to -0.27 under PPO, and 10 rounds of negated advantages lower it to -0.
 
 1. `collect_rollouts.py` samples `--group-size` rollouts per episode from the newest checkpoint, at
    `--policy-version r`, from seed `--seed + r * --episodes`, so each round sees new start states.
-2. `robocasa_gem4_rl.py` updates that checkpoint on the round's store under torchrun.
+2. `robot_policy_rl.py` updates that checkpoint on the round's store under torchrun.
 3. The update's last checkpoint becomes the next round's policy. The worker reloads it from disk; no weights are
    pushed.
 

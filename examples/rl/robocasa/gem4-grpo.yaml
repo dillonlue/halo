@@ -1,7 +1,7 @@
 # GRPO on GEM-4-VLA's RoboCasa rollouts: each rollout's reward against its group's (rollouts from one start state), one
 # clipped ratio per sampled action chunk. One synchronous round: collect grouped rollouts from model_name_or_path at
 # --policy-version N, then
-#   halo launch robocasa-gem4-rl <this config> --model_name_or_path=<checkpoint> --rollout_store=<store> --policy_version=N
+#   halo launch robot-policy-rl <this config> --model_name_or_path=<checkpoint> --rollout_store=<store> --policy_version=N
 # scripts/robocasa/rl_rounds.py runs the rounds. Values follow RLinf's embodied GRPO; agent page:
 # agent-docs/robotics/rl.md
 

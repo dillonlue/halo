@@ -82,11 +82,11 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
 
 
 @dataclass
-class Gem4RLScriptArguments(CommonScriptArguments):
+class RobotPolicyRLScriptArguments(CommonScriptArguments):
     """``model_name_or_path`` must be the checkpoint the rollouts in ``rollout_store`` were sampled from, under the same
     path: every decision's rebuilt input is checked against the digest the rollout recorded."""
 
-    PROJECT_NAME: ClassVar[str] = "robocasa-gem4-rl"
+    PROJECT_NAME: ClassVar[str] = "robot-policy-rl"
 
     rollout_store: str = field(
         default="/path/to/rollouts", metadata={"help": "Trajectory store of the rollouts collect_rollouts.py wrote."}
@@ -106,7 +106,7 @@ class Gem4RLScriptArguments(CommonScriptArguments):
         super()._validate_fields()
         require_int(type(self).__name__, ge=0, policy_version=self.policy_version)
         if not self.reward_weights:
-            raise ValueError("Gem4RLScriptArguments.reward_weights names no reward term; give at least one")
+            raise ValueError("RobotPolicyRLScriptArguments.reward_weights names no reward term; give at least one")
 
 
 @dataclass

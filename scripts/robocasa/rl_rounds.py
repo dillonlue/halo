@@ -6,7 +6,7 @@ Round ``r`` samples GEM-4's Gaussian (temperature 1) with ``--policy-version r``
 rollouts, and starts its episodes at ``--seed + r * --episodes``, so every round sees new initial states. Round 0
 samples at ``--action-std``, else the recipe's ``action_std``, and later rounds at the standard deviation the updates
 saved. ``--collect-args`` goes to ``collect_rollouts.py`` unchanged (simulator endpoints, executed steps, a release's bounds flags). The update is
-``scripts/training/robocasa_gem4_rl.py`` under torchrun with ``--config``; the round's newest checkpoint under
+``scripts/training/robot_policy_rl.py`` under torchrun with ``--config``; the round's newest checkpoint under
 ``<out>/round-<r>/policy`` is the next round's policy, only the last ``--keep-policies`` rounds keep their weights, and
 ``<out>/rounds.jsonl`` holds one line per round."""
 
@@ -24,7 +24,7 @@ from transformers.trainer_utils import get_last_checkpoint
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 COLLECT = REPO_ROOT / "scripts" / "robocasa" / "collect_rollouts.py"
-UPDATE = REPO_ROOT / "scripts" / "training" / "robocasa_gem4_rl.py"
+UPDATE = REPO_ROOT / "scripts" / "training" / "robot_policy_rl.py"
 
 
 def _round_0_std(parser: argparse.ArgumentParser, args: argparse.Namespace) -> float | None:
@@ -52,7 +52,7 @@ def _round_0_std(parser: argparse.ArgumentParser, args: argparse.Namespace) -> f
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--config", type=Path, required=True, help="recipe of robocasa_gem4_rl.py")
+    parser.add_argument("--config", type=Path, required=True, help="recipe of robot_policy_rl.py")
     parser.add_argument("--model", required=True, help="checkpoint the first round samples from")
     parser.add_argument("--out", type=Path, required=True, help="directory of the rounds")
     parser.add_argument("--rounds", type=int, required=True, help="rounds to run")

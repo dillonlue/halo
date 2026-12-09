@@ -92,7 +92,7 @@ _EXPECTED = {
         "max_prompt_length": "None",
         "prompt_field": "'prompt'",
     },
-    "Gem4RLScriptArguments": {
+    "RobotPolicyRLScriptArguments": {
         "policy_version": "0",
         "reward_weights": "factory:{'task_success': 1.0}",
         "rollout_store": "'/path/to/rollouts'",

@@ -303,14 +303,14 @@ CASES: dict[str, EntryScriptCase] = {
     "preference/kto": EntryScriptCase(_unpaired_preferences, frozen_models=1),
     "preference/smpo": EntryScriptCase(_preference_pairs),
     "reward/reward-model": EntryScriptCase(_preference_pairs, export=AutoModelForSequenceClassification),
-    "robocasa-gem4-rl": EntryScriptCase(
+    "robot-policy-rl": EntryScriptCase(
         None,
         export=Gem4Policy,
         data_fields=_rollout_fields,
         write_data=lambda data_dir, model: write_recorded_rollouts(
             data_dir,
             model,
-            batch_size=yaml.safe_load(recipe_path("robocasa-gem4-rl").read_text())["per_device_train_batch_size"],
+            batch_size=yaml.safe_load(recipe_path("robot-policy-rl").read_text())["per_device_train_batch_size"],
         ),
         build_model=build_tiny_robocasa_gem4,
         base=Gem4Policy,

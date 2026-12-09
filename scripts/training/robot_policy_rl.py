@@ -9,7 +9,7 @@ import torch
 from halo.config_validation import reject_non_default_args, reject_unsupported_args
 from halo.configs.continuous_policy import ContinuousPolicyConfig
 from halo.configs.parallelism_arguments import ParallelismArguments
-from halo.configs.robotics import Gem4RLScriptArguments
+from halo.configs.robotics import RobotPolicyRLScriptArguments
 from halo.configs.script_arguments import ModelArguments
 from halo.data.conversation import template_column_kwargs
 from halo.entrypoints.script import (
@@ -51,7 +51,7 @@ from halo.trainers.grpo.objective.advantages import degenerate_group_mask, group
 logger = logging.getLogger(__name__)
 
 
-def _reject_unhonored_args(args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, model_config) -> None:
+def _reject_unhonored_args(args: RobotPolicyRLScriptArguments, config: ContinuousPolicyConfig, model_config) -> None:
     """Refuse the dataset and tokenizer knobs this path has no stage for: rows come from ``rollout_store`` and the
     prompt from GEM-4's fixed template."""
     reject_unsupported_args(
@@ -135,7 +135,7 @@ def _terminated(trajectory) -> bool:
 
 
 def _update_rows(
-    args: Gem4RLScriptArguments, config: ContinuousPolicyConfig, trajectories, policy
+    args: RobotPolicyRLScriptArguments, config: ContinuousPolicyConfig, trajectories, policy
 ) -> tuple[list[dict], list[dict]]:
     """Every sampled decision of the store as a row, and the value-only rows of the rollouts PPO bootstraps. GRPO gives
     each row its rollout's group-relative advantage and, under ``drop_tied_groups``, skips groups whose rewards all
@@ -226,11 +226,11 @@ def _verify_sampling_policy(
 
 def main():
     args, config, model_config, dist_args = parse_script_args(
-        Gem4RLScriptArguments, ContinuousPolicyConfig, ModelArguments, ParallelismArguments
+        RobotPolicyRLScriptArguments, ContinuousPolicyConfig, ModelArguments, ParallelismArguments
     )
     _reject_unhonored_args(args, config, model_config)
     context = init_training_script(
-        args, config, model_config, dist_args, script_prefix="robocasa-gem4-rl", trainer_cls=ContinuousPolicyTrainer
+        args, config, model_config, dist_args, script_prefix="robot-policy-rl", trainer_cls=ContinuousPolicyTrainer
     )
     device = "cpu" if config.use_cpu or not torch.cuda.is_available() else f"cuda:{context.local_rank}"
     revision = resolve_gem4_revision(model_config, from_checkpoint=context.policy_from_checkpoint)

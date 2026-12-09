@@ -205,7 +205,7 @@ Each trainer combines a **trainer config** (hyperparameters) with **script argum
 | `DistributedTeacherDistillationTrainer` | [TeacherDistillationConfig](#teacherdistillationconfig) | [TeacherDistillScriptArguments](#teacherdistillscriptarguments) | `distillation/teacher_distill.py` |
 | `DistributedSelfDistillationTrainer` (offline SDPG) | [SFTConfig](#trl-trainer-configs) (TRL) | [SelfDistillScriptArguments](#selfdistillscriptarguments) | `distillation/self_distill.py` |
 | `EmbeddingTrainer` | [EmbeddingConfig](#embeddingconfig) (extends `SentenceTransformerTrainingArguments`) | [EmbeddingScriptArguments](#other-script-arguments) | `embedding.py` |
-| `ContinuousPolicyTrainer` | [ContinuousPolicyConfig](#continuouspolicyconfig) | [Gem4RLScriptArguments](#gem4rlscriptarguments) | `robocasa_gem4_rl.py` |
+| `ContinuousPolicyTrainer` | [ContinuousPolicyConfig](#continuouspolicyconfig) | [RobotPolicyRLScriptArguments](#robotpolicyrlscriptarguments) | `robot_policy_rl.py` |
 | `ImageEnvironmentalGRPOTrainer` | [GRPOConfig](#trl-trainer-configs) (TRL) + [EnvironmentConfig](#environmentconfig) + [AsyncRolloutConfig](#asyncrolloutconfig) | [RoboCasaChatGRPOScriptArguments](#robocasachatgrposcriptarguments) | `grpo/robocasa_chat.py` |
 
 All distributed trainers parse the [ParallelismConfig](#parallelismconfig) parameters, in the YAML or on the CLI. A trainer refuses, before any model loads, what it does not support: a `context_parallel_size` or `pipeline_parallel_size` above 1 where its class does not declare that axis, the `lowp_*` knobs outside SFT and teacher distillation, and `init_from_scratch` outside SFT.
@@ -777,7 +777,7 @@ LIBERO suite, plus the fields below ([Flow expert → On native LIBERO](../robot
 | `eval_decision_stride` | `int` | `1` | Demonstration steps between validation windows, `>= 1`; 1 scores every step. |
 | `flow_expert` | `dict[str, int]` | `{}` | The family's expert config sizes to set by field (for `FlowExpertConfig`: `chunk_size`, `hidden_size`, `num_layers`, `num_heads`, `intermediate_size`, `num_action_queries`); YAML only, the rest keep their defaults. The script refuses any other key. |
 
-### Gem4RLScriptArguments
+### RobotPolicyRLScriptArguments
 
 The fields of [CommonScriptArguments](#commonscriptarguments), whose `dataset` the script refuses off its default, plus
 the fields below ([RL on RoboCasa rollouts](../robotics/rl.md#the-policy-update)). `model_name_or_path` must be the

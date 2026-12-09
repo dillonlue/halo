@@ -1,7 +1,7 @@
 # PPO on GEM-4-VLA's RoboCasa rollouts: GAE over each rollout's decisions with a value head the run attaches and trains
 # (a clipped Huber loss) at its own learning rate, one clipped ratio per sampled action chunk. One synchronous round:
 # collect rollouts from model_name_or_path at --policy-version N, then
-#   halo launch robocasa-gem4-rl <this config> --model_name_or_path=<checkpoint> --rollout_store=<store> --policy_version=N
+#   halo launch robot-policy-rl <this config> --model_name_or_path=<checkpoint> --rollout_store=<store> --policy_version=N
 # scripts/robocasa/rl_rounds.py runs the rounds. Values follow RLinf's embodied PPO; agent page:
 # agent-docs/robotics/rl.md
 

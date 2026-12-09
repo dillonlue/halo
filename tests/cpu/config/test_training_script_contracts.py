@@ -462,7 +462,7 @@ _TOKENIZER_SEAMS = (
 # two GEM-4 scripts pad its prompt to the policy's fixed prompt_max_len, and the LIBERO flow script pads each decision
 # to its family's LIBERO_FLOW_TOKEN_BUDGETS; no length knob moves either. Listed and not skipped, so a script that
 # stops calling a seam cannot hide here.
-_NO_TOKENIZER_SEAM = frozenset({"embedding.py", "robocasa_gem4_rl.py", "robocasa_gem4_sft.py", "libero_flow_sft.py"})
+_NO_TOKENIZER_SEAM = frozenset({"embedding.py", "robot_policy_rl.py", "robocasa_gem4_sft.py", "libero_flow_sft.py"})
 
 
 def _assigned_targets(tree: ast.AST, call: ast.Call) -> list[ast.expr] | None:
