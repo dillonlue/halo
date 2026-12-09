@@ -48,7 +48,7 @@ Which parallelism axes each trainer takes: [Trainer compatibility](trainer-archi
 | `scripts/training/sft.py` | [SFT](../training-methods/sft.md), text or VLM (auto-detected); `init_from_scratch` for [pre-training](../training-methods/pretraining.md) |
 | `scripts/training/robocasa_gem4_sft.py` | [GEM-4-VLA SFT](../robotics/robocasa-sft.md#gem-4-vla) on RoboCasa365 demonstrations from a trajectory store |
 | `scripts/training/libero_flow_sft.py` | [Flow-matching SFT of a flow expert of any LIBERO flow family](../robotics/flow-expert.md#on-native-libero) on LIBERO demonstrations from a trajectory store |
-| `scripts/training/robot_policy_rl.py` | [GEM-4-VLA GRPO or PPO](../robotics/rl.md#the-policy-update), or [SmolVLA's Flow-SDE GRPO or PPO on LIBERO](../robotics/rl.md#smolvla-on-libero), on the rollouts its own checkpoint recorded, as the recipe's `policy` names it |
+| `scripts/training/robot_policy_rl.py` | [GEM-4-VLA GRPO or PPO](../robotics/rl.md#the-policy-update) on RoboCasa or native LIBERO, or [Flow-SDE GRPO or PPO on LIBERO](../robotics/rl.md#flow-sde-decisions) of [SmolVLA](../robotics/rl.md#smolvla-on-libero) or a [flow expert](../robotics/rl.md#flow-experts) (Ministral 3, Neso-4B, GEM-4-VLA), on the rollouts its own checkpoint recorded, as the recipe's `policy` names it |
 | `scripts/training/preference/dpo.py` | [DPO](../training-methods/preference/dpo.md), text or VLM; TRL `loss_type` variants |
 | `scripts/training/preference/kto.py` | [KTO](../training-methods/preference/kto.md), text or VLM; unpaired binary feedback |
 | `scripts/training/preference/smpo.py` | [SMPO](../training-methods/preference/smpo.md), text or VLM; reference-free |

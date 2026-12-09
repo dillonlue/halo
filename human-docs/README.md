@@ -41,8 +41,8 @@ mechanism.
   already scored.
 - [Robot post-training on RoboCasa365](robocasa.md): demonstrations, SFT, closed-loop
   episodes, evaluation and RL checks for Qwen3.5, Ministral 3 and GEM-4-VLA.
-- [Robot-policy RL](robot-rl.md): GRPO and PPO rounds for SmolVLA on native LIBERO
-  and GEM-4-VLA on RoboCasa, with the model, expert and sampler you choose.
+- [Robot-policy RL](robot-rl.md): GRPO and PPO rounds for SmolVLA, Ministral 3, Neso-4B and
+  GEM-4-VLA on native LIBERO and GEM-4-VLA on RoboCasa, with the model, expert and sampler you choose.
 - [Online GRPO](training-methods/online-grpo.md): RLVR, where the model
   generates and verifiable rewards score it.
 - [Async GRPO with Environments](training-methods/async-grpo-environments.md):
