@@ -13,6 +13,7 @@ from unittest import mock
 
 import pytest
 import torch
+import yaml
 from transformers.trainer_utils import get_last_checkpoint
 
 from halo.configs.robotics import RobotPolicyRLScriptArguments
@@ -23,11 +24,13 @@ from halo.robotics.policies.smolvla import release as smolvla_release
 from halo.robotics.policies.smolvla.libero import build_libero_fingerprints, smolvla_numerics
 from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint
-from halo.robotics.rl.flow_update_rows import read_flow_trace
+from halo.robotics.rl.flow_update_rows import flow_bootstrap_row, read_flow_trace
 from halo.robotics.rl.policy_bindings import RL_POLICY_BINDINGS
 from halo.robotics.rollouts import policy_loading
 from halo.robotics.rollouts.policy_workers import build_flow_sampling
-from tests.common.repo import load_script_module
+from tests.common.gem4_policy import build_tiny_robocasa_gem4
+from tests.common.gem4_rollouts import write_recorded_rollouts
+from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.simulator_servers import LIBERO_FAKE
 from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_tiny_libero_smolvla
 
@@ -60,10 +63,10 @@ report_to: none
 """
 
 
-def _freeze(url, out, schedule: str) -> None:
+def _freeze(url, out, schedule: str, *extra: str) -> None:
     flags = ["--name", f"libero-{schedule}", "--backend", "libero", "--scene-split", "libero_object"]
     flags += ["--tasks", "pick_up_the_alphabet_soup,pick_up_the_milk", "--episodes-per-task", "1"]
-    flags += ["--first-seed", "0", "--image-size", "32", "--executed-steps", "1", "--sim-endpoints", url]
+    flags += ["--first-seed", "0", "--image-size", "32", "--executed-steps", "1", "--sim-endpoints", url, *extra]
     assert BUILD.main([*flags, "--flow-schedule", schedule, "--flow-steps", "4", "--out", str(out)]) == 0
 
 
@@ -198,6 +201,101 @@ def test_the_update_refuses_to_train_parameters_stored_in_bf16(rounds, tmp_path,
         _update_round_0(rounds, tmp_path, f"--trainable_scope={scope}", model=model)
 
 
+def test_an_update_ending_at_target_kl_saves_the_policy_the_next_round_collects_from(rounds, tmp_path, monkeypatch):
+    """A target_kl below every step's approx KL past the first ends the update after one applied step; the round still
+    saves its policy, and the next round samples from it and passes the same ratio-1 gate."""
+    monkeypatch.setattr(policy_loading, "load_smolvla_tokenizer", CharacterTokenizer)
+    monkeypatch.setattr(ROUNDS, "_run", _in_process)
+    recipe, out = tmp_path / "smolvla-grpo-kl.yaml", tmp_path / "rounds"
+    recipe.write_text(f"{RECIPE}target_kl: 1.0e-12\n")
+    with LIBERO_FAKE.running() as url:
+        _freeze(url, tmp_path / "sde.json", "sqrt_tau")
+        flags = ["--config", str(recipe), "--model", str(rounds.start), "--out", str(out), "--rounds", "2"]
+        flags += ["--cohort", str(tmp_path / "sde.json"), "--group-size", str(GROUP)]
+        assert ROUNDS.main([*flags, "--collect-args", f"--sim-endpoints {url} --device cpu"]) == 0
+    records = [json.loads(line) for line in (out / "rounds.jsonl").read_text().splitlines()]
+    assert records[1]["sampled_from"] == records[0]["policy"]
+    for record in records:
+        history = json.loads((Path(record["policy"]) / "trainer_state.json").read_text())["log_history"]
+        steps = [entry for entry in history if "skipped_step" in entry]
+        assert [entry["skipped_step"] for entry in steps] == [0.0, 1.0], steps
+        assert steps[0]["ratio"] == 1.0 and steps[1]["approx_kl"] > 1.0e-12
+
+
+def test_a_ppo_round_continues_each_horizon_cut_rollout_from_where_it_stopped(rounds, tmp_path, monkeypatch):
+    """PPO under truncation: bootstrap on a fake server where no episode succeeds: every rollout runs out a 3-step
+    horizon, so the trainer gets one value-only row per rollout, numbered as attach_gae_inputs numbers its rollout and
+    holding the payload after its last executed step, and the update trains the critic it attaches beside the expert."""
+    monkeypatch.setattr(policy_loading, "load_smolvla_tokenizer", CharacterTokenizer)
+    monkeypatch.setattr(ROUNDS, "_run", _in_process)
+    handed = {}
+    trainer_init = UPDATE.ContinuousPolicyTrainer.__init__
+
+    def recording_init(self, *args, **kwargs):
+        handed["bootstrap"] = list(kwargs["value_bootstrap_rows"])
+        handed["rows"] = list(kwargs["train_dataset"])
+        trainer_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(UPDATE.ContinuousPolicyTrainer, "__init__", recording_init)
+    recipe, out = tmp_path / "smolvla-ppo.yaml", tmp_path / "rounds"
+    recipe.write_text(RECIPE.replace("advantage_estimator: group", "advantage_estimator: value"))
+    with LIBERO_FAKE.running("--success-at", "0") as url:
+        horizons = json.dumps({"pick_up_the_alphabet_soup": 3, "pick_up_the_milk": 3})
+        _freeze(url, tmp_path / "sde.json", "sqrt_tau", "--horizons", horizons)
+        flags = ["--config", str(recipe), "--model", str(rounds.start), "--out", str(out), "--rounds", "1"]
+        flags += ["--cohort", str(tmp_path / "sde.json"), "--group-size", str(GROUP)]
+        assert ROUNDS.main([*flags, "--collect-args", f"--sim-endpoints {url} --device cpu"]) == 0
+    # Under PPO each rollout is its own group, numbered in the order the update reads the store.
+    trajectories = list(TrajectoryStore(out / "round-0" / "rollouts"))
+    store = TrajectoryStore(out / "round-0" / "rollouts")
+    assert all(not row["terminated"] for row in handed["rows"])
+    assert {row["trajectory_index"] for row in handed["rows"]} == set(range(2 * GROUP))
+    loading = UPDATE.resolve_flow_loading(UPDATE.resolve_rl_binding("smolvla"))
+    binding = loading.binding(str(rounds.start), *loading.load(str(rounds.start)), store.images, store.tensors)
+    assert sorted(row["trajectory_index"] for row in handed["bootstrap"]) == list(range(2 * GROUP))
+    for row in handed["bootstrap"]:
+        rollout = trajectories[row["trajectory_index"]]
+        assert len(rollout.transitions) == 3
+        assert {k: v for k, v in row.items() if k != "trajectory_index"} == flow_bootstrap_row(rollout, binding)
+    updated, _ = load_smolvla_checkpoint(json.loads((out / "rounds.jsonl").read_text())["policy"])
+    assert updated.value_head is not None and {p.dtype for p in updated.value_head.parameters()} == {torch.float32}
+    first = _first_step(Path(json.loads((out / "rounds.jsonl").read_text())["policy"]))
+    assert first["ratio"] == 1.0 and first["rollout_gap"] == 0.0
+
+
+@pytest.fixture(scope="module")
+def gem4_store(tmp_path_factory) -> tuple[Path, Path]:
+    """A tiny GEM-4 checkpoint and the grouped RoboCasa rollouts it recorded at the recipes' batch of 8 rows."""
+    root = tmp_path_factory.mktemp("gem4-recipes")
+    checkpoint = build_tiny_robocasa_gem4(root / "checkpoint")
+    return checkpoint, write_recorded_rollouts(root, str(checkpoint), batch_size=8)
+
+
+# Every shipped recipe of robot_policy_rl.py: the RL examples that name a rollout store.
+_RL_RECIPES = sorted(
+    path
+    for path in (REPO_ROOT / "examples" / "rl").rglob("*.yaml")
+    if "rollout_store" in yaml.safe_load(path.read_text())
+)
+
+
+@pytest.mark.parametrize("recipe", _RL_RECIPES, ids=[path.stem for path in _RL_RECIPES])
+def test_every_shipped_rl_recipe_passes_every_check_up_to_training(rounds, gem4_store, tmp_path, recipe):
+    """Each recipe, on a tiny policy of its binding and rollouts that policy recorded, through the entry's parsing,
+    the update's construction-time refusals and the trainer's, stopping where training would start. Ties are kept,
+    since the tiny rollouts all earn one reward."""
+    fields = yaml.safe_load(recipe.read_text())
+    policy = fields.get("policy", RobotPolicyRLScriptArguments.policy)
+    model, store = (rounds.start, rounds.out / "round-0" / "rollouts") if policy == "smolvla" else gem4_store
+    argv = [str(recipe), f"--model_name_or_path={model}", f"--rollout_store={store}", f"--output_dir={tmp_path}"]
+    argv += ["--use_cpu=true", "--report_to=none", "--dataloader_num_workers=0"]
+    if fields["advantage_estimator"] == "group":
+        argv.append("--drop_tied_groups=false")
+    with mock.patch.object(UPDATE, "run_trainer") as run_trainer:
+        _update(argv)
+    assert run_trainer.called
+
+
 def _update_round_0(rounds: _Rounds, output_dir: Path, *overrides: str, model=None, patches=()) -> None:
     argv = [
         str(rounds.recipe),
@@ -222,7 +320,6 @@ def _no_weights():
         (("--model_revision=abc123",), r"a Flow-SDE update does not support .*model_revision"),
         (("--action_expert=flow_expert",), "no RL binding trains policy=smolvla, action_expert=flow_expert"),
         (("--distribution=gaussian",), "no RL binding trains policy=smolvla, distribution=gaussian"),
-        (("--advantage_estimator=value",), "set truncation: terminal"),
     ],
     ids=[
         "workers",
@@ -232,7 +329,6 @@ def _no_weights():
         "revision",
         "other-expert",
         "other-distribution",
-        "bootstrap",
     ],
 )
 def test_the_smolvla_update_refuses_what_it_cannot_honour_before_loading_weights(rounds, tmp_path, overrides, match):

@@ -437,7 +437,10 @@ the rows, and `FlowUpdateCollator` builds their observations on the training dev
 `kl_coef` above 0 loads `reference_model_name_or_path` as the frozen reference, cast to the dtype the update computes
 in. The policy must be stored in that dtype too. Against a uniform reference the release's mixed dtypes would leave a
 rounding floor in the KL, so a KL run samples from and updates a checkpoint saved in one dtype. The trainer saves the
-policy as `save_pretrained` writes it, which `load_smolvla_checkpoint` reloads at the same dtypes for the next round.
+policy as `save_pretrained` writes it, which `load_smolvla_checkpoint` reloads at the same dtypes for the next round. Under PPO
+each rollout its horizon cut adds a `flow_bootstrap_row` under its `attach_gae_inputs` index, and the trainer values
+it from there under `truncation: bootstrap`. `smolvla-grpo.yaml` and `smolvla-ppo.yaml` take 256 decisions a step at
+5e-7 and set `target_kl: 0.15`, so an update ends where its approx KL passes the bound rather than skipping steps.
 
 ### Trainable scope
 

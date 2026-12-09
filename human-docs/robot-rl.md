@@ -22,7 +22,7 @@ These combinations train today:
 
 | Model | Action expert | Simulator | Distribution | Recipe |
 |---|---|---|---|---|
-| SmolVLA | its own flow head | native LIBERO | Flow-SDE | `examples/rl/libero/smolvla-grpo.yaml` |
+| SmolVLA | its own flow head | native LIBERO | Flow-SDE | `examples/rl/libero/smolvla-grpo.yaml`, `smolvla-ppo.yaml` |
 | GEM-4-VLA | regression head | RoboCasa | Gaussian | `examples/rl/robocasa/gem4-grpo.yaml`, `gem4-ppo.yaml` |
 
 Any other combination stops before loading a model, with an error listing these. Ministral 3 and Neso with the shared
@@ -77,8 +77,10 @@ reward teaches nothing and is skipped, and a round where every group ties stops 
 
 `trainable_scope: full` trains the whole policy, from a checkpoint `prepare-flow-rl --trainable-scope full` stored
 in fp32. `kl_coef` with `reference_model_name_or_path` adds a KL to a frozen reference, and needs a checkpoint saved
-in one dtype. `--nproc` above 1 runs the update data parallel under FSDP2. PPO needs `truncation: terminal` until the
-flow policies' bootstrap row lands.
+in one dtype. `--nproc` above 1 runs the update data parallel under FSDP2. `smolvla-ppo.yaml` trains a value head
+beside the expert instead of comparing within groups, and continues a rollout its horizon cut from the critic's value
+where it stopped. Both recipes set `target_kl: 0.15`: an update whose approx KL to the rollouts' policy passes it ends
+there and saves, applying nothing past it.
 
 ## GEM-4-VLA on RoboCasa
 

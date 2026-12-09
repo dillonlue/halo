@@ -42,7 +42,7 @@ from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numer
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.flow_evaluation import FlowSdeEvaluator
-from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_update_rows
+from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_bootstrap_row, flow_update_rows
 from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator
 from halo.robotics.rl.gem4_update_rows import (
     Gem4UpdateCollator,
@@ -336,9 +336,12 @@ def _recorded_schedule(trajectories) -> FlowSdeSchedule:
     return resolve_flow_schedule(next(iter(sampled.values())))
 
 
-def _flow_rows(args, config: ContinuousPolicyConfig, trajectories, store: TrajectoryStore, policy) -> list[dict]:
+def _flow_rows(
+    args, config: ContinuousPolicyConfig, trajectories, store: TrajectoryStore, policy
+) -> tuple[list[dict], list[dict]]:
     """Every sampled decision of the store as a Flow-SDE row with its rollout's GRPO advantage, or, under PPO, the
-    per-step rewards and end GAE reads."""
+    per-step rewards and end GAE reads; and under ``truncation: bootstrap`` the value-only row of the observation each
+    rollout its horizon cut stopped on."""
     flat, rewards, advantages, kept = _rollout_targets(args, config, trajectories)
     trained = [trajectory for trajectory, keep in zip(flat, kept.tolist(), strict=True) if keep]
     rollout_rows = [
@@ -346,8 +349,18 @@ def _flow_rows(args, config: ContinuousPolicyConfig, trajectories, store: Trajec
         for trajectory in trained
     ]
     if advantages is not None:
-        return attach_group_advantages(rollout_rows, advantages[kept])
-    return attach_gae_inputs(rollout_rows, rewards[kept], [_terminated(trajectory) for trajectory in trained])
+        return attach_group_advantages(rollout_rows, advantages[kept]), []
+    terminated = [_terminated(trajectory) for trajectory in trained]
+    rows = attach_gae_inputs(rollout_rows, rewards[kept], terminated)
+    if config.truncation == "terminal":
+        return rows, []
+    # trajectory_index is the rollout's position as attach_gae_inputs numbered it.
+    cut = [
+        (index, trajectory)
+        for index, (trajectory, ended) in enumerate(zip(trained, terminated, strict=False))
+        if not ended
+    ]
+    return rows, [{**flow_bootstrap_row(trajectory, policy), "trajectory_index": index} for index, trajectory in cut]
 
 
 def _reject_mixed_compute(policy: nn.Module, config: ContinuousPolicyConfig, world_size: int) -> None:
@@ -378,19 +391,15 @@ def _libero_flow_update(
     with, and the frozen ``reference_model_name_or_path`` under ``kl_coef``, loaded in the dtype the policy computes
     in. Raises, before any weight loads, on a ``model_revision`` (a flow policy loads the release at its pinned one or
     a saved directory), for DataLoader workers or pinned memory, which cannot hold the observations built on the
-    training device as the worker built them, for PPO continuing a cut rollout, which no Flow-SDE row values yet, and
-    for a parallelism other than data parallelism; and once loaded, for a scope not stored in fp32 and, under
-    ``kl_coef``, for a policy stored in more than one dtype."""
+    training device as the worker built them, and for a parallelism other than data parallelism; and once loaded,
+    for a scope not stored in fp32, trained parameters off the compute dtype and, under ``kl_coef``, a policy stored
+    in more than one dtype. PPO continues each rollout its horizon cut from a value-only row of where it stopped."""
     reject_non_default_args("a Flow-SDE update", model_config, "model_revision")
     if config.dataloader_num_workers or config.dataloader_pin_memory:
         raise ValueError(
             "a flow policy's rows build their observations on the training device, where the worker built them, which "
             "a DataLoader worker process cannot and pinned memory does not hold: set dataloader_num_workers: 0 and "
             "dataloader_pin_memory: false"
-        )
-    if config.advantage_estimator == "value" and config.truncation == "bootstrap":
-        raise ValueError(
-            "a Flow-SDE update has no value-only row to continue a rollout its horizon cut: set truncation: terminal"
         )
     parallel = context.parallelism_config
     sharded = {"tp_size": parallel.tp_size, "cp_size": parallel.cp_size, "pp_size": parallel.pp_size}
@@ -439,8 +448,8 @@ def _libero_flow_update(
         loading.observations(flow_policy, device=device), decisions_per_batch=config.per_device_train_batch_size
     )
     evaluator = FlowSdeEvaluator(_recorded_schedule(trajectories), policy.fingerprints)
-    rows = _flow_rows(args, config, trajectories, store, policy)
-    return _PolicyUpdate(flow_policy, rows, [], collator, evaluator, reference_model=reference)
+    rows, bootstrap_rows = _flow_rows(args, config, trajectories, store, policy)
+    return _PolicyUpdate(flow_policy, rows, bootstrap_rows, collator, evaluator, reference_model=reference)
 
 
 # One update builder per RL binding, by its (policy, action_expert, environment); the keys are RL_POLICY_BINDINGS'.

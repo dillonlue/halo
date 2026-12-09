@@ -6,6 +6,7 @@
 # agent-docs/robotics/rl.md
 
 # --- Model: the checkpoint the rollouts were sampled from, by the same path ---
+environment: robocasa
 model_name_or_path: /path/to/robocasa/gem4-sft/checkpoint
 
 # --- Rollouts ---
