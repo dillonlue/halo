@@ -14,16 +14,15 @@ from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_SCENE_CAMERA, LIBERO
 from halo.robotics.policies.inference_numerics import forward_numerics
 from halo.robotics.policies.libero_policy import (
     LIBERO_POLICY_STATE_DIM,
-    LiberoPolicyBase,
+    LiberoFlowPolicyBase,
     build_libero_embodiment,
     read_libero_frames,
 )
-from halo.robotics.policies.policy_base import PreparedDecision
 from halo.robotics.policies.smolvla.config import SmolVLAConfig
 from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.policies.smolvla.processing import build_smolvla_inputs, frames_to_unit_range
 from halo.robotics.policies.smolvla.release import VLM_REPO, VLM_REVISION
-from halo.robotics.schema import FlowSdeTraceRecord, PolicyFingerprints, PolicyOutput
+from halo.robotics.schema import PolicyFingerprints
 
 # lerobot's LIBERO camera mapping: the policy's camera name for each LIBERO camera it reads.
 LIBERO_CAMERA_FOR = {"image": LIBERO_SCENE_CAMERA, "image2": LIBERO_WRIST_CAMERA}
@@ -110,10 +109,9 @@ def smolvla_numerics(model: SmolVLAPolicy, *, batch_size: int) -> dict[str, Any]
     }
 
 
-class SmolVLALiberoPolicy(LiberoPolicyBase):
-    """SmolVLA on native LIBERO: the shared LIBERO payload, and an answer of the denoised chunk of LIBERO actions and
-    the path a :class:`~halo.robotics.rollouts.policy_workers.FlowModelWorker` sampled, whose tensors go into
-    ``tensors``; ``fingerprints`` names the files the policy samples with."""
+class SmolVLALiberoPolicy(LiberoFlowPolicyBase):
+    """SmolVLA on native LIBERO: the shared LIBERO payload, and an answer of the denoised chunk and its path over
+    latents of the chunk by the padded action width."""
 
     def __init__(
         self,
@@ -124,40 +122,11 @@ class SmolVLALiberoPolicy(LiberoPolicyBase):
         config: SmolVLAConfig,
         fingerprints: PolicyFingerprints,
     ):
-        super().__init__(policy_id, images, embodiment_adapter=libero_embodiment(config))
-        self.tensors = tensors
-        self.fingerprints = fingerprints
-        self.latent_shape = (config.chunk_size, config.max_action_dim)
-
-    def interpret(
-        self, prepared: PreparedDecision, raw: dict[str, Any], *, policy_version: int, sampling: dict[str, Any]
-    ) -> PolicyOutput:
-        """``raw`` holds the decoded chunk ``actions [chunk, 7]`` and the sampled path: ``flow_states [K + 1, chunk,
-        width]``, ``flow_times``, ``flow_diffusion``, ``flow_log_densities`` (None under the ``zero`` schedule) and
-        the schedule's kind and fingerprint. The chunk is recorded unclipped, as sampled; the rollout clips what it
-        executes."""
-        states = raw["flow_states"]
-        if states.shape[1:] != self.latent_shape or raw["actions"].shape != (states.shape[1], self.action_spec.dim):
-            raise ValueError(
-                f"SmolVLALiberoPolicy: the worker answered a path of states {list(states.shape)} and actions "
-                f"{list(raw['actions'].shape)}; the policy denoises {list(self.latent_shape)} latents into "
-                f"{self.action_spec.dim}-D actions"
-            )
-        log_densities = raw["flow_log_densities"]
-        record = FlowSdeTraceRecord(
-            schedule_kind=raw["schedule_kind"],
-            schedule_fingerprint=raw["schedule_fingerprint"],
-            states=self.tensors.put(states),
-            times=self.tensors.put(raw["flow_times"]),
-            diffusion=self.tensors.put(raw["flow_diffusion"]),
-            log_densities=None if log_densities is None else self.tensors.put(log_densities),
-            action_dim=self.action_spec.dim,
-        )
-        return PolicyOutput(
-            policy_id=self.policy_id,
-            policy_version=policy_version,
-            action_chunk=tuple(tuple(float(v) for v in row) for row in raw["actions"]),
-            sampling=sampling,
-            flow_trace=record,
-            fingerprints=self.fingerprints,
+        super().__init__(
+            policy_id,
+            images,
+            tensors,
+            embodiment_adapter=libero_embodiment(config),
+            fingerprints=fingerprints,
+            latent_shape=(config.chunk_size, config.max_action_dim),
         )

@@ -103,22 +103,26 @@ def lerobot_axis_angle(quat: torch.Tensor) -> torch.Tensor:
 def lerobot_libero_state(state: Mapping[str, Sequence[float]]) -> torch.Tensor:
     """The fp32 ``[8]`` state of one observation's state vectors in ``LEROBOT_LIBERO_STATE_LAYOUT``, as lerobot's LIBERO
     environment hands it to a policy: the world-frame eef position, :func:`lerobot_axis_angle` of its xyzw quaternion
-    and the two finger joints. Raises, naming them, on vectors the observation lacks."""
-    missing = [key for key in ("robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos") if key not in state]
+    and the two finger joints. A LeRobot demonstration records the axis-angle in the quaternion's place, which is read
+    as recorded. Raises, naming them, on vectors the observation lacks."""
+    from_quaternion = "robot0_eef_quat" in state or "robot0_eef_axis_angle" not in state
+    rotation_key = "robot0_eef_quat" if from_quaternion else "robot0_eef_axis_angle"
+    missing = [key for key in ("robot0_eef_pos", rotation_key, "robot0_gripper_qpos") if key not in state]
     if missing:
         raise ValueError(
-            f"lerobot_libero_state reads robot0_eef_pos, robot0_eef_quat and robot0_gripper_qpos; this observation "
-            f"records {sorted(state)}, without {missing}"
+            f"lerobot_libero_state reads robot0_eef_pos, robot0_eef_quat (a demonstration's robot0_eef_axis_angle) "
+            f"and robot0_gripper_qpos; this observation records {sorted(state)}, without {missing}"
         )
-    quat = torch.tensor([state["robot0_eef_quat"]], dtype=torch.float64)
     position = torch.tensor(state["robot0_eef_pos"], dtype=torch.float64)
     fingers = torch.tensor(state["robot0_gripper_qpos"], dtype=torch.float64)
-    if position.shape != (3,) or fingers.shape != (2,):
+    rotation = torch.tensor(state[rotation_key], dtype=torch.float64)
+    if position.shape != (3,) or fingers.shape != (2,) or rotation.shape != ((4,) if from_quaternion else (3,)):
         raise ValueError(
-            f"lerobot_libero_state takes a 3-D eef position and 2 finger joints, got {tuple(position.shape)} and "
-            f"{tuple(fingers.shape)}"
+            f"lerobot_libero_state takes a 3-D eef position, a quaternion of 4 or an axis-angle of 3, and 2 finger "
+            f"joints, got {tuple(position.shape)}, {rotation_key} {tuple(rotation.shape)} and {tuple(fingers.shape)}"
         )
-    return torch.cat([position.float(), lerobot_axis_angle(quat)[0], fingers.float()])
+    axis_angle = lerobot_axis_angle(rotation[None])[0] if from_quaternion else rotation.float()
+    return torch.cat([position.float(), axis_angle, fingers.float()])
 
 
 def libero_gripper_command(gripper: torch.Tensor) -> torch.Tensor:

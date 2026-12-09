@@ -4,8 +4,8 @@
 Runs on the simulator a frozen ``--cohort`` was frozen against, or the one serving ``--scene-split`` for seeded
 ``--task`` episodes: halo-robocasa for RoboCasa's splits, halo-libero for LIBERO's suites. Launches ``--sim-workers``
 of its servers with ``--sim-python`` (the simulator environment's interpreter), loads the policy's binding to that
-simulator on ``--device`` (chat and GEM-4 on RoboCasa, SmolVLA and GEM-4's LIBERO releases on LIBERO), and writes each
-episode to ``--store``. Prints one JSON line per episode and a summary with success and throughput."""
+simulator on ``--device`` (chat and GEM-4 on RoboCasa; SmolVLA, the VLM flow experts and GEM-4's LIBERO releases on
+LIBERO), and writes each episode to ``--store``. Prints one JSON line per episode and a summary with success and throughput."""
 
 import argparse
 import asyncio
@@ -25,7 +25,7 @@ from halo.robotics.feedback.feedback_workers import (
     build_feedback_hook,
 )
 from halo.robotics.frames import FrameOrientation
-from halo.robotics.libero import LIBERO_FRAME_ORIENTATION, LIBERO_SCENE_CAMERA
+from halo.robotics.libero import LIBERO_CAMERAS, LIBERO_FRAME_ORIENTATION, LIBERO_SCENE_CAMERA
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion
 from halo.robotics.policies.gem4.checkpoints import is_gem4_release, resolve_native_libero_release
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
@@ -33,8 +33,9 @@ from halo.robotics.policies.gem4.native_libero import GEM4_LIBERO_CAMERA_FOR, Ge
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA, Gem4RobotPolicy
 from halo.robotics.policies.policy_base import RobotPolicyBase
-from halo.robotics.policies.smolvla.libero import LIBERO_CAMERA_FOR, SmolVLALiberoPolicy
+from halo.robotics.policies.smolvla.libero import SmolVLALiberoPolicy
 from halo.robotics.policies.smolvla.release import get_native_num_steps, resolve_smolvla_checkpoint
+from halo.robotics.policies.vlm_conditioning.libero import VlmFlowLiberoPolicy
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, reject_unread_feedback
 from halo.robotics.rollouts.policy_loading import (
@@ -45,6 +46,7 @@ from halo.robotics.rollouts.policy_loading import (
     load_gem4_native_libero_policy,
     load_gem4_policy,
     load_smolvla_libero_policy,
+    load_vlm_flow_libero_policy,
     read_gem4_bounds,
     resolve_chat_prompt_version,
     write_gem4_bounds,
@@ -55,14 +57,20 @@ from halo.robotics.simulation.backend import SimulatorBackend
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool, build_simulator_pool
 from scripts.cli_arguments import SIMULATOR_BACKENDS, add_flow_schedule_args, resolve_flow_schedule_args
 
+# The flow-matching policies, each on native LIBERO, by the --policy name that loads it.
+_LIBERO_FLOW_POLICIES = {"smolvla": SmolVLALiberoPolicy, "vlm_flow": VlmFlowLiberoPolicy}
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--policy", required=True, choices=["chat", "gem4", "smolvla"], help="policy kind")
+    parser.add_argument(
+        "--policy", required=True, choices=["chat", "gem4", *_LIBERO_FLOW_POLICIES], help="policy kind"
+    )
     parser.add_argument(
         "--model",
         required=True,
-        help="Hub id or checkpoint directory (GEM-4: release dir or checkpoint; SmolVLA: the release or a saved policy)",
+        help="Hub id or checkpoint directory (GEM-4: release dir or checkpoint; SmolVLA: the release or a saved "
+        "policy; vlm_flow: the directory save_vlm_flow_expert wrote)",
     )
     parser.add_argument("--revision", default=None, help="Hub revision of --model")
     parser.add_argument(
@@ -155,7 +163,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--seed",
         type=int,
         default=None,
-        help="seed of the first --task episode, later ones adding 1 (default 0), and of SmolVLA's noise generator, "
+        help="seed of the first --task episode, later ones adding 1 (default 0), and of a flow policy's noise generator, "
         "which needs its own per collection",
     )
     parser.add_argument("--horizon", type=int, default=None, help="steps before an episode stops (with --task)")
@@ -220,6 +228,7 @@ def _resolve_policy_class(args: argparse.Namespace, backend: SimulatorBackend) -
     bindings = {
         "chat": (ChatPolicy,),
         "smolvla": (SmolVLALiberoPolicy,),
+        "vlm_flow": (VlmFlowLiberoPolicy,),
         "gem4": (Gem4NativeLiberoPolicy, gem4_on_robocasa),
     }[args.policy]
     bound = [policy_class for policy_class in bindings if policy_class.action_spec == backend.action_spec]
@@ -288,6 +297,15 @@ def _load_policy(
             store.tensors,
             device=args.device,
             revision=args.revision,
+            policy_version=args.policy_version,
+            seed=args.seed,
+        )
+    if policy_class is VlmFlowLiberoPolicy:
+        return load_vlm_flow_libero_policy(
+            args.model,
+            store.images,
+            store.tensors,
+            device=args.device,
             policy_version=args.policy_version,
             seed=args.seed,
         )
@@ -430,18 +448,23 @@ def _reject_gem4_flags(
 
 
 def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> None:
-    """Raises, before any model loads, for a flow schedule given to a chat or GEM-4 policy, and for what a SmolVLA run
-    cannot honour: GEM-4's bounds, a temperature, no --seed, and an episode that does not render a camera SmolVLA
-    reads."""
-    if args.policy != "smolvla":
+    """Raises, before any model loads, for a flow schedule given to a chat or GEM-4 policy, and for what a flow
+    policy's run cannot honour: GEM-4's bounds, a temperature, no --seed, a --revision of a VLM flow expert, whose
+    record names its backbone's, and an episode that does not render a LIBERO camera."""
+    if args.policy not in _LIBERO_FLOW_POLICIES:
         if any(value is not None for value in (args.flow_schedule, args.flow_scale, args.flow_steps)):
-            raise SystemExit("--flow-schedule names a flow-matching policy's sampler; give --policy smolvla")
+            raise SystemExit(
+                f"--flow-schedule names a flow-matching policy's sampler; give --policy one of "
+                f"{sorted(_LIBERO_FLOW_POLICIES)}"
+            )
         return
     if args.seed is None:
         raise SystemExit(
-            "--policy smolvla draws its noise from --seed; give each collection its own, since two collections of "
-            "one cohort under one seed draw from one noise stream"
+            f"--policy {args.policy} draws its noise from --seed; give each collection its own, since two collections "
+            "of one cohort under one seed draw from one noise stream"
         )
+    if args.policy == "vlm_flow" and args.revision is not None:
+        raise SystemExit("--policy vlm_flow loads the backbone revision its expert's record names; drop --revision")
     given = [
         flag
         for flag, value in (
@@ -454,12 +477,13 @@ def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> No
     ]
     if given:
         raise SystemExit(
-            f"SmolVLA samples under --flow-schedule and normalizes with its own statistics; drop {', '.join(given)}"
+            f"--policy {args.policy} samples under --flow-schedule and normalizes with its own statistics; drop "
+            f"{', '.join(given)}"
         )
-    for camera in LIBERO_CAMERA_FOR.values():
+    for camera in LIBERO_CAMERAS:
         unseen = [spec.episode_id for spec in specs if camera not in spec.cameras]
         if unseen:
-            raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; SmolVLA on LIBERO reads it")
+            raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; a policy on native LIBERO reads it")
 
 
 def _reject_feedback_flags(args: argparse.Namespace, policy_class: type[RobotPolicyBase]) -> None:
@@ -488,12 +512,12 @@ def _native_num_steps(args: argparse.Namespace) -> int | None:
 
 
 def _flags_sampling(args: argparse.Namespace) -> dict:
-    """The sampling settings the flags name without a cohort: SmolVLA's schedule, which it must be given, or another
-    policy's temperature, by default RolloutSettings'."""
-    if args.policy == "smolvla":
+    """The sampling settings the flags name without a cohort: a flow policy's schedule, which it must be given, or
+    another policy's temperature, by default RolloutSettings'."""
+    if args.policy in _LIBERO_FLOW_POLICIES:
         schedule = resolve_flow_schedule_args(args, _native_num_steps(args))
         if schedule is None:
-            raise SystemExit("--policy smolvla samples under --flow-schedule; give it (zero is the native sampler)")
+            raise SystemExit(f"--policy {args.policy} samples under --flow-schedule; give it")
         return build_flow_sampling(schedule)
     sampling = dict(RolloutSettings().sampling) if args.temperature is None else {"temperature": args.temperature}
     if args.gem4_action_std is not None:
@@ -503,8 +527,8 @@ def _flags_sampling(args: argparse.Namespace) -> dict:
 
 def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None) -> RolloutSettings:
     """The cohort's settings, refusing a flag that asks for others; without a cohort, the flags'. Exits when the
-    sampling settings do not fit the policy: SmolVLA samples under a Flow-SDE schedule alone, and no other policy
-    under one."""
+    sampling settings do not fit the policy: a flow policy samples under a Flow-SDE schedule alone, and no other
+    policy under one."""
     if cohort is None:
         sampling = _flags_sampling(args)
         executed_steps = args.executed_steps
@@ -527,15 +551,15 @@ def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None)
                 "flag, or freeze another cohort with those settings."
             )
         sampling, executed_steps = dict(frozen.sampling), frozen.executed_steps
-    if args.policy == "smolvla":
+    if args.policy in _LIBERO_FLOW_POLICIES:
         try:
             resolve_flow_schedule(sampling)
         except ValueError as error:
-            raise SystemExit(f"--policy smolvla cannot sample with {sampling}: {error}") from None
+            raise SystemExit(f"--policy {args.policy} cannot sample with {sampling}: {error}") from None
         if executed_steps is None:
             raise SystemExit(
-                "--policy smolvla runs a chunk's first --executed-steps actions; give them, or a cohort that freezes "
-                "them (the release replans after every action)"
+                f"--policy {args.policy} runs a chunk's first --executed-steps actions; give them, or a cohort that "
+                "freezes them"
             )
     elif FLOW_SCHEDULE_SAMPLING in sampling:
         raise SystemExit(f"{sampling} names a flow-matching policy's sampler; {args.policy} samples otherwise")

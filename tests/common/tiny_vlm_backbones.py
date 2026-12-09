@@ -10,12 +10,16 @@ import torch
 from transformers import AutoModelForImageTextToText, PreTrainedModel
 
 from halo.robotics.artifacts import ImageStore
-from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC
+from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC, LIBERO_CAMERAS
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
+from halo.robotics.policies.libero_policy import build_libero_payload
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
-from halo.robotics.policies.vlm_conditioning.libero import LIBERO_FLOW_PROMPT
+from halo.robotics.policies.vlm_conditioning.libero import (
+    LIBERO_FLOW_PROMPT,
+    LIBERO_FLOW_TOKEN_BUDGETS,
+)
 from halo.robotics.schema import RobotObservation
 from tests.common.flow_expert_backbone import tiny_flow_expert_config
 from tests.common.models import MINISTRAL_3_3B, NESO_4B, PINNED_REVISIONS
@@ -104,6 +108,7 @@ def tiny_vlm_adapter(model_type: str, backbone: PreTrainedModel) -> VlmCondition
         LIBERO_FLOW_PROMPT,
         proprio_bounds=LIBERO_STATE_BOUNDS,
         action_bounds=LIBERO_ACTION_BOUNDS,
+        max_length=LIBERO_FLOW_TOKEN_BUDGETS[model_type],
     )
 
 
@@ -120,11 +125,11 @@ def tiny_vlm_flow_policy(model_type: str, seed: int = 0, **expert) -> FlowExpert
 def libero_observation(
     images: ImageStore, instruction: str, step: int, state: list[float], generator: np.random.Generator
 ) -> RobotObservation:
-    """A LIBERO observation at ``step``: a random 256-px frame per camera of the flow prompt and the 8-D ``state``
-    split into its vectors."""
+    """A LIBERO observation at ``step`` as a demonstration records it: a random 256-px frame per LIBERO camera and the
+    8-D ``state`` split into LeRobot's vectors."""
     frames = tuple(
         images.put(generator.integers(0, 256, (LIBERO_FRAME_SIDE, LIBERO_FRAME_SIDE, 3), dtype=np.uint8), camera)
-        for camera in LIBERO_FLOW_PROMPT.cameras
+        for camera in LIBERO_CAMERAS
     )
     widths = [size for _, size in LEROBOT_LIBERO_STATE_LAYOUT]
     split = np.split(np.asarray(state, dtype=np.float64), np.cumsum(widths)[:-1])
@@ -132,7 +137,8 @@ def libero_observation(
         step_index=step,
         images=frames,
         state={
-            key: tuple(float(v) for v in part) for key, part in zip(LIBERO_FLOW_PROMPT.state_keys, split, strict=True)
+            key: tuple(float(v) for v in part)
+            for (key, _), part in zip(LEROBOT_LIBERO_STATE_LAYOUT, split, strict=True)
         },
         instruction=instruction,
     )
@@ -148,3 +154,13 @@ def libero_contexts(images: ImageStore, instructions: list[str], seed: int = 0) 
         observation = libero_observation(images, instruction, int(generator.integers(0, 200)), state, generator)
         contexts.append(DecisionContext(instruction=instruction, observations=(observation,)))
     return contexts
+
+
+def libero_payloads(images: ImageStore, contexts: list[DecisionContext]) -> list[dict]:
+    """Each context's shared LIBERO payload, as a rollout or a training row prepares it."""
+    return [build_libero_payload(images, context) for context in contexts]
+
+
+def libero_rows(images: ImageStore, instructions: list[str], seed: int = 0) -> list[dict]:
+    """The payloads of :func:`libero_contexts`."""
+    return libero_payloads(images, libero_contexts(images, instructions, seed))

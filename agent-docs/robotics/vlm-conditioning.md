@@ -32,16 +32,21 @@ picks the entry from the backbone's config and raises for any other type.
 
 ## Rendering a decision
 
-`build_observations(contexts, images)` writes each `DecisionContext` with the chat policies' `decision_messages`
-([Chat policies → Prompt format](chat-policies.md#prompt-format)) under `LIBERO_FLOW_PROMPT` (`libero.py`). The turn holds a system
-prompt, the task, a label and a frame per camera and the state vectors to four decimals: `LIBERO_CAMERAS` and the
-8-D state a LeRobot demonstration records ([LIBERO demonstrations](demonstrations.md#libero-demonstrations)), the
-frames top-down as stored. The processor renders the batch with the generation prompt
-appended, right-padded to the longest row. It returns the processor's tensors and `proprio`: the current observation's
-`robot0_eef_pos`, `robot0_eef_axis_angle` and `robot0_gripper_qpos`, mapped onto [-1, 1] by BOUNDS_Q99
+A `FlowChatPrompt` (`adapter.py`) writes a decision as one chat turn: its system prompt, then the task, a labelled frame
+per camera and the state vectors to four decimals. Each text part ends at a frame, so neither family's template joins
+two text parts, and the turn holds no step index, which a LeRobot demonstration (no-op steps dropped) and a rollout
+count differently. `build_observations(instructions, states, frames)` renders a batch through the processor with the
+generation prompt appended, right-padded to `max_length` when the adapter has one, and raises when a row renders past
+it. It returns the processor's tensors and `proprio`, the state mapped onto [-1, 1] by BOUNDS_Q99
 (`halo/robotics/policies/normalization.py`, which GEM-4 shares). `normalize_actions` maps demonstrated actions to the
-expert's targets under the action bounds, and `decode_actions` maps a chunk back. The caller supplies both bounds;
-the runs below read the train split's q01 and q99.
+expert's targets under the action bounds, and `decode_actions` maps a chunk back.
+
+On LIBERO (`libero.py`), `LIBERO_FLOW_PROMPT` labels the two cameras "Scene camera" and "Wrist camera" and writes the
+8-D state of `LEROBOT_LIBERO_STATE_LAYOUT`. `build_libero_flow_observations(adapter, rows)` reads each row's
+[shared LIBERO payload](libero-simulator.md): both frames turned as LIBERO's datasets turned MuJoCo's render, the state
+`lerobot_libero_state` built and the instruction. Training rows and rollouts build their tensors this one way.
+`LIBERO_FLOW_TOKEN_BUDGETS` pads every decision to 384 tokens for Ministral 3 and 320 for Qwen3.5: the longest
+LIBERO-Object or LIBERO-Spatial instruction at a state of -12.3456 in every value renders to 370 and 293.
 
 Neso-4B's prompt for LIBERO-Spatial task 0 at step 40, each frame's 66 tokens shown as `<frame>`:
 
@@ -50,9 +55,9 @@ Neso-4B's prompt for LIBERO-Spatial task 0 at step 40, each frame's 66 tokens sh
 You control a robot arm. Read the task, the camera images and the arm's state.<|im_end|>
 <|im_start|>user
 Task: pick up the black bowl between the plate and the ramekin and place it on the plate
-agentview at step 40:<frame>
-robot0_eye_in_hand at step 40:<frame>
-State at step 40: robot0_eef_pos=[-0.0462, 0.1538, 0.9161]; robot0_eef_axis_angle=[3.1231, -0.0139, 0.0600]; robot0_gripper_qpos=[0.0298, -0.0299]<|im_end|>
+Scene camera:<frame>
+Wrist camera:<frame>
+State: robot0_eef_pos=[-0.0462, 0.1538, 0.9161]; robot0_eef_axis_angle=[3.1231, -0.0139, 0.0600]; robot0_gripper_qpos=[0.0298, -0.0299]<|im_end|>
 <|im_start|>assistant
 <think>
 
@@ -60,10 +65,9 @@ State at step 40: robot0_eef_pos=[-0.0462, 0.1538, 0.9161]; robot0_eef_axis_angl
 
 ```
 
-Under prompt version 2 every text starts on a line of its own, so Ministral 3 renders the same user turn between
-`<s>[SYSTEM_PROMPT]...[/SYSTEM_PROMPT][INST]` and `[/INST]`. Its template adds a dated default system prompt to a
-conversation that has none, so the flow prompt always carries its own. `tests/cpu/robotics/test_vlm_conditioning.py`
-pins both prompts.
+Ministral 3 renders the same user turn between `<s>[SYSTEM_PROMPT]...[/SYSTEM_PROMPT][INST]` and `[/INST]`. Its
+template adds a dated default system prompt to a conversation that has none, so the flow prompt always carries its
+own. `tests/cpu/robotics/test_vlm_conditioning.py` pins both prompts.
 
 ## Encoding
 
@@ -75,10 +79,15 @@ read every real token before any pad. A row encodes the same alone and batched (
 
 ```python
 adapter = VlmConditioningAdapter(
-    backbone.config, processor, LIBERO_FLOW_PROMPT, proprio_bounds=state_bounds, action_bounds=action_bounds
+    backbone.config,
+    processor,
+    LIBERO_FLOW_PROMPT,
+    proprio_bounds=state_bounds,
+    action_bounds=action_bounds,
+    max_length=LIBERO_FLOW_TOKEN_BUDGETS[backbone.config.model_type],
 )
 policy = FlowExpertPolicy(FlowExpertConfig(chunk_size=8, action_dim=7), backbone, adapter)
-observations = adapter.build_observations(contexts, images)
+observations = build_libero_flow_observations(adapter, payloads, device="cuda")
 with torch.no_grad():
     conditioning = policy.encode_observation(observations)
     trace = sample_flow_trace(lambda x, tau: policy.velocity(x, tau, conditioning), schedule, noise, generator)
@@ -112,12 +121,26 @@ rank writes. The checkpoint holds no backbone weights. A backbone that trained, 
 fingerprinted as it is at the save, so it is saved on its own and loaded back as the backbone.
 
 `load_vlm_flow_expert(directory, backbone, processor)` rebuilds the adapter from the saved bounds and prompt and loads
-the expert and value head at their saved dtype. The prompt records its `prompt_version`; a record that names none was
-written before versions were, and loads under version 1. It refuses, naming the keys, a backbone or processor that would
+the expert and value head at their saved dtype. It refuses, naming the keys, a backbone or processor that would
 condition the expert otherwise: other weights, dtype or attention, another model type, family setting, read layer or
 width, another processor or another rendering of a decision. Two releases of one architecture, such as Neso-4B and
 Qwen3.5-4B, differ only in the weights fingerprint. Loading also refuses saved weights that are not exactly the rebuilt
-policy's outside the backbone, in either direction, and a record whose format is not `halo-vlm-flow-expert/2`.
+policy's outside the backbone, in either direction, and a record whose format is not `halo-vlm-flow-expert/3`: a
+`/2` record holds a chat prompt format, which this adapter no longer writes.
+
+## Native LIBERO
+
+`VlmFlowLiberoPolicy` (`libero.py`) binds a saved expert to the [native LIBERO server](libero-simulator.md) on
+`LiberoFlowPolicyBase`, as SmolVLA's binding is. A `FlowModelWorker` builds every forward's tensors with
+`build_libero_flow_observations` at its `max_batch` rows and the family's token budget, samples the chunk under the
+cohort's Flow-SDE schedule, and the binding records the path in the tensor store. `vlm_flow_libero_fingerprints` names
+the expert's weights and config beside the backbone's identity, the inputs (processor, prompt and its rendering,
+family, read layer, embodiment) and the bounds; `vlm_flow_numerics` records the backbone's dtype and attention, the
+batch shape, the expert's dtype and the fp32 matmul settings as every rollout's `inference` provenance.
+
+`load_vlm_flow_libero_policy(expert)` (`halo/robotics/rollouts/policy_loading.py`) loads the backbone and processor the
+record names, at its dtype and attention, then the expert over them. `collect_rollouts.py --policy vlm_flow --model
+<expert>` runs it on a frozen LIBERO cohort or seeded tasks, with `--seed` and a Flow-SDE schedule as for SmolVLA.
 
 ## Training
 
@@ -132,8 +155,11 @@ stay as loaded.
 
 ## Measured on LIBERO-Spatial
 
-Each release ran on one H200 with the backbone in bf16 under SDPA and frozen, its prompts rendered under prompt
-version 1. The expert ran at its defaults: 8 x 7
+These runs wrote each decision with the chat policies' `decision_messages` under prompt version 1 and read the
+stored frames unturned; the adapter now writes `LIBERO_FLOW_PROMPT` from the shared LIBERO payload, so these experts
+predate it.
+
+Each release ran on one H200 with the backbone in bf16 under SDPA and frozen. The expert ran at its defaults: 8 x 7
 chunks, width 512, 6 layers, 27.6M and 27.3M parameters with the feature projection. It trained in fp32 in a loop of
 its own (`jobs/ij1-vlm-flow/vlm_flow_job.py`, outside the repository), not through `DistributedSFTTrainer` under the
 bf16 FSDP2 wrap. The run took 600 steps at batch 32 on the train split's 47,678 windows, with AdamW at 3e-4, 25 warmup
@@ -168,10 +194,9 @@ tell the windows apart, and Ministral 3's barely do. Zeroing them costs 0.087 an
 
 - No entry script or collator ships: the tests and the measured runs build their own. The trainer's own
   checkpoints hold the whole policy and no conditioning record.
-- The prompt reads the demonstrations' `robot0_eef_axis_angle`. The LIBERO server's observation carries
-  `robot0_eef_quat` in its place (`LIBERO_STATE_LAYOUT`), so a rollout converts it before `build_observations`.
-- The step index in the prompt counts a LeRobot demonstration's steps after its no-op steps were dropped, while a live
-  rollout counts every step.
+- Pixtral encodes a batch's frames as one sequence, so a frame's offset in it, which the other decisions of its batch
+  set, rounds Ministral 3's features: a decision rescored beside other decisions than it was sampled with sits within
+  1e-5 of its recorded log-density on CPU. Qwen3.5 encodes each frame alone and rescores exactly.
 - The backbone runs every decoder layer, the half above the read included.
 - Halo's FSDP2 wrap finds no decoder-layer list under `backbone`, so it shards the policy as one group, all-gathered
   for the whole forward.

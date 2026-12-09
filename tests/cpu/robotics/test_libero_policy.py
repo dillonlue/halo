@@ -131,7 +131,7 @@ def test_the_embodiment_records_the_shared_conversion_and_the_model_s_cameras_in
 def test_a_state_without_the_vectors_lerobot_reads_names_them():
     with pytest.raises(ValueError, match=r"without \['robot0_eef_quat'\]"):
         lerobot_libero_state({"robot0_eef_pos": (0.0,) * 3, "robot0_gripper_qpos": (0.0,) * 2})
-    with pytest.raises(ValueError, match="robot0_eef_pos', 'robot0_eef_quat', 'robot0_gripper_qpos'"):
+    with pytest.raises(ValueError, match=r"without \['robot0_eef_pos', 'robot0_gripper_qpos'\]"):
         lerobot_libero_state({"robot0_eef_axis_angle": (0.0,) * 3})
 
 

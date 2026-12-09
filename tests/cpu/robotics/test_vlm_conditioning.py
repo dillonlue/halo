@@ -25,6 +25,7 @@ from halo.distributed.parallelism_config import ParallelismConfig
 from halo.model_loading.parallel.peft_setup import configure_adapter_training
 from halo.models.introspection.module_tree import backbone_with_layers, decoder_layers
 from halo.robotics.artifacts import ImageStore
+from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_CAMERAS
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.normalization import BoundsQ99, denormalize, normalize
@@ -41,6 +42,11 @@ from halo.robotics.policies.vlm_conditioning.families import (
     VlmConditioningFamily,
     require_vlm_conditioning_family,
 )
+from halo.robotics.policies.vlm_conditioning.libero import (
+    LIBERO_FLOW_PROMPT,
+    LIBERO_FLOW_TOKEN_BUDGETS,
+    build_libero_flow_observations,
+)
 from halo.trainers.sft import DistributedSFTTrainer
 from tests.common.distributed import one_rank_gloo_mesh
 from tests.common.flow_expert_backbone import tiny_flow_expert_policy
@@ -53,6 +59,7 @@ from tests.common.tiny_vlm_backbones import (
     VLM_RELEASES,
     libero_contexts,
     libero_observation,
+    libero_payloads,
     release_config,
     release_processor,
     tiny_vlm_adapter,
@@ -78,7 +85,6 @@ IMAGE_TOKENS_PER_FRAME = {"mistral3": 100, "qwen3_5": 64}
 # A side each processor resizes, against which the no-resampling check must fire.
 RESAMPLED_SIDE = {"mistral3": 256, "qwen3_5": 224}
 # LIBERO-Spatial task 0's demonstration libero_spatial-task00-a687471e75-000011 at step 40.
-PINNED_STEP = 40
 PINNED_STATE = [
     -0.04617036506533623,
     0.15380136668682098,
@@ -89,12 +95,9 @@ PINNED_STATE = [
     0.029829910025000572,
     -0.029886066913604736,
 ]
-# decision_messages' parts as each template joins them: after the task (``between``) and after each frame
-# (``after_frame``). A change to how it writes the parts changes these separators.
-# Under prompt version 2 every text starts on a line of its own, so both templates render the same user turn.
 _PINNED_USER_TURN = (
-    "Task: pick up the black bowl between the plate and the ramekin and place it on the plate\nagentview at step 40:"
-    "<frame>\nrobot0_eye_in_hand at step 40:<frame>\nState at step 40: robot0_eef_pos=[-0.0462, 0.1538, 0.9161]; "
+    "Task: pick up the black bowl between the plate and the ramekin and place it on the plate\nScene camera:<frame>"
+    "\nWrist camera:<frame>\nState: robot0_eef_pos=[-0.0462, 0.1538, 0.9161]; "
     "robot0_eef_axis_angle=[3.1231, -0.0139, 0.0600]; robot0_gripper_qpos=[0.0298, -0.0299]"
 )
 _SYSTEM_TEXT = "You control a robot arm. Read the task, the camera images and the arm's state."
@@ -139,6 +142,11 @@ def _velocity(policy, observations, actions, tau: float = 0.7) -> torch.Tensor:
         return policy.velocity(actions, torch.full((actions.shape[0],), tau), conditioning)
 
 
+def _observations(adapter: VlmConditioningAdapter, images: ImageStore, contexts) -> dict[str, torch.Tensor]:
+    """The adapter's observation tensors of each context's shared LIBERO payload, as a rollout's worker builds them."""
+    return build_libero_flow_observations(adapter, libero_payloads(images, contexts), device="cpu")
+
+
 def _model_inputs(observations) -> dict[str, torch.Tensor]:
     return {name: value for name, value in observations.items() if name != PROPRIO_INPUT}
 
@@ -156,7 +164,8 @@ def test_the_registry_reads_half_depth_and_pins_each_releases_frame_and_template
 
 
 def test_the_release_tables_cover_exactly_the_registered_families():
-    for table in (VLM_RELEASES, RELEASE_SETTINGS, IMAGE_TOKENS_PER_FRAME, RESAMPLED_SIDE, PINNED_PROMPTS, FRAME_RUN):
+    tables = (VLM_RELEASES, RELEASE_SETTINGS, IMAGE_TOKENS_PER_FRAME, RESAMPLED_SIDE, PINNED_PROMPTS, FRAME_RUN)
+    for table in (*tables, LIBERO_FLOW_TOKEN_BUDGETS):
         assert table.keys() == VLM_CONDITIONING_FAMILIES.keys()
 
 
@@ -197,18 +206,20 @@ def test_the_processor_resamples_no_frame_at_the_pinned_side(model_type):
 
 def test_the_prompt_of_a_libero_decision_is_pinned(model_type, images):
     """The system turn, the task, each camera's label and frame, the state to four decimals and the generation prompt,
-    as each release's processor and chat template render them under prompt version 2."""
+    one text part ending at each frame, as each release's processor and chat template render them; then the pads up to
+    the family's token budget."""
     adapter = tiny_vlm_adapter(model_type, tiny_vlm_backbone(model_type))
-    observation = libero_observation(images, INSTRUCTIONS[0], PINNED_STEP, PINNED_STATE, np.random.default_rng(0))
+    observation = libero_observation(images, INSTRUCTIONS[0], 40, PINNED_STATE, np.random.default_rng(0))
     context = DecisionContext(instruction=INSTRUCTIONS[0], observations=(observation,))
-    observations = adapter.build_observations([context], images)
-    ids = observations["input_ids"][0]
+    observations = _observations(adapter, images, [context])
+    kept = observations["attention_mask"][0].bool()
+    assert observations["input_ids"].shape[1] == LIBERO_FLOW_TOKEN_BUDGETS[model_type] > int(kept.sum())
+    ids = observations["input_ids"][0][kept]
     text = adapter.processor.tokenizer.decode(ids, skip_special_tokens=False)
     frames = FRAME_RUN[model_type].findall(text)
     assert len(frames) == 2
     rendered = FRAME_RUN[model_type].sub("<frame>", text)
     assert rendered == PINNED_PROMPTS[model_type], f"the prompt now renders as {rendered!r}"
-    assert bool(observations["attention_mask"].all())
 
 
 def test_hidden_state_k_is_the_output_of_decoder_layer_k_minus_one(model_type, images):
@@ -220,7 +231,7 @@ def test_hidden_state_k_is_the_output_of_decoder_layer_k_minus_one(model_type, i
     outputs = {}
     for index, layer in enumerate(layers):
         layer.register_forward_hook(lambda _m, _a, out, index=index: outputs.__setitem__(index, out))
-    inputs = _model_inputs(adapter.build_observations(libero_contexts(images, INSTRUCTIONS[:2]), images))
+    inputs = _model_inputs(_observations(adapter, images, libero_contexts(images, INSTRUCTIONS[:2])))
     with torch.no_grad():
         hidden_states = backbone(**inputs, output_hidden_states=True).hidden_states
     assert len(hidden_states) == len(layers) + 1
@@ -231,7 +242,7 @@ def test_hidden_state_k_is_the_output_of_decoder_layer_k_minus_one(model_type, i
 
 def test_the_expert_reads_the_pinned_layer_over_every_kept_token_and_the_normalized_state(policy, model_type, images):
     contexts = libero_contexts(images, INSTRUCTIONS)
-    observations = policy.adapter.build_observations(contexts, images)
+    observations = _observations(policy.adapter, images, contexts)
     with torch.no_grad():
         conditioning = policy.encode_observation(observations)
         direct = policy.backbone(**_model_inputs(observations), output_hidden_states=True)
@@ -249,21 +260,25 @@ def test_the_expert_reads_the_pinned_layer_over_every_kept_token_and_the_normali
     assert bool((image_positions <= mask).all())
     assert image_positions.sum(dim=1).tolist() == [2 * IMAGE_TOKENS_PER_FRAME[model_type]] * len(contexts)
     states = torch.tensor(
-        [[v for key in policy.adapter.prompt.state_keys for v in c.observations[-1].state[key]] for c in contexts]
+        [[v for key, _ in LEROBOT_LIBERO_STATE_LAYOUT for v in c.observations[-1].state[key]] for c in contexts]
     )
     assert torch.equal(conditioning.proprio, normalize(states.float(), LIBERO_STATE_BOUNDS))
     assert conditioning.proprio.dtype == torch.float32
 
 
 def test_libero_frames_reach_the_tower_at_the_pinned_side(model_type, images):
-    """LIBERO's 256-px frames reach Ministral 3's tower resized bicubically to 280 px, and Neso-4B's at their own 256
-    px, a grid of 16 x 16 patches; either way the processor's pixels are those of the frame at that side with its
-    resizing off."""
+    """LIBERO's 256-px frames, the scene camera's then the wrist camera's, each mirrored as LIBERO's datasets turn a
+    stored frame, reach Ministral 3's tower resized bicubically to 280 px, and Neso-4B's at their own 256 px, a grid of
+    16 x 16 patches; either way the processor's pixels are those of the frame at that side with its resizing off."""
     adapter = tiny_vlm_adapter(model_type, tiny_vlm_backbone(model_type))
     contexts = libero_contexts(images, INSTRUCTIONS[:2])
-    observations = adapter.build_observations(contexts, images)
+    observations = _observations(adapter, images, contexts)
     side = RELEASE_SETTINGS[model_type][1]
-    stored = [Image.fromarray(images.get(frame)) for context in contexts for frame in context.observations[-1].images]
+    stored = [
+        Image.fromarray(np.ascontiguousarray(images.get(context.observations[-1].image(camera))[:, ::-1]))
+        for context in contexts
+        for camera in LIBERO_CAMERAS
+    ]
     at_side = [
         frame.resize((side, side), Image.Resampling.BICUBIC) if frame.width != side else frame for frame in stored
     ]
@@ -281,12 +296,14 @@ def test_a_row_encodes_alike_alone_and_batched(policy, images):
     layers let the batch reach a row."""
     contexts = libero_contexts(images, INSTRUCTIONS)
     with torch.no_grad():
-        batched = policy.encode_observation(policy.adapter.build_observations(contexts, images))
+        batched = policy.encode_observation(_observations(policy.adapter, images, contexts))
         for row, context in enumerate(contexts):
-            alone = policy.encode_observation(policy.adapter.build_observations([context], images))
-            length = alone.features.shape[1]
+            alone = policy.encode_observation(_observations(policy.adapter, images, [context]))
+            length = int(alone.feature_mask.sum())
             assert torch.equal(batched.feature_mask[row].nonzero().flatten(), torch.arange(length))
-            torch.testing.assert_close(batched.features[row, :length], alone.features[0], rtol=1e-5, atol=1e-6)
+            torch.testing.assert_close(
+                batched.features[row, :length], alone.features[0, :length], rtol=1e-5, atol=1e-6
+            )
 
 
 def _with_observation(context: DecisionContext, **changes) -> DecisionContext:
@@ -317,9 +334,9 @@ def _with_state(context: DecisionContext, key: str, delta: float) -> DecisionCon
 def test_each_input_reaches_its_rows_velocity_alone(policy, images, name, change):
     contexts = libero_contexts(images, INSTRUCTIONS)
     actions = _noisy_actions(policy, len(contexts))
-    base = _velocity(policy, policy.adapter.build_observations(contexts, images), actions)
+    base = _velocity(policy, _observations(policy.adapter, images, contexts), actions)
     contexts[1] = change(contexts[1], images)
-    changed = _velocity(policy, policy.adapter.build_observations(contexts, images), actions)
+    changed = _velocity(policy, _observations(policy.adapter, images, contexts), actions)
     for row in (0, 2):
         torch.testing.assert_close(changed[row], base[row], rtol=1e-5, atol=1e-6)
     assert (changed[1] - base[1]).abs().max() > 1e-4, name
@@ -336,7 +353,7 @@ def test_the_head_stays_as_loaded_and_projects_one_position_per_row(model_type, 
     assert head.weight is policy.backbone.get_input_embeddings().weight
     logits = []
     head.register_forward_hook(lambda _m, _a, out: logits.append(out.shape))
-    observations = policy.adapter.build_observations(libero_contexts(images, INSTRUCTIONS), images)
+    observations = _observations(policy.adapter, images, libero_contexts(images, INSTRUCTIONS))
     with torch.no_grad():
         conditioning = policy.encode_observation(observations)
         trace = sample_flow_trace(
@@ -373,28 +390,28 @@ class _Rows(torch.utils.data.Dataset):
         return self.rows[index]
 
 
-def _demonstrations(images: ImageStore, size: int, chunk: int) -> tuple[list[DecisionContext], _Rows]:
-    """Decisions over two instructions, and a row per decision naming it, as a dataset row holds plain values: each
-    instruction demonstrates its own chunk, ±0.6 on every dimension once normalized, plus a little noise, and the last
-    step of every fourth chunk falls past its episode's end."""
+def _demonstrations(images: ImageStore, size: int, chunk: int) -> _Rows:
+    """A row per decision over two instructions, each holding its decision's LIBERO payload, as a dataset row holds
+    plain values: each instruction demonstrates its own chunk, ±0.6 on every dimension once normalized, plus a little
+    noise, and the last step of every fourth chunk falls past its episode's end."""
     generator = torch.Generator().manual_seed(1)
     contexts = libero_contexts(images, [INSTRUCTIONS[index % 2] for index in range(size)], seed=2)
     rows = []
-    for index in range(size):
+    for index, payload in enumerate(libero_payloads(images, contexts)):
         sign = 1.0 if index % 2 == 0 else -1.0
         normalized = sign * 0.6 + 0.05 * torch.randn(chunk, LIBERO_ACTION_DIM, generator=generator)
         mask = [True] * chunk
         if index % 4 == 3:
             mask[-1] = False
         actions = denormalize(normalized, LIBERO_ACTION_BOUNDS)
-        rows.append({"decision": index, "actions": actions.tolist(), "target_mask": mask})
-    return contexts, _Rows(rows)
+        rows.append({**payload, "actions": actions.tolist(), "target_mask": mask})
+    return _Rows(rows)
 
 
-def _collator(adapter: VlmConditioningAdapter, contexts: list[DecisionContext], images: ImageStore):
+def _collator(adapter: VlmConditioningAdapter):
     def collate(rows):
         return {
-            **adapter.build_observations([contexts[row["decision"]] for row in rows], images),
+            **build_libero_flow_observations(adapter, rows, device="cpu"),
             "actions": adapter.normalize_actions(torch.tensor([row["actions"] for row in rows])),
             "target_mask": torch.tensor([row["target_mask"] for row in rows]),
         }
@@ -416,8 +433,8 @@ def test_halos_sft_trainer_trains_the_expert_over_a_frozen_backbone(model_type, 
         ModelArguments(use_peft=False),
         expected_task_type=None,
     )
-    contexts, rows = _demonstrations(images, 32, policy.config.chunk_size)
-    collate = _collator(policy.adapter, contexts, images)
+    rows = _demonstrations(images, 32, policy.config.chunk_size)
+    collate = _collator(policy.adapter)
     batch = collate(rows.rows)
     before = {name: parameter.detach().clone() for name, parameter in policy.named_parameters()}
     loss_before = _fixed_draw_loss(policy, batch)
@@ -475,7 +492,7 @@ def _save(policy, model_type: str, directory):
 
 def _acts_alike(loaded, policy, images: ImageStore) -> None:
     """Both policies give the same velocity, value and decoded actions on the same decisions, bit for bit."""
-    observations = policy.adapter.build_observations(libero_contexts(images, INSTRUCTIONS), images)
+    observations = _observations(policy.adapter, images, libero_contexts(images, INSTRUCTIONS))
     actions = _noisy_actions(policy, len(INSTRUCTIONS))
     assert torch.equal(_velocity(loaded, observations, actions), _velocity(policy, observations, actions))
     with torch.no_grad():
@@ -544,26 +561,6 @@ def _edit_json(path, **changes) -> str:
     return held
 
 
-def test_a_record_naming_no_prompt_version_loads_under_version_1(model_type, images, tmp_path):
-    """An expert trained on version-1 prompts, saved before records named the version, loads under version 1 and acts
-    as saved; read under the default version 2 it would render other prompts, which the load refuses."""
-    policy = _trained_expert(model_type)
-    policy.adapter.prompt = replace(policy.adapter.prompt, prompt_version=1)
-    directory = _save(policy, model_type, tmp_path / "expert")
-    record = json.loads((directory / CONDITIONING_FILE).read_text())
-    assert record["prompt"]["prompt_version"] == 1
-    _edit_json(
-        directory / CONDITIONING_FILE, prompt={k: v for k, v in record["prompt"].items() if k != "prompt_version"}
-    )
-    loaded = load_vlm_flow_expert(directory, tiny_vlm_backbone(model_type), release_processor(model_type))
-    assert loaded.adapter.prompt == policy.adapter.prompt
-    _acts_alike(loaded, policy, images)
-    _edit_json(directory / CONDITIONING_FILE, prompt={**record["prompt"], "prompt_version": 2})
-    assert "rendered_prompt_sha256" in _differing(
-        directory, tiny_vlm_backbone(model_type), release_processor(model_type)
-    )
-
-
 def test_a_saved_expert_refuses_a_backbone_or_processor_that_conditions_it_otherwise(model_type, tmp_path):
     """Loading names what differs: the other family's backbone; one with other weights, as another seed or training
     after the save leaves it; another attention kernel; a processor with another chat template, image setting or
@@ -618,8 +615,8 @@ def test_a_saved_expert_refuses_weights_its_config_does_not_rebuild_and_another_
     save_file({k: v for k, v in weights.items() if k.startswith("expert.")}, directory / FLOW_HEADS_FILE)
     with pytest.raises(ValueError, match=r"holds \[\] beyond and lacks \['value_head\."):
         load_vlm_flow_expert(directory, backbone, processor)
-    _edit_json(directory / CONDITIONING_FILE, format="halo-vlm-flow-expert/1")
-    with pytest.raises(ValueError, match="is not a halo-vlm-flow-expert/2 record"):
+    _edit_json(directory / CONDITIONING_FILE, format="halo-vlm-flow-expert/2")
+    with pytest.raises(ValueError, match="is not a halo-vlm-flow-expert/3 record"):
         load_vlm_flow_expert(directory, backbone, processor)
 
 
@@ -634,9 +631,9 @@ def test_saving_refuses_another_adapter_and_heads_of_two_dtypes(model_type, tmp_
         _save(policy, model_type, tmp_path / "mixed")
 
 
-def test_a_malformed_observation_or_frame_raises(policy, model_type, images):
+def test_a_malformed_observation_frame_state_or_length_raises(policy, model_type, images):
     contexts = libero_contexts(images, INSTRUCTIONS[:2])
-    observations = policy.adapter.build_observations(contexts, images)
+    observations = _observations(policy.adapter, images, contexts)
     for broken in (
         {name: value for name, value in observations.items() if name != PROPRIO_INPUT},
         {**observations, "labels": observations["input_ids"]},
@@ -647,27 +644,29 @@ def test_a_malformed_observation_or_frame_raises(policy, model_type, images):
     frames = (wide, *(frame for frame in contexts[0].observations[-1].images if frame.camera != "agentview"))
     stretched = _with_observation(contexts[0], images=frames)
     with pytest.raises(ValueError, match="square frames, got 320 x 256"):
-        policy.adapter.build_observations([stretched], images)
+        _observations(policy.adapter, images, [stretched])
+    with pytest.raises(ValueError, match="holds 8 values, got 7"):
+        LIBERO_FLOW_PROMPT.messages("task", [0.0] * 7)
+
+    def adapter(**changes) -> VlmConditioningAdapter:
+        settings = {
+            "proprio_bounds": LIBERO_STATE_BOUNDS,
+            "action_bounds": LIBERO_ACTION_BOUNDS,
+            "max_length": LIBERO_FLOW_TOKEN_BUDGETS[model_type],
+            "processor": policy.adapter.processor,
+            **changes,
+        }
+        processor = settings.pop("processor")
+        return VlmConditioningAdapter(policy.backbone.config, processor, policy.adapter.prompt, **settings)
+
     narrow = BoundsQ99(q01=(0.0,) * 7, q99=(1.0,) * 7, mask=(True,) * 7)
-    adapter = VlmConditioningAdapter(
-        policy.backbone.config,
-        policy.adapter.processor,
-        policy.adapter.prompt,
-        proprio_bounds=narrow,
-        action_bounds=LIBERO_ACTION_BOUNDS,
-    )
-    with pytest.raises(ValueError, match="hold 8 values, and proprio_bounds 7"):
-        adapter.build_observations(contexts, images)
+    with pytest.raises(ValueError, match=r"take states \[2, 7\], got \(2, 8\)"):
+        _observations(adapter(proprio_bounds=narrow), images, contexts)
+    with pytest.raises(ValueError, match="past max_length 64"):
+        _observations(adapter(max_length=64), images, contexts)
     other = FAMILIES[1 - FAMILIES.index(model_type)]
-    crossed = VlmConditioningAdapter(
-        policy.backbone.config,
-        release_processor(other),
-        policy.adapter.prompt,
-        proprio_bounds=LIBERO_STATE_BOUNDS,
-        action_bounds=LIBERO_ACTION_BOUNDS,
-    )
     with pytest.raises(ValueError, match="not the .* family's model_inputs"):
-        crossed.build_observations(contexts, images)
+        _observations(adapter(processor=release_processor(other), max_length=None), images, contexts)
 
 
 if __name__ == "__main__":

@@ -1,14 +1,14 @@
 """The decision every native LIBERO binding prepares through the shared conversion of ``halo/robotics/libero.py``: the
 scene and wrist frames named by file and read back turned as LIBERO's datasets turned MuJoCo's render, lerobot's 8-D
-state and the benchmark's instruction, hashed into one digest, and the embodiment every rollout records. A binding adds
-its model's preprocessing of these and the decoding of its output into LIBERO's 7-D actions."""
+state and the benchmark's instruction, hashed into one digest, and the embodiment every rollout records; and the answer
+of a flow-matching binding, its chunk with the denoising path it sampled."""
 
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
 
-from halo.robotics.artifacts import ImageStore, canonical_json, sha256_hex
+from halo.robotics.artifacts import ImageStore, TensorStore, canonical_json, sha256_hex
 from halo.robotics.frames import read_stored_frame
 from halo.robotics.libero import (
     LEROBOT_LIBERO_STATE_LAYOUT,
@@ -18,6 +18,7 @@ from halo.robotics.libero import (
     lerobot_libero_state,
 )
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
+from halo.robotics.schema import FlowSdeTraceRecord, PolicyFingerprints, PolicyOutput
 
 LIBERO_POLICY_STATE_DIM = sum(size for _, size in LEROBOT_LIBERO_STATE_LAYOUT)
 
@@ -27,6 +28,21 @@ def read_libero_frames(rows: Sequence[Mapping[str, Any]], camera: str) -> np.nda
     of ``LIBERO_CAMERAS``, each turned as LIBERO's datasets turned MuJoCo's render."""
     index = LIBERO_CAMERAS.index(camera)
     return np.stack([read_stored_frame(row["frame_paths"][index], LIBERO_FRAME_ORIENTATION) for row in rows])
+
+
+def build_libero_payload(images: ImageStore, context: DecisionContext) -> dict[str, Any]:
+    """The payload of a decision on LIBERO: the current frame of every camera in ``LIBERO_CAMERAS`` order by file, the
+    8-D state :func:`lerobot_libero_state` builds and the instruction. Raises when a frame fails the image store's
+    digest check: the payload names files a worker or a collator opens later."""
+    observation = context.observations[-1]
+    frames = [observation.image(camera) for camera in LIBERO_CAMERAS]
+    for frame in frames:
+        images.get(frame)
+    return {
+        "frame_paths": [str(images.path(frame)) for frame in frames],
+        "state": [float(value) for value in lerobot_libero_state(observation.state)],
+        "instruction": context.instruction,
+    }
 
 
 def build_libero_embodiment(cameras: Sequence[tuple[str, str]]) -> dict[str, Any]:
@@ -59,21 +75,66 @@ class LiberoPolicyBase(RobotPolicyBase):
         self.embodiment_adapter = embodiment_adapter
 
     def prepare(self, context: DecisionContext) -> PreparedDecision:
-        observation = context.observations[-1]
-        frames = [observation.image(camera) for camera in LIBERO_CAMERAS]
-        for frame in frames:
-            # The payload names files the worker or a rescoring collator opens later; one replaced since raises here.
-            self.images.get(frame)
-        state = [float(value) for value in lerobot_libero_state(observation.state)]
-        payload = {
-            "frame_paths": [str(self.images.path(frame)) for frame in frames],
-            "state": state,
-            "instruction": context.instruction,
-        }
+        payload = build_libero_payload(self.images, context)
         conditioning = {
             "policy": self.policy_id,
-            "frames": [frame.digest for frame in frames],
-            "state": state,
-            "instruction": context.instruction,
+            "frames": [context.observations[-1].image(camera).digest for camera in LIBERO_CAMERAS],
+            "state": payload["state"],
+            "instruction": payload["instruction"],
         }
         return PreparedDecision(digest=sha256_hex(canonical_json(conditioning)), payload=payload)
+
+
+class LiberoFlowPolicyBase(LiberoPolicyBase):
+    """A flow-matching policy on native LIBERO: the shared LIBERO payload, and an answer of the denoised chunk of
+    LIBERO actions and the path a :class:`~halo.robotics.rollouts.policy_workers.FlowModelWorker` sampled over latents
+    of ``latent_shape``, whose tensors go into ``tensors``; ``fingerprints`` names the files the policy samples
+    with."""
+
+    def __init__(
+        self,
+        policy_id: str,
+        images: ImageStore,
+        tensors: TensorStore,
+        *,
+        embodiment_adapter: dict[str, Any],
+        fingerprints: PolicyFingerprints,
+        latent_shape: tuple[int, int],
+    ):
+        super().__init__(policy_id, images, embodiment_adapter=embodiment_adapter)
+        self.tensors = tensors
+        self.fingerprints = fingerprints
+        self.latent_shape = latent_shape
+
+    def interpret(
+        self, prepared: PreparedDecision, raw: dict[str, Any], *, policy_version: int, sampling: dict[str, Any]
+    ) -> PolicyOutput:
+        """``raw`` holds the decoded chunk ``actions [chunk, 7]`` and the sampled path: ``flow_states [K + 1, chunk,
+        width]``, ``flow_times``, ``flow_diffusion``, ``flow_log_densities`` (None under the ``zero`` schedule) and
+        the schedule's kind and fingerprint. The chunk is recorded unclipped, as sampled; the rollout clips what it
+        executes."""
+        states = raw["flow_states"]
+        if states.shape[1:] != self.latent_shape or raw["actions"].shape != (states.shape[1], self.action_spec.dim):
+            raise ValueError(
+                f"{type(self).__name__}: the worker answered a path of states {list(states.shape)} and actions "
+                f"{list(raw['actions'].shape)}; the policy denoises {list(self.latent_shape)} latents into "
+                f"{self.action_spec.dim}-D actions"
+            )
+        log_densities = raw["flow_log_densities"]
+        record = FlowSdeTraceRecord(
+            schedule_kind=raw["schedule_kind"],
+            schedule_fingerprint=raw["schedule_fingerprint"],
+            states=self.tensors.put(states),
+            times=self.tensors.put(raw["flow_times"]),
+            diffusion=self.tensors.put(raw["flow_diffusion"]),
+            log_densities=None if log_densities is None else self.tensors.put(log_densities),
+            action_dim=self.action_spec.dim,
+        )
+        return PolicyOutput(
+            policy_id=self.policy_id,
+            policy_version=policy_version,
+            action_chunk=tuple(tuple(float(v) for v in row) for row in raw["actions"]),
+            sampling=sampling,
+            flow_trace=record,
+            fingerprints=self.fingerprints,
+        )

@@ -156,7 +156,7 @@ _SMOLVLA = (
         (("--policy", "smolvla", "--executed-steps", "1", "--flow-scale", "0.4"), "give it too"),
         (("--policy", "smolvla", "--flow-schedule", "sqrt_tau", "--flow-steps", "4"), "give them"),
         (_SMOLVLA[:-2], "give each collection its own"),
-        (("--policy", "gem4", "--flow-schedule", "sqrt_tau", "--scene-split", "target"), "give --policy smolvla"),
+        (("--policy", "gem4", "--flow-schedule", "sqrt_tau", "--scene-split", "target"), "give --policy one of"),
     ],
 )
 def test_collect_rollouts_refuses_what_a_smolvla_run_cannot_honour_before_loading(tmp_path, extra, match):

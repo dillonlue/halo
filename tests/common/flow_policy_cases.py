@@ -11,8 +11,9 @@ from torch import nn
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
+from halo.robotics.policies.vlm_conditioning.libero import build_libero_flow_observations
 from tests.common.flow_expert_backbone import tiny_flow_expert_policy, tiny_observations
-from tests.common.tiny_vlm_backbones import libero_contexts, tiny_vlm_flow_policy
+from tests.common.tiny_vlm_backbones import libero_rows, tiny_vlm_flow_policy
 
 # Three decisions per batch, a pair of them alike, as the tiny backbone's instructions are.
 _TINY_TASKS = {0: [2, 3, 2], 1: [3, 2, 3]}
@@ -35,8 +36,8 @@ class FlowPolicyCase:
 
 
 def _libero_observations(policy: FlowExpertPolicy, scratch: Path, seed: int) -> dict[str, torch.Tensor]:
-    images = ImageStore(scratch / "images")
-    return policy.adapter.build_observations(libero_contexts(images, _LIBERO_INSTRUCTIONS, seed), images)
+    rows = libero_rows(ImageStore(scratch / "images"), _LIBERO_INSTRUCTIONS, seed)
+    return build_libero_flow_observations(policy.adapter, rows, device="cpu")
 
 
 def _vlm_case(model_type: str) -> FlowPolicyCase:

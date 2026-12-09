@@ -115,17 +115,20 @@ python scripts/robocasa/collect_rollouts.py --policy gem4 --gem4-adapter libero 
 ```
 
 A run acts in the simulator whose server a `--cohort`'s identity names, else in the one serving `--scene-split`
-(RoboCasa's splits or LIBERO's suites), and the policy acts through its binding there: chat on RoboCasa, SmolVLA on
-[halo-libero](libero-simulator.md), and GEM-4 on either, a LIBERO release natively on LIBERO
-([On native LIBERO](README.md#on-native-libero)) and through `--gem4-adapter` on RoboCasa. A policy with no binding
-to the simulator, `--gem4-adapter` on LIBERO, and the binding's refusals stop the run before the model loads:
+(RoboCasa's splits or LIBERO's suites), and the policy acts through its binding there: chat on RoboCasa, SmolVLA and
+the [VLM flow experts](vlm-conditioning.md#native-libero) on [halo-libero](libero-simulator.md), and GEM-4 on either, a
+LIBERO release natively on LIBERO ([On native LIBERO](README.md#on-native-libero)) and through `--gem4-adapter` on
+RoboCasa. A policy with no binding to the simulator, `--gem4-adapter` on LIBERO, and the binding's refusals stop the
+run before the model loads:
 
 ```bash
 python scripts/robocasa/collect_rollouts.py --policy gem4 --model <libero release dir> \
     --cohort <libero cohort.json> --sim-endpoints <urls> --store <rollouts>
 ```
 
-`--policy smolvla` needs a sampler and a replanning period, from its cohort or from `--flow-schedule` (`zero`, the native Euler
+`--model` names a VLM flow expert by the directory it was saved to, whose record names its backbone, so `--revision`
+is refused with `--policy vlm_flow`. `--policy smolvla` and `--policy vlm_flow` need a sampler and a replanning period,
+from its cohort or from `--flow-schedule` (`zero`, the native Euler
 sampler, `sqrt_tau` or `sqrt_odds`, with `--flow-scale` and `--flow-steps`) and `--executed-steps`; the release
 replans after every action. Without `--flow-steps` the schedule takes the checkpoint's own step count. `--seed`, which
 it requires, seeds its noise: two collections of one cohort under one seed would draw from one noise stream. A

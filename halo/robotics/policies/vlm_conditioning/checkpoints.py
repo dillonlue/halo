@@ -12,12 +12,11 @@ from transformers import PreTrainedModel, ProcessorMixin
 
 from halo.checkpoint.config_export import save_model_config
 from halo.distributed.fsdp import reshard_fsdp2_modules
-from halo.robotics.policies.chat_policy import ChatPromptFormat
 from halo.robotics.policies.fingerprints import weights_fingerprint
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.normalization import BoundsQ99
-from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
+from halo.robotics.policies.vlm_conditioning.adapter import FlowChatPrompt, VlmConditioningAdapter
 from halo.runtime.consensus import barrier_on_exit
 from halo.runtime.dtensor import gather_full_tensors
 from halo.runtime.filesystem import is_fs_save_rank
@@ -26,7 +25,7 @@ from halo.runtime.filesystem import is_fs_save_rank
 FLOW_HEADS_FILE = "flow_heads.safetensors"
 CONDITIONING_FILE = "conditioning.json"
 # Bumped when the conditioning record changes meaning, so an older record is refused instead of misread.
-CONDITIONING_FORMAT = "halo-vlm-flow-expert/2"
+CONDITIONING_FORMAT = "halo-vlm-flow-expert/3"
 
 
 def _is_flow_head(name: str) -> bool:
@@ -91,29 +90,34 @@ def save_vlm_flow_expert(
     return directory
 
 
+def read_vlm_flow_record(directory: str | Path) -> dict[str, Any]:
+    """The conditioning record :func:`save_vlm_flow_expert` wrote into ``directory``; raises for another format."""
+    path = Path(directory) / CONDITIONING_FILE
+    record = json.loads(path.read_text())
+    if record.get("format") != CONDITIONING_FORMAT:
+        raise ValueError(f"{path} is not a {CONDITIONING_FORMAT} record")
+    return record
+
+
 def load_vlm_flow_expert(
     directory: str | Path, backbone: PreTrainedModel, processor: ProcessorMixin
 ) -> FlowExpertPolicy:
     """The policy :func:`save_vlm_flow_expert` wrote, over ``backbone`` and ``processor``: the adapter takes the saved
-    bounds and prompt, at prompt version 1 when the record names none, and the expert and value head their saved
-    dtype, on the backbone's device. Raises, naming the
+    bounds and prompt, and the expert and value head their saved dtype, on the backbone's device. Raises, naming the
     keys, when the record is of another format, when the saved weights are not exactly the rebuilt policy's outside
     the backbone, or when this backbone and processor would condition the expert otherwise than in training: other
     weights, dtype or attention, another model type, family setting, read layer or width, another processor or
     another rendering of a decision."""
     directory = Path(directory)
-    record = json.loads((directory / CONDITIONING_FILE).read_text())
-    if record.get("format") != CONDITIONING_FORMAT:
-        raise ValueError(f"{directory / CONDITIONING_FILE} is not a {CONDITIONING_FORMAT} record")
+    record = read_vlm_flow_record(directory)
     saved = record["backbone"]
-    # A record written before prompt versions holds none: its expert trained on version 1.
-    record["prompt"] = {"prompt_version": 1, **record["prompt"]}
     adapter = VlmConditioningAdapter(
         backbone.config,
         processor,
-        ChatPromptFormat(**{name: tuple(v) if isinstance(v, list) else v for name, v in record["prompt"].items()}),
+        FlowChatPrompt.from_json_dict(record["prompt"]),
         proprio_bounds=BoundsQ99.from_stats_block(record["proprio_bounds"]),
         action_bounds=BoundsQ99.from_stats_block(record["action_bounds"]),
+        max_length=record["max_length"],
     )
     rebuilt = {
         "format": CONDITIONING_FORMAT,

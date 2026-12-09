@@ -1,11 +1,13 @@
 """Policy plus inference worker for each supported model, from a Hub id or a checkpoint directory: Qwen3.5 and
 Ministral 3 as chat policies, GEM-4-VLA from its release (grown by RoboCasa's domain), a fine-tuned checkpoint, or a
-LIBERO release run as trained on native LIBERO or through the LIBERO adapter, and SmolVLA on native LIBERO."""
+LIBERO release run as trained on native LIBERO or through the LIBERO adapter, and SmolVLA and the VLM flow experts on
+native LIBERO."""
 
 import functools
 import json
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import torch
@@ -37,6 +39,13 @@ from halo.robotics.policies.smolvla.libero import (
     smolvla_numerics,
 )
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint, load_smolvla_tokenizer
+from halo.robotics.policies.vlm_conditioning.checkpoints import load_vlm_flow_expert, read_vlm_flow_record
+from halo.robotics.policies.vlm_conditioning.libero import (
+    VlmFlowLiberoPolicy,
+    build_libero_flow_observations,
+    vlm_flow_libero_fingerprints,
+    vlm_flow_numerics,
+)
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_workers import ChatModelWorker, FlowModelWorker, Gem4ModelWorker
 
@@ -46,9 +55,10 @@ _TOOL_SYNTAX: dict[ChatFamily, ToolCallSyntax] = {"qwen3_5": "qwen_xml", "mistra
 GEM4_BOUNDS_FILE = "robocasa_bounds.json"
 # Written beside a chat SFT dataset, and kept in the run directory of a checkpoint trained on it: the prompt format.
 CHAT_PROMPT_RECORD_FILE = "robocasa_prompt.json"
-# How long SmolVLA's worker waits to fill a batch. A decision takes about 0.27 s on an H200 whatever its batch up to 8,
-# so waiting for the other episodes' simulator steps, tens of milliseconds, costs less than a forward of its own.
-SMOLVLA_BATCH_WINDOW_S = 0.1
+# How long a flow policy's worker waits to fill a batch. A SmolVLA decision takes about 0.27 s on an H200 whatever its
+# batch up to 8, so waiting for the other episodes' simulator steps, tens of milliseconds, costs less than a forward of
+# its own.
+FLOW_BATCH_WINDOW_S = 0.1
 
 
 def resolve_chat_prompt_version(model_name: str, requested: ChatPromptVersion | None) -> ChatPromptVersion:
@@ -267,7 +277,61 @@ def load_smolvla_libero_policy(
         policy_version=policy_version,
         seed=seed,
         max_batch=max_batch,
-        batch_window_s=SMOLVLA_BATCH_WINDOW_S,
+        batch_window_s=FLOW_BATCH_WINDOW_S,
+    )
+    return policy, worker
+
+
+def load_vlm_backbone(record: Mapping[str, Any], *, device: str):
+    """The backbone and processor a VLM flow expert's conditioning ``record`` names, by its name and revision, at the
+    dtype and attention kernels it trained with; loading the expert then checks its weights fingerprint."""
+    saved = record["backbone"]
+    attention = saved["attn_implementation"]
+    backbone = AutoModelForImageTextToText.from_pretrained(
+        saved["name"],
+        revision=saved["revision"],
+        dtype=getattr(torch, saved["dtype"]),
+        attn_implementation={"text_config": attention["text"], "vision_config": attention["vision"]},
+    ).to(device)
+    cast_parameters_to_run_dtype(backbone, getattr(torch, saved["dtype"]))
+    finalize_loaded_model(backbone)
+    return backbone, AutoProcessor.from_pretrained(saved["name"], revision=saved["revision"])
+
+
+def load_vlm_flow_libero_policy(
+    expert: str | Path,
+    images: ImageStore,
+    tensors: TensorStore,
+    *,
+    device: str,
+    policy_version: int = 0,
+    max_batch: int = 8,
+    seed: int = 0,
+) -> tuple[VlmFlowLiberoPolicy, FlowModelWorker]:
+    """A VLM flow expert on native LIBERO from the directory ``save_vlm_flow_expert`` wrote, over the backbone its
+    record names. The policy records each decision's path in ``tensors`` with the fingerprints of the files it loaded.
+    The worker runs every forward on ``max_batch`` rows, which each rollout records with the rest of
+    :func:`vlm_flow_numerics`, and draws its noise from ``seed``."""
+    record = read_vlm_flow_record(expert)
+    backbone, processor = load_vlm_backbone(record, device=device)
+    model = load_vlm_flow_expert(expert, backbone, processor).eval()
+    policy = VlmFlowLiberoPolicy(
+        f"vlm_flow:{expert}",
+        images,
+        tensors,
+        config=model.config,
+        prompt=model.adapter.prompt,
+        fingerprints=vlm_flow_libero_fingerprints(expert, record),
+    )
+    worker = FlowModelWorker(
+        model,
+        functools.partial(build_libero_flow_observations, model.adapter, device=device),
+        latent_shape=policy.latent_shape,
+        describe_numerics=functools.partial(vlm_flow_numerics, model),
+        policy_version=policy_version,
+        seed=seed,
+        max_batch=max_batch,
+        batch_window_s=FLOW_BATCH_WINDOW_S,
     )
     return policy, worker
 
