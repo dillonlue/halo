@@ -76,6 +76,12 @@ own. `tests/cpu/robotics/test_vlm_conditioning.py` pins both prompts.
 `[B, S, hidden]`, and `feature_mask` is the attention mask: every frame, template and text token, and no padding.
 Right padding keeps a row's states independent of its batch: causal attention and Qwen3.5's linear-attention layers
 read every real token before any pad. A row encodes the same alone and batched (eager attention on CPU, within 1e-6).
+At one batch shape a row encodes bit for bit alike in every slot, whatever the other rows hold, which a rollout's
+recorded densities need when an update rescores the row beside other decisions ([The policy
+update](rl.md#the-policy-update)). Pixtral would break that: it packs every frame of a call into one attention sequence
+under a block mask, so a frame's features round by its offset there. `encode` therefore runs a Pixtral backbone's
+`get_image_features` once per frame and hands the features to the forward as `mm_encoder_outputs`. Qwen3.5's tower
+already encodes each frame alone.
 
 ```python
 adapter = VlmConditioningAdapter(
@@ -195,9 +201,7 @@ Ministral 3's barely do.
 
 - A trainer checkpoint holds the whole policy, frozen backbone included, and no conditioning record; the expert a run
   serves is the one the script saves at the end.
-- Pixtral encodes a batch's frames as one sequence, so a frame's offset in it, which the other decisions of its batch
-  set, rounds Ministral 3's features: a decision rescored beside other decisions than it was sampled with sits within
-  1e-5 of its recorded log-density on CPU. Qwen3.5 encodes each frame alone and rescores exactly.
+- Ministral 3's tower runs two calls per decision, one per frame, in SFT as in rollouts and updates.
 - The backbone runs every decoder layer, the half above the read included.
 - Halo's FSDP2 wrap finds no decoder-layer list under `backbone`, so it shards the policy as one group, all-gathered
   for the whole forward.

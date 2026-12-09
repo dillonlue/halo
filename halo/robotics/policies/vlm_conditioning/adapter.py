@@ -1,7 +1,7 @@
 """The conditioning adapter Hugging Face vision-language backbones share: a decision written as one chat turn by a
 :class:`FlowChatPrompt` and rendered by the model's own processor and chat template, the backbone's own forward run
-once with its hidden states, and one layer's states over every image and text token handed to the flow expert beside
-the normalized state."""
+once with its hidden states (a Pixtral tower's frames encoded one per call before it), and one layer's states over
+every image and text token handed to the flow expert beside the normalized state."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -12,6 +12,8 @@ import torch
 from PIL import Image
 from torch import nn
 from transformers import PretrainedConfig, ProcessorMixin
+from transformers.modeling_outputs import BaseModelOutputWithPooling
+from transformers.models.pixtral.modeling_pixtral import PixtralVisionModel
 
 from halo.robotics.artifacts import canonical_json, sha256_hex
 from halo.robotics.policies.fingerprints import tokenizer_state
@@ -90,6 +92,20 @@ def _with_frames(messages: list[dict[str, Any]], frames: Sequence[Image.Image]) 
         else message
         for message in messages
     ]
+
+
+def _encode_frames_alone(
+    backbone: nn.Module, pixel_values: torch.Tensor, image_sizes: torch.Tensor
+) -> BaseModelOutputWithPooling:
+    """The image features of a Pixtral backbone's frames ``pixel_values [N, 3, H, W]`` at ``image_sizes [N, 2]``, each
+    frame encoded in a call of its own, as the backbone's forward takes them in ``mm_encoder_outputs``."""
+    features = [
+        backbone.model.get_image_features(
+            pixel_values=pixel_values[frame : frame + 1], image_sizes=image_sizes[frame : frame + 1], return_dict=True
+        ).pooler_output
+        for frame in range(pixel_values.shape[0])
+    ]
+    return BaseModelOutputWithPooling(pooler_output=tuple(part for frame in features for part in frame))
 
 
 class VlmConditioningAdapter(ConditioningAdapterBase):
@@ -184,9 +200,10 @@ class VlmConditioningAdapter(ConditioningAdapterBase):
         }
 
     def encode(self, backbone: nn.Module, observations: Mapping[str, torch.Tensor]) -> FlowConditioning:
-        """Runs the backbone's own forward on the model inputs and reads ``feature_layer``'s hidden states over every
-        position the attention mask keeps, frames and template included. Raises unless ``observations`` holds exactly
-        the family's model inputs and :data:`PROPRIO_INPUT`."""
+        """Runs the backbone's own forward on the model inputs, a Pixtral tower's frames encoded one per call, and reads
+        ``feature_layer``'s hidden states over every position the attention mask keeps, frames and template included,
+        so a row encodes alike in every slot of a batch of one shape. Raises unless ``observations`` holds exactly the
+        family's model inputs and :data:`PROPRIO_INPUT`."""
         expected = {*self.family.model_inputs, PROPRIO_INPUT}
         if set(observations) != expected:
             raise ValueError(
@@ -194,6 +211,12 @@ class VlmConditioningAdapter(ConditioningAdapterBase):
                 "build_observations"
             )
         inputs = {name: observations[name] for name in self.family.model_inputs}
+        if isinstance(getattr(backbone.model, "vision_tower", None), PixtralVisionModel):
+            # Pixtral packs every frame of a call into one attention sequence under a block mask, so a frame's features
+            # would round by its offset there, which the other decisions of its batch set.
+            inputs["mm_encoder_outputs"] = {
+                "image": _encode_frames_alone(backbone, inputs.pop("pixel_values"), inputs.pop("image_sizes"))
+            }
         # The head projects one position per row: the expert reads hidden states, never logits.
         outputs = backbone(**inputs, output_hidden_states=True, use_cache=False, logits_to_keep=1)
         return FlowConditioning(

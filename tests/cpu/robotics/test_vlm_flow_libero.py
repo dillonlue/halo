@@ -58,10 +58,6 @@ ZERO = FlowSdeSchedule(kind="zero", scale=0.0, num_steps=4)
 SDE = FlowSdeSchedule(kind="sqrt_tau", scale=0.4, num_steps=4)
 SIZE = 32
 INSTRUCTION = "pick up the alphabet soup and place it in the basket"
-# How far a rescored log-density may sit from the recorded one. Pixtral encodes a batch's frames as one sequence, so a
-# frame's offset in it, which the other decisions of its batch set, rounds its features; Qwen3.5's tower encodes each
-# frame alone.
-RESCORE_TOLERANCE = {"mistral3": 1e-5, "qwen3_5": 0.0}
 
 
 @pytest.fixture(params=FAMILIES)
@@ -212,7 +208,7 @@ def _context(store) -> DecisionContext:
 def test_a_stochastic_decision_rescores_to_ratio_one_through_the_store_and_update_rows(model_type, store, tmp_path):
     """Two members of one LIBERO episode on the fake server, two rows per forward: the recorded paths, read back through
     the tensor store and the update rows and collated at that batch size beside other decisions than they were sampled
-    with, rescore to log-ratio 0 (to the family's tolerance), and every rollout records the worker's numerics."""
+    with, rescore to log-ratio 0 exactly, and every rollout records the worker's numerics."""
     policy = _frozen_policy(model_type)
     binding = _binding(policy, store, tmp_path / "expert")
     worker = _worker(policy, seed=3, max_batch=2)
@@ -241,7 +237,7 @@ def test_a_stochastic_decision_rescores_to_ratio_one_through_the_store_and_updat
             evaluation = evaluate_flow_rows(
                 policy, collator(rows[start : start + 2]), schedule=SDE, fingerprints=binding.fingerprints
             )
-        assert evaluation.log_ratios("behavior").abs().max() <= RESCORE_TOLERANCE[model_type]
+        assert torch.count_nonzero(evaluation.log_ratios("behavior")) == 0
 
 
 def test_the_fingerprints_name_the_expert_the_inputs_and_the_bounds(model_type, tmp_path):

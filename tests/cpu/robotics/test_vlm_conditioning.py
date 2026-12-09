@@ -245,7 +245,12 @@ def test_the_expert_reads_the_pinned_layer_over_every_kept_token_and_the_normali
         direct = policy.backbone(**_model_inputs(observations), output_hidden_states=True)
     layer = policy.adapter.feature_layer
     assert layer == policy.backbone.config.get_text_config().num_hidden_layers // 2
-    assert torch.equal(conditioning.features, direct.hidden_states[layer])
+    if model_type == "mistral3":
+        # The direct forward packs Pixtral's frames into one call and the adapter encodes them one per call, so the
+        # two round apart.
+        torch.testing.assert_close(conditioning.features, direct.hidden_states[layer], rtol=1e-5, atol=1e-6)
+    else:
+        assert torch.equal(conditioning.features, direct.hidden_states[layer])
     assert conditioning.features.shape[2] == policy.backbone.config.get_text_config().hidden_size
     mask = observations["attention_mask"].bool()
     assert torch.equal(conditioning.feature_mask, mask)
@@ -301,6 +306,20 @@ def test_a_row_encodes_alike_alone_and_batched(policy, images):
             torch.testing.assert_close(
                 batched.features[row, :length], alone.features[0, :length], rtol=1e-5, atol=1e-6
             )
+
+
+def test_a_decision_encodes_bit_for_bit_alike_in_every_slot_of_its_batch(policy, images):
+    """At one batch shape a decision's features do not depend on its slot or on the other rows, as a rollout's worker
+    and the update that rescores it batch it beside other decisions. Pixtral would pack every frame of a call into one
+    attention sequence, whose offsets round a frame's features."""
+    decision, *others = libero_contexts(images, INSTRUCTIONS * 2, seed=1)
+    with torch.no_grad():
+        first = policy.encode_observation(_observations(policy.adapter, images, [decision, *others[:3]]))
+        for slot in range(1, 4):
+            batch = [*others[1 : slot + 1], decision, *others[slot + 1 : 4]]
+            encoded = policy.encode_observation(_observations(policy.adapter, images, batch))
+            assert torch.equal(encoded.feature_mask[slot], first.feature_mask[0])
+            assert torch.equal(encoded.features[slot], first.features[0]), f"slot {slot}"
 
 
 def _with_observation(context: DecisionContext, **changes) -> DecisionContext:

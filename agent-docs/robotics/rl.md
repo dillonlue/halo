@@ -168,7 +168,8 @@ gate logs the largest gap per element and per ratio unit. Under `behavior`, or w
 
 - The worker pads every sampling forward to `max_batch` rows by repeating its last decision ([Inference
   workers](rollouts.md#inference-workers)). The update pads every micro-batch to `per_device_train_batch_size` with
-  copies of its last row that execute no step. At one batch shape a row's result does not depend on the others.
+  copies of its last row that execute no step. At one batch shape a row's result does not depend on the others, a
+  VLM flow expert's included ([VLM conditioning → Encoding](vlm-conditioning.md#encoding)).
 - Every sampled output records `PolicyFingerprints` of the weights rounded to bf16, so the dtype they load in stays a
   numerics setting (a value head left out: it samples nothing), of the tokenizer with GEM-4's prompt template and
   frame transform, and of the bounds (`halo/robotics/policies/gem4/provenance.py`). The weights and tokenizer
