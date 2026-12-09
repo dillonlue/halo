@@ -93,9 +93,15 @@ _EXPECTED = {
         "prompt_field": "'prompt'",
     },
     "RobotPolicyRLScriptArguments": {
+        "action_expert": "None",
+        "distribution": "None",
+        "environment": "None",
+        "policy": "'gem4'",
         "policy_version": "0",
+        "reference_model_name_or_path": "None",
         "reward_weights": "factory:{'task_success': 1.0}",
         "rollout_store": "'/path/to/rollouts'",
+        "trainable_scope": "None",
     },
     "Gem4SFTScriptArguments": {
         "decision_stride": "1",

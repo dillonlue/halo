@@ -3,10 +3,20 @@ recorded RoboCasa rollouts, all over a trajectory store, and a chat policy's env
 cohort."""
 
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import ClassVar, Literal, get_args
 
 from halo.config_validation import require_int
 from halo.configs.script_arguments import CommonScriptArguments, VisionTrainingArguments
+
+# What a robot-policy RL run selects, each a column of the RL bindings: the policy's model, the action expert it decides
+# through (its own flow head, Halo's shared flow expert, or GEM-4's regression head), the simulator it acts in, and the
+# action distribution the update scores.
+RobotRLPolicy = Literal["gem4", "smolvla", "ministral", "neso"]
+RobotActionExpert = Literal["native_flow", "flow_expert", "regression_head"]
+RobotRLEnvironment = Literal["libero", "robocasa"]
+RobotActionDistribution = Literal["flow_sde", "gaussian"]
+# The parameters a flow policy's update trains: its action expert beside a frozen trunk, or the whole policy.
+RobotTrainableScope = Literal["action_expert", "full"]
 
 
 @dataclass
@@ -88,6 +98,47 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
 
     PROJECT_NAME: ClassVar[str] = "robot-policy-rl"
 
+    policy: RobotRLPolicy = field(
+        default="gem4",
+        metadata={"help": "The model the rollouts were sampled by: 'gem4', 'smolvla', 'ministral' or 'neso'."},
+    )
+    action_expert: RobotActionExpert | None = field(
+        default=None,
+        metadata={
+            "help": "The action expert the policy decides through: 'native_flow', its own flow head; 'flow_expert', "
+            "Halo's shared flow expert; 'regression_head', GEM-4's. Unset takes the policy's one RL binding."
+        },
+    )
+    environment: RobotRLEnvironment | None = field(
+        default=None,
+        metadata={
+            "help": "The simulator the rollouts ran in: 'libero', native LIBERO; 'robocasa'. Unset takes the policy's "
+            "one RL binding."
+        },
+    )
+    distribution: RobotActionDistribution | None = field(
+        default=None,
+        metadata={
+            "help": "The action distribution the update scores: 'flow_sde', a flow expert's denoising transitions; "
+            "'gaussian', GEM-4's regression head. Unset takes the binding's own."
+        },
+    )
+    trainable_scope: RobotTrainableScope | None = field(
+        default=None,
+        metadata={
+            "help": "What a flow policy's update trains, each parameter in fp32 as the checkpoint stores it: "
+            "'action_expert' (unset), the expert and its projections beside a frozen trunk; 'full', the whole "
+            "policy. prepare_flow_rl.py stores a checkpoint's scope in fp32. Flow-SDE policies only."
+        },
+    )
+    reference_model_name_or_path: str | None = field(
+        default=None,
+        metadata={
+            "help": "The frozen policy whose closed-form KL kl_coef above 0 adds to the loss, loaded as "
+            "model_name_or_path is; required there and refused otherwise. Flow-SDE policies only."
+        },
+    )
+
     rollout_store: str = field(
         default="/path/to/rollouts", metadata={"help": "Trajectory store of the rollouts collect_rollouts.py wrote."}
     )
@@ -107,6 +158,16 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
         require_int(type(self).__name__, ge=0, policy_version=self.policy_version)
         if not self.reward_weights:
             raise ValueError("RobotPolicyRLScriptArguments.reward_weights names no reward term; give at least one")
+        for name, choices in (
+            ("policy", RobotRLPolicy),
+            ("action_expert", RobotActionExpert),
+            ("environment", RobotRLEnvironment),
+            ("distribution", RobotActionDistribution),
+            ("trainable_scope", RobotTrainableScope),
+        ):
+            value = getattr(self, name)
+            if value is not None and value not in get_args(choices):
+                raise ValueError(f"RobotPolicyRLScriptArguments.{name} {value!r} is not one of {get_args(choices)}")
 
 
 @dataclass

@@ -1,0 +1,36 @@
+"""The parameters a flow policy's RL update trains: its action expert, the modules its class names in
+``ACTION_EXPERT_MODULES``, beside a frozen trunk; or the whole policy. Each trains in fp32, as the checkpoint stores
+it: a bf16 optimizer step moves a weight by a whole bf16 ulp or not at all, and a transition's density, summed over
+every action coordinate, turns those jumps into nats between two steps."""
+
+import torch
+from torch import nn
+
+
+def _scope_modules(policy: nn.Module, scope: str) -> list[nn.Module]:
+    if scope == "full":
+        return [policy]
+    return [getattr(policy, name) for name in type(policy).ACTION_EXPERT_MODULES]
+
+
+def apply_trainable_scope(policy: nn.Module, scope: str) -> None:
+    """Trains ``scope`` of ``policy`` and freezes the rest. Raises, changing nothing, unless every parameter of
+    ``scope`` is stored in fp32."""
+    trained = {id(p): name for module in _scope_modules(policy, scope) for name, p in module.named_parameters()}
+    stored = sorted({str(p.dtype) for p in policy.parameters() if id(p) in trained and p.dtype != torch.float32})
+    if stored:
+        raise ValueError(
+            f"trainable_scope {scope!r} holds {stored} parameters, which a bf16 optimizer step moves by whole ulps: "
+            "store the scope in fp32 with prepare_flow_rl.py, then sample from and update that checkpoint"
+        )
+    for parameter in policy.parameters():
+        parameter.requires_grad_(id(parameter) in trained)
+
+
+def apply_fp32_to_scope(policy: nn.Module, scope: str) -> int:
+    """Casts every floating parameter and buffer of ``scope`` to fp32; returns how many parameters changed dtype."""
+    cast = 0
+    for module in _scope_modules(policy, scope):
+        cast += sum(p.dtype != torch.float32 for p in module.parameters() if p.is_floating_point())
+        module.float()
+    return cast

@@ -1,10 +1,16 @@
-"""A GEM-4-VLA policy update on recorded RoboCasa rollouts through Halo's continuous-policy trainer: each sampled decision
-rebuilt from the store and checked against what the worker saw, from the policy and at the numerics it was sampled
-with, scored against its recorded log-densities, with group-relative advantages or GAE over a value head."""
+"""A robot policy's update on its recorded rollouts through Halo's continuous-policy trainer: GEM-4-VLA's Gaussian on
+RoboCasa, or a flow policy's Flow-SDE on native LIBERO, as the RL binding of the run's ``policy``, ``action_expert``,
+``environment`` and ``distribution`` names it. Each sampled decision is rebuilt from the store and checked against
+what the worker saw, from the policy and at the numerics it was sampled with, and scored against its recorded
+log-densities through the policy's evaluator, with group-relative advantages or GAE over a value head."""
 
 import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
 
 import torch
+from torch import nn
 
 from halo.config_validation import reject_non_default_args, reject_unsupported_args
 from halo.configs.continuous_policy import ContinuousPolicyConfig
@@ -21,7 +27,8 @@ from halo.entrypoints.script import (
     with_distributed_teardown,
 )
 from halo.model_loading.dtype import resolve_training_dtype
-from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.artifacts import TrajectoryStore, canonical_json
+from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_blocks,
     gem4_bounds_from_blocks,
@@ -34,15 +41,23 @@ from halo.robotics.policies.gem4.processing import Gem4Rows
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.rl.episode_rewards import episode_reward
+from halo.robotics.rl.flow_evaluation import FlowSdeEvaluator
+from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_update_rows
 from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator
 from halo.robotics.rl.gem4_update_rows import (
     Gem4UpdateCollator,
     gem4_bootstrap_row,
     gem4_update_rows,
 )
+from halo.robotics.rl.outer_targets import attach_gae_inputs, attach_group_advantages
+from halo.robotics.rl.policy_bindings import RLPolicyBinding, resolve_flow_loading, resolve_rl_binding
+from halo.robotics.rl.policy_evaluation import PolicyEvaluatorBase
 from halo.robotics.rl.recorded_likelihoods import recorded_numerics, sampled_action_std, verify_behavior_policy
 from halo.robotics.rl.rollout_groups import group_rollouts
+from halo.robotics.rl.trainable_scope import apply_trainable_scope
 from halo.robotics.rollouts.policy_loading import GEM4_BOUNDS_FILE, read_gem4_bounds
+from halo.robotics.rollouts.policy_workers import resolve_flow_schedule
+from halo.robotics.schema import PolicyFingerprints
 from halo.runtime.consensus import reject_across_ranks
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.continuous_policy.trainer import ContinuousPolicyTrainer
@@ -53,9 +68,9 @@ logger = logging.getLogger(__name__)
 
 def _reject_unhonored_args(args: RobotPolicyRLScriptArguments, config: ContinuousPolicyConfig, model_config) -> None:
     """Refuse the dataset and tokenizer knobs this path has no stage for: rows come from ``rollout_store`` and the
-    prompt from GEM-4's fixed template."""
+    prompt from the policy's fixed template."""
     reject_unsupported_args(
-        "GEM-4 RL",
+        "robot-policy RL",
         dataset_ratio=args.dataset_ratio,
         test_size=args.test_size,
         pad_token=args.pad_token,
@@ -71,9 +86,11 @@ def _reject_unhonored_args(args: RobotPolicyRLScriptArguments, config: Continuou
         text_only_model=args.text_only_model,
         use_peft=model_config.use_peft,
     )
-    reject_non_default_args("GEM-4 RL", args, "dataset", "tokenizer_backend")
+    reject_non_default_args("robot-policy RL", args, "dataset", "tokenizer_backend")
     if config.eval_strategy != "no":
-        raise ValueError("GEM-4 RL has no evaluation split: score a checkpoint with report_evaluation.py instead")
+        raise ValueError(
+            "robot-policy RL has no evaluation split: score a checkpoint with report_evaluation.py instead"
+        )
 
 
 def _hold_sampled_std(model: Gem4Policy, config: ContinuousPolicyConfig, trajectories, *, resumed: bool) -> None:
@@ -134,14 +151,12 @@ def _terminated(trajectory) -> bool:
     return trajectory.termination.reason == "success"
 
 
-def _update_rows(
-    args: RobotPolicyRLScriptArguments, config: ContinuousPolicyConfig, trajectories, policy
-) -> tuple[list[dict], list[dict]]:
-    """Every sampled decision of the store as a row, and the value-only rows of the rollouts PPO bootstraps. GRPO gives
-    each row its rollout's group-relative advantage and, under ``drop_tied_groups``, skips groups whose rewards all
-    tie. PPO places the rollout's reward on its last executed step and gives each row the rewards of the steps its
-    decision ran; under ``truncation: bootstrap`` a rollout its horizon cut adds the row of the observation it stopped
-    on."""
+def _rollout_targets(
+    args: RobotPolicyRLScriptArguments, config: ContinuousPolicyConfig, trajectories
+) -> tuple[list, torch.Tensor, torch.Tensor | None, torch.Tensor]:
+    """The rollouts in order (grouped by episode under GRPO), each one's episode reward, GRPO's group-relative
+    advantages (None under PPO), and which rollouts train: under ``drop_tied_groups`` a group whose rewards all tie
+    does not. Raises when every group ties."""
     grouped = config.advantage_estimator == "group"
     groups = group_rollouts(trajectories) if grouped else [[trajectory] for trajectory in trajectories]
     flat = [trajectory for members in groups for trajectory in members]
@@ -162,6 +177,26 @@ def _update_rows(
                     f"every group of {args.rollout_store} tied on its rewards {rewards.tolist()}: no advantage to "
                     "learn from; set drop_tied_groups: false to train on them anyway, or add a shaping reward term"
                 )
+    if is_global_main_process():
+        logger.info(
+            "robot-policy RL: %d rollouts (%d trained on), mean reward %.4f",
+            len(flat),
+            int(kept.sum()),
+            float(rewards.mean()),
+        )
+    return flat, rewards, advantages if grouped else None, kept
+
+
+def _update_rows(
+    args: RobotPolicyRLScriptArguments, config: ContinuousPolicyConfig, trajectories, policy
+) -> tuple[list[dict], list[dict]]:
+    """GEM-4: every sampled decision of the store as a row, and the value-only rows of the rollouts PPO bootstraps.
+    GRPO gives each row its rollout's group-relative advantage and, under ``drop_tied_groups``, skips groups whose
+    rewards all tie. PPO places the rollout's reward on its last executed step and gives each row the rewards of the
+    steps its decision ran; under ``truncation: bootstrap`` a rollout its horizon cut adds the row of the observation it
+    stopped on."""
+    flat, rewards, advantages, kept = _rollout_targets(args, config, trajectories)
+    grouped = advantages is not None
     rows, bootstrap_rows = [], []
     for index, trajectory in enumerate(flat):
         if not kept[index]:
@@ -184,14 +219,6 @@ def _update_rows(
             row |= {"step_rewards": ran, "terminated": terminated}
         if not terminated and config.truncation == "bootstrap":
             bootstrap_rows.append({**gem4_bootstrap_row(trajectory, policy), "trajectory_index": index})
-    if is_global_main_process():
-        logger.info(
-            "GEM-4 RL: %d rollouts (%d trained on), %d decisions, mean reward %.4f",
-            len(flat),
-            int(kept.sum()),
-            len(rows),
-            float(rewards.mean()),
-        )
     return rows, bootstrap_rows
 
 
@@ -206,17 +233,17 @@ def _apply_sampled_decoder_precision(trajectories, model: Gem4Policy) -> None:
 
 
 def _verify_sampling_policy(
-    config: ContinuousPolicyConfig, trajectories, model: Gem4Policy, tokenizer, bounds, *, resumed: bool
+    config: ContinuousPolicyConfig, trajectories, fingerprints: PolicyFingerprints | None, numerics: dict[str, Any]
 ) -> None:
-    """COLLECTIVE. Raises on every rank unless the rollouts were sampled at this update's numerics, where the worker's
-    densities divide the ratio or weigh it, and, unless ``resumed``, by these weights, tokenizer and bounds: a resume
-    loads partly trained weights, and its behavior snapshot was taken from the ones that sampled."""
+    """COLLECTIVE. Raises on every rank unless the rollouts were sampled at this update's ``numerics``, where the
+    worker's densities divide the ratio or weigh it, and by the files ``fingerprints`` names (None compares none, as a
+    resume's partly trained weights)."""
     reason = None
     try:
         verify_behavior_policy(
             trajectories,
-            None if resumed else gem4_fingerprints(model, tokenizer, *bounds),
-            gem4_numerics(model, batch_size=config.per_device_train_batch_size),
+            fingerprints,
+            numerics,
             required=config.old_log_prob_source == "behavior" or config.behavior_correction,
         )
     except ValueError as error:
@@ -224,15 +251,32 @@ def _verify_sampling_policy(
     reject_across_ranks(reason, "Verifying the policy the rollouts were sampled with", ValueError)
 
 
-def main():
-    args, config, model_config, dist_args = parse_script_args(
-        RobotPolicyRLScriptArguments, ContinuousPolicyConfig, ModelArguments, ParallelismArguments
-    )
-    _reject_unhonored_args(args, config, model_config)
-    context = init_training_script(
-        args, config, model_config, dist_args, script_prefix="robot-policy-rl", trainer_cls=ContinuousPolicyTrainer
-    )
-    device = "cpu" if config.use_cpu or not torch.cuda.is_available() else f"cuda:{context.local_rank}"
+@dataclass(frozen=True)
+class _PolicyUpdate:
+    """What the trainer takes for one policy's update: the model, its rows and value-only rows, the collator that
+    batches them, the evaluator that scores them, the processing class it saves, and a frozen reference under
+    ``kl_coef``."""
+
+    model: nn.Module
+    train_dataset: Sequence[dict[str, Any]]
+    bootstrap_rows: list[dict[str, Any]]
+    collator: Callable[[list[dict[str, Any]]], dict[str, Any]]
+    evaluator: PolicyEvaluatorBase
+    processing_class: Any = None
+    reference_model: nn.Module | None = None
+
+
+def _gem4_update(
+    binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
+) -> _PolicyUpdate:
+    """GEM-4-VLA's Gaussian update on RoboCasa: the checkpoint at the training dtype, holding the standard deviation,
+    bounds and decoder precision the rollouts were sampled with."""
+    if args.reference_model_name_or_path is not None:
+        raise ValueError(
+            "reference_model_name_or_path names a frozen reference for kl_coef, which GEM-4 has no KL for"
+        )
+    if args.trainable_scope is not None:
+        raise ValueError("trainable_scope picks what a flow policy's update trains; GEM-4's trains its whole policy")
     revision = resolve_gem4_revision(model_config, from_checkpoint=context.policy_from_checkpoint)
     model = load_robocasa_gem4(
         context.model_source,
@@ -246,8 +290,6 @@ def main():
     elif config.advantage_estimator == "group" and model.value_head is not None:
         # A PPO round's head has no loss under GRPO; frozen, it carries no gradient a shard group would wait on.
         model.value_head.requires_grad_(False)
-    store = TrajectoryStore(args.rollout_store)
-    trajectories = list(store)
     _hold_sampled_std(model, config, trajectories, resumed=context.policy_from_checkpoint)
     sampled_with = read_gem4_bounds(store.root / GEM4_BOUNDS_FILE)
     carried = model.config.robocasa_bounds
@@ -264,32 +306,185 @@ def main():
     )
     tokenizer = load_gem4_tokenizer(context.model_source, revision=revision)
     _apply_sampled_decoder_precision(trajectories, model)
+    resumed = context.resume_checkpoint is not None
     _verify_sampling_policy(
-        config, trajectories, model, tokenizer, sampled_with, resumed=context.resume_checkpoint is not None
+        config,
+        trajectories,
+        None if resumed else gem4_fingerprints(model, tokenizer, *sampled_with),
+        gem4_numerics(model, batch_size=config.per_device_train_batch_size),
     )
     rows, bootstrap_rows = _update_rows(args, config, trajectories, policy)
-    callbacks = configure_balancing_and_build_callbacks(args, config, model, context)
+    collator = Gem4UpdateCollator(
+        tokenizer,
+        model.config.prompt_max_len,
+        batch_size=config.per_device_train_batch_size,
+        scored_dims=sampled_with[0].varying_dims if config.mask_constant_action_dims else None,
+    )
+    return _PolicyUpdate(
+        model, Gem4Rows(rows), bootstrap_rows, collator, Gem4GaussianEvaluator(), processing_class=tokenizer
+    )
+
+
+def _recorded_schedule(trajectories) -> FlowSdeSchedule:
+    """The one Flow-SDE schedule the rollouts' decisions sampled under; raises on rollouts of several."""
+    sampled = {canonical_json(d.output.sampling): d.output.sampling for t in trajectories for d in t.decisions}
+    if len(sampled) != 1:
+        raise ValueError(
+            f"the rollouts sampled under {len(sampled)} settings {list(sampled.values())[:3]}; an update scores one "
+            "Flow-SDE schedule, so collect one store per schedule"
+        )
+    return resolve_flow_schedule(next(iter(sampled.values())))
+
+
+def _flow_rows(args, config: ContinuousPolicyConfig, trajectories, store: TrajectoryStore, policy) -> list[dict]:
+    """Every sampled decision of the store as a Flow-SDE row with its rollout's GRPO advantage, or, under PPO, the
+    per-step rewards and end GAE reads."""
+    flat, rewards, advantages, kept = _rollout_targets(args, config, trajectories)
+    trained = [trajectory for trajectory, keep in zip(flat, kept.tolist(), strict=True) if keep]
+    rollout_rows = [
+        flow_update_rows(trajectory, store.tensors, policy, policy_version=args.policy_version)
+        for trajectory in trained
+    ]
+    if advantages is not None:
+        return attach_group_advantages(rollout_rows, advantages[kept])
+    return attach_gae_inputs(rollout_rows, rewards[kept], [_terminated(trajectory) for trajectory in trained])
+
+
+def _reject_mixed_compute(policy: nn.Module, config: ContinuousPolicyConfig, world_size: int) -> None:
+    """Raises unless ``policy``'s trained parameters share one dtype, the one the update computes in, and, under FSDP2,
+    no frozen parameter shares it: the wrap keeps a frozen parameter out of its shard groups only by its dtype, and
+    computes each group at the update's dtype."""
+    trained = {str(p.dtype) for p in policy.parameters() if p.requires_grad}
+    frozen = {str(p.dtype) for p in policy.parameters() if not p.requires_grad}
+    compute = str(resolve_training_dtype(config))
+    if trained != {compute}:
+        raise ValueError(
+            f"the update trains {sorted(trained)} parameters and computes in {compute}: set bf16: "
+            f"{str(trained == {'torch.bfloat16'}).lower()} for the trained dtype, or train one dtype"
+        )
+    if world_size > 1 and trained & frozen:
+        raise ValueError(
+            f"across {world_size} processes FSDP2 keeps the frozen parameters out of its {compute} shard groups only by "
+            f"their dtype, and frozen ones share it: freeze a trunk stored in another dtype, or train one process"
+        )
+
+
+def _libero_flow_update(
+    binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
+) -> _PolicyUpdate:
+    """A flow policy's Flow-SDE update on native LIBERO, loaded through ``binding``'s loading as its worker did: the
+    checkpoint at its stored dtypes, training its ``trainable_scope`` (the action expert unless set) in fp32 beside a
+    frozen remainder, its rollouts' recorded paths scored by :class:`FlowSdeEvaluator` under the schedule they sampled
+    with, and the frozen ``reference_model_name_or_path`` under ``kl_coef``, loaded in the dtype the policy computes
+    in. Raises, before any weight loads, on a ``model_revision`` (a flow policy loads the release at its pinned one or
+    a saved directory), for DataLoader workers or pinned memory, which cannot hold the observations built on the
+    training device as the worker built them, for PPO continuing a cut rollout, which no Flow-SDE row values yet, and
+    for a parallelism other than data parallelism; and once loaded, for a scope not stored in fp32 and, under
+    ``kl_coef``, for a policy stored in more than one dtype."""
+    reject_non_default_args("a Flow-SDE update", model_config, "model_revision")
+    if config.dataloader_num_workers or config.dataloader_pin_memory:
+        raise ValueError(
+            "a flow policy's rows build their observations on the training device, where the worker built them, which "
+            "a DataLoader worker process cannot and pinned memory does not hold: set dataloader_num_workers: 0 and "
+            "dataloader_pin_memory: false"
+        )
+    if config.advantage_estimator == "value" and config.truncation == "bootstrap":
+        raise ValueError(
+            "a Flow-SDE update has no value-only row to continue a rollout its horizon cut: set truncation: terminal"
+        )
+    parallel = context.parallelism_config
+    sharded = {"tp_size": parallel.tp_size, "cp_size": parallel.cp_size, "pp_size": parallel.pp_size}
+    sharded |= {"ep_size": parallel.ep_size, "expert_tp_size": parallel.expert_tp_size}
+    if any(size > 1 for size in sharded.values()):
+        raise ValueError(
+            f"a Flow-SDE update runs data parallel only, under FSDP2, and {sharded} would shard its forward: set "
+            "every size to 1"
+        )
+    if (config.kl_coef > 0) != (args.reference_model_name_or_path is not None):
+        raise ValueError(
+            f"kl_coef={config.kl_coef} with reference_model_name_or_path={args.reference_model_name_or_path}: the KL "
+            "term reads a frozen reference exactly when kl_coef is above 0"
+        )
+    loading = resolve_flow_loading(binding)
+    flow_policy, _ = loading.load(context.model_source, device=device)
+    # The worker ran the policy as it loaded, before any value head this update attaches.
+    numerics = loading.numerics(flow_policy, batch_size=config.per_device_train_batch_size)
+    apply_trainable_scope(flow_policy, args.trainable_scope or "action_expert")
+    if config.advantage_estimator == "value" and flow_policy.value_head is None:
+        flow_policy.attach_value_head()
+    if flow_policy.value_head is not None:
+        # PPO trains the critic in fp32 beside the expert; GRPO reads none of it, and a frozen head holds no gradient
+        # a shard group would wait on.
+        flow_policy.value_head.requires_grad_(config.advantage_estimator == "value")
+    _reject_mixed_compute(flow_policy, config, parallel.world_size)
+    # The rollouts' digests and fingerprints name the checkpoint they were sampled from, a resume's included.
+    sampled_from = loading.resolve(model_config.model_name_or_path)
+    policy = loading.binding(model_config.model_name_or_path, flow_policy, sampled_from, store.images, store.tensors)
+    # The evaluator checks each flow row's fingerprints against the files the rollouts were sampled from.
+    _verify_sampling_policy(config, trajectories, None, numerics)
+    reference = None
+    if config.kl_coef > 0:
+        compute_dtype = resolve_training_dtype(config)
+        stored = sorted({str(p.dtype) for p in flow_policy.parameters() if p.is_floating_point()})
+        if stored != [str(compute_dtype)]:
+            raise ValueError(
+                f"kl_coef={config.kl_coef} reads a reference in {compute_dtype}, the dtype the update computes in, and "
+                f"{model_config.model_name_or_path} computes at its stored {stored}, so the two transitions would "
+                "differ by rounding alone: sample from and update a checkpoint saved in that one dtype, or set "
+                "kl_coef: 0"
+            )
+        reference, _ = loading.load(args.reference_model_name_or_path, device=device, dtype=compute_dtype)
+        reference.requires_grad_(False)
+    collator = FlowUpdateCollator(
+        loading.observations(flow_policy, device=device), decisions_per_batch=config.per_device_train_batch_size
+    )
+    evaluator = FlowSdeEvaluator(_recorded_schedule(trajectories), policy.fingerprints)
+    rows = _flow_rows(args, config, trajectories, store, policy)
+    return _PolicyUpdate(flow_policy, rows, [], collator, evaluator, reference_model=reference)
+
+
+# One update builder per RL binding, by its (policy, action_expert, environment); the keys are RL_POLICY_BINDINGS'.
+_UPDATE_BUILDERS = {
+    ("gem4", "regression_head", "robocasa"): _gem4_update,
+    ("smolvla", "native_flow", "libero"): _libero_flow_update,
+}
+
+
+def main():
+    args, config, model_config, dist_args = parse_script_args(
+        RobotPolicyRLScriptArguments, ContinuousPolicyConfig, ModelArguments, ParallelismArguments
+    )
+    _reject_unhonored_args(args, config, model_config)
+    binding = resolve_rl_binding(
+        args.policy, action_expert=args.action_expert, environment=args.environment, distribution=args.distribution
+    )
+    context = init_training_script(
+        args, config, model_config, dist_args, script_prefix="robot-policy-rl", trainer_cls=ContinuousPolicyTrainer
+    )
+    device = "cpu" if config.use_cpu or not torch.cuda.is_available() else f"cuda:{context.local_rank}"
+    store = TrajectoryStore(args.rollout_store)
+    trajectories = list(store)
+    if not trajectories:
+        raise ValueError(f"{args.rollout_store} holds no rollout to update the policy on")
+    update = _UPDATE_BUILDERS[binding.key](binding, args, config, model_config, context, device, store, trajectories)
+    callbacks = configure_balancing_and_build_callbacks(args, config, update.model, context)
     trainer = ContinuousPolicyTrainer(
-        model=model,
+        model=update.model,
         args=config,
-        train_dataset=Gem4Rows(rows),
-        processing_class=tokenizer,
-        data_collator=Gem4UpdateCollator(
-            tokenizer,
-            model.config.prompt_max_len,
-            batch_size=config.per_device_train_batch_size,
-            scored_dims=sampled_with[0].varying_dims if config.mask_constant_action_dims else None,
-        ),
+        train_dataset=update.train_dataset,
+        processing_class=update.processing_class,
+        data_collator=update.collator,
         callbacks=callbacks,
-        value_bootstrap_rows=bootstrap_rows,
-        evaluator=Gem4GaussianEvaluator(),
+        value_bootstrap_rows=update.bootstrap_rows,
+        evaluator=update.evaluator,
+        reference_model=update.reference_model,
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )
     reward_metrics = _reward_metrics(trajectories, args.reward_weights)
     if is_global_main_process():
-        logger.info("GEM-4 RL: %s", reward_metrics)
+        logger.info("robot-policy RL (%s): %d decisions, %s", binding, len(update.train_dataset), reward_metrics)
     trainer.store_metrics(reward_metrics, train_eval="train")
-    run_trainer(trainer, context, method_name="GEM-4 RL")
+    run_trainer(trainer, context, method_name="robot-policy RL")
 
 
 if __name__ == "__main__":

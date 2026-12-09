@@ -28,6 +28,7 @@ import copy
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import ClassVar
 
 import torch
 import torch.nn.functional as F
@@ -213,6 +214,17 @@ class SmolVLAPolicy(PreTrainedModel):
     main_input_name = "pixel_values"
     _supports_sdpa = True
     _no_split_modules = ["SmolVLADecoderLayer", "SmolVLMEncoderLayer"]
+    # The action expert beside the VLM trunk, as lerobot's train_expert_only trains it with train_state_proj: the
+    # expert's layers and norm and the state, action and time projections.
+    ACTION_EXPERT_MODULES: ClassVar[tuple[str, ...]] = (
+        "expert_layers",
+        "expert_norm",
+        "state_proj",
+        "action_in_proj",
+        "action_out_proj",
+        "action_time_mlp_in",
+        "action_time_mlp_out",
+    )
 
     def __init__(self, config: SmolVLAConfig):
         super().__init__(config)

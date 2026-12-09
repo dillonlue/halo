@@ -39,6 +39,7 @@ from halo.robotics.policies.smolvla.libero import (
     build_libero_observations,
     smolvla_numerics,
 )
+from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint, load_smolvla_tokenizer
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_workers import ChatModelWorker, FlowModelWorker, Gem4ModelWorker
@@ -243,6 +244,23 @@ def load_gem4_native_libero_policy(
     return Gem4NativeLiberoPolicy(f"gem4:{checkpoint}", images, release=release, fingerprints=fingerprints), worker
 
 
+def build_smolvla_libero_policy(
+    model: str, smolvla: SmolVLAPolicy, checkpoint: Path, images: ImageStore, tensors: TensorStore
+) -> SmolVLALiberoPolicy:
+    """The LIBERO binding of the SmolVLA a rollout named ``model``, whose files ``checkpoint`` holds: a decision's
+    digest names the policy by that name, so an update rebuilds the binding a rollout used from the same name."""
+    config = smolvla.config
+    return SmolVLALiberoPolicy(
+        f"smolvla:{model}", images, tensors, config=config, fingerprints=build_libero_fingerprints(config, checkpoint)
+    )
+
+
+def build_smolvla_observations(smolvla: SmolVLAPolicy, *, device: str):
+    """What turns prepared LIBERO payloads into ``smolvla``'s observation tensors on ``device``, for its worker and its
+    update alike."""
+    return functools.partial(build_libero_observations, load_smolvla_tokenizer(), smolvla.config, device=device)
+
+
 def load_smolvla_libero_policy(
     model: str,
     images: ImageStore,
@@ -259,13 +277,10 @@ def load_smolvla_libero_policy(
     every forward on ``max_batch`` rows, which each rollout records with the rest of :func:`smolvla_numerics`, and
     draws its noise from ``seed``."""
     smolvla, checkpoint = load_smolvla_checkpoint(model, revision=revision, device=device)
-    config = smolvla.config
-    policy = SmolVLALiberoPolicy(
-        f"smolvla:{model}", images, tensors, config=config, fingerprints=build_libero_fingerprints(config, checkpoint)
-    )
+    policy = build_smolvla_libero_policy(model, smolvla, checkpoint, images, tensors)
     worker = FlowModelWorker(
         smolvla,
-        functools.partial(build_libero_observations, load_smolvla_tokenizer(), config, device=device),
+        build_smolvla_observations(smolvla, device=device),
         latent_shape=policy.latent_shape,
         describe_numerics=functools.partial(smolvla_numerics, smolvla),
         policy_version=policy_version,

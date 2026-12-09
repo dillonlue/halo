@@ -197,7 +197,8 @@ numerics reproduces the recorded densities. That fixed shape moves the executed 
 evaluation's first decisions by 2.0e-4 on average and 0.0017 at most (10 tasks at init state 0, replayed on CPU from
 their recorded observations and noise), against 0.036 at most between fp32 and the release's dtypes. Under
 `old_log_prob_source: behavior`, the default, an update's ratio denominator is the worker's recorded density, and the
-trainer's own score feeds the parity gate ([RL → The policy update](rl.md#the-policy-update)).
+trainer's own score feeds the parity gate ([RL → The policy update](rl.md#the-policy-update)). `robot_policy_rl.py`
+trains on these rollouts under `policy: smolvla` ([RL → SmolVLA on LIBERO](rl.md#smolvla-on-libero)).
 
 ## Parity with lerobot
 

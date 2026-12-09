@@ -1,0 +1,405 @@
+"""SmolVLA's synchronous Flow-SDE RL rounds on the fake LIBERO server, each stage in this process: rl_rounds.py collects
+grouped rollouts from a tiny checkpoint on a frozen cohort, robot_policy_rl.py updates it under GRPO and saves it, the
+next round collects from the saved policy, and a deterministic cohort evaluates each round's update."""
+
+import contextlib
+import io
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+import torch
+from transformers.trainer_utils import get_last_checkpoint
+
+from halo.configs.robotics import RobotPolicyRLScriptArguments
+from halo.entrypoints.script import init_training_script
+from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.evaluation.cohorts import read_cohort
+from halo.robotics.policies.smolvla import release as smolvla_release
+from halo.robotics.policies.smolvla.libero import build_libero_fingerprints, smolvla_numerics
+from halo.robotics.policies.smolvla.model import SmolVLAPolicy
+from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint
+from halo.robotics.rl.flow_update_rows import read_flow_trace
+from halo.robotics.rl.policy_bindings import RL_POLICY_BINDINGS
+from halo.robotics.rollouts import policy_loading
+from halo.robotics.rollouts.policy_workers import build_flow_sampling
+from tests.common.repo import load_script_module
+from tests.common.simulator_servers import LIBERO_FAKE
+from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_tiny_libero_smolvla
+
+ROUNDS = load_script_module("scripts/robocasa/rl_rounds.py")
+COLLECT = load_script_module("scripts/robocasa/collect_rollouts.py")
+UPDATE = load_script_module("scripts/training/robot_policy_rl.py")
+PREPARE = load_script_module("scripts/robocasa/prepare_flow_rl.py")
+BUILD = load_script_module("scripts/robocasa/build_cohort.py")
+GROUP = 4
+LEROBOT_FROZEN_TRUNK = {"vision_model", "connector", "embed_tokens", "text_layers"}
+# The fake's episodes succeed at their third step, so a rollout's actions vary and its smoothness reward with them.
+RECIPE = """\
+policy: smolvla
+model_name_or_path: set-by-the-rounds
+rollout_store: set-by-the-rounds
+reward_weights:
+  action_smoothness: 1.0
+advantage_estimator: group
+per_device_train_batch_size: 8
+num_train_epochs: 1
+learning_rate: 1.0e-3
+lr_scheduler_type: constant
+save_strategy: epoch
+save_only_model: true
+logging_steps: 1
+use_cpu: true
+bf16: false
+dataloader_pin_memory: false
+report_to: none
+"""
+
+
+def _freeze(url, out, schedule: str) -> None:
+    flags = ["--name", f"libero-{schedule}", "--backend", "libero", "--scene-split", "libero_object"]
+    flags += ["--tasks", "pick_up_the_alphabet_soup,pick_up_the_milk", "--episodes-per-task", "1"]
+    flags += ["--first-seed", "0", "--image-size", "32", "--executed-steps", "1", "--sim-endpoints", url]
+    assert BUILD.main([*flags, "--flow-schedule", schedule, "--flow-steps", "4", "--out", str(out)]) == 0
+
+
+def _update(argv: list[str], *patches) -> None:
+    """robot_policy_rl.py's main in this process on ``argv`` under ``patches``, the tiny policy reading the character
+    tokenizer."""
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.object(sys, "argv", [str(ROUNDS.UPDATE), *argv]))
+        stack.enter_context(mock.patch("halo.entrypoints.script.install_log_tee"))
+        stack.enter_context(mock.patch.object(policy_loading, "load_smolvla_tokenizer", CharacterTokenizer))
+        for patch in patches:
+            stack.enter_context(patch)
+        UPDATE.main()
+
+
+def _in_process(script, command: list[str]) -> str:
+    """rl_rounds.py's ``_run`` in this process, so the tiny policy reads the character tokenizer: the stage's stdout."""
+    argv = command[command.index(str(script)) + 1 :]
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        if script == ROUNDS.COLLECT:
+            assert COLLECT.main(argv) == 0
+        else:
+            _update(argv)
+    return output.getvalue()
+
+
+def _first_step(checkpoint: Path) -> dict:
+    return json.loads((checkpoint / "trainer_state.json").read_text())["log_history"][0]
+
+
+@dataclass(frozen=True)
+class _Rounds:
+    release: Path
+    start: Path
+    recipe: Path
+    out: Path
+    records: list[dict]
+
+
+@pytest.fixture(scope="module")
+def rounds(tmp_path_factory) -> _Rounds:
+    """Two rounds of GROUP rollouts on each of the cohort's two episodes from the tiny policy at the release's mixed
+    dtypes, its action expert stored in fp32 by prepare_flow_rl.py, reading the character tokenizer, each round's
+    update run on the deterministic cohort."""
+    root = tmp_path_factory.mktemp("smolvla-rounds")
+    release = save_tiny_libero_smolvla(root / "release", release_dtypes=True)
+    start = root / "smolvla"
+    assert PREPARE.main(["--policy", "smolvla", "--model", str(release), "--out", str(start)]) == 0
+    recipe, out = root / "smolvla-grpo.yaml", root / "rounds"
+    recipe.write_text(RECIPE)
+    with pytest.MonkeyPatch.context() as patch, LIBERO_FAKE.running() as url:
+        patch.setattr(policy_loading, "load_smolvla_tokenizer", CharacterTokenizer)
+        patch.setattr(ROUNDS, "_run", _in_process)
+        _freeze(url, root / "sde.json", "sqrt_tau")
+        _freeze(url, root / "ode.json", "zero")
+        flags = ["--config", str(recipe), "--model", str(start), "--out", str(out), "--rounds", "2", "--seed", "3"]
+        flags += ["--cohort", str(root / "sde.json"), "--eval-cohort", str(root / "ode.json")]
+        flags += ["--group-size", str(GROUP)]
+        assert ROUNDS.main([*flags, "--collect-args", f"--sim-endpoints {url} --device cpu"]) == 0
+    records = [json.loads(line) for line in (out / "rounds.jsonl").read_text().splitlines()]
+    return _Rounds(release, start, recipe, out, records)
+
+
+def test_smolvla_rounds_update_at_ratio_1_and_collect_the_next_round_from_the_saved_policy(rounds):
+    """Each update's first step scores its rollouts at exactly their recorded densities, at the numerics the worker
+    recorded, and moves the action expert alone, keeping every dtype; round 1 samples from round 0's saved update,
+    reloaded at its stored dtypes, so its own update passes the same gate; each round's update runs the deterministic
+    cohort."""
+    records = rounds.records
+    sampled_from = [str(rounds.start), records[0]["policy"]]
+    assert [record["sampled_from"] for record in records] == sampled_from
+    starts = []
+    for round_index, (record, checkpoint) in enumerate(zip(records, sampled_from, strict=True)):
+        store = TrajectoryStore(rounds.out / f"round-{round_index}" / "rollouts")
+        policy, directory = load_smolvla_checkpoint(checkpoint)
+        fingerprints = build_libero_fingerprints(policy.config, directory)
+        trajectories = list(store)
+        assert len(trajectories) == 2 * GROUP
+        for trajectory in trajectories:
+            assert trajectory.provenance["inference"] == smolvla_numerics(policy, batch_size=8)
+            assert {d.output.fingerprints for d in trajectory.decisions} == {fingerprints}
+            assert {d.output.policy_version for d in trajectory.decisions} == {round_index}
+        first = _first_step(Path(record["policy"]))
+        assert first["ratio"] == 1.0 and first["rollout_gap"] == 0.0
+        assert first["log_ratio_p01"] == first["log_ratio_p99"] == 0.0
+        assert record["evaluation"]["episodes"] == 2
+        starts.append(
+            {
+                read_flow_trace(t.decisions[0].output.flow_trace, store.tensors).states[0, 0].numpy().tobytes()
+                for t in trajectories
+            }
+        )
+    # A seed per round: round 1 starts its paths from other noise than round 0's.
+    assert not starts[0] & starts[1]
+    before, _ = load_smolvla_checkpoint(str(rounds.start))
+    dtypes = {name: p.dtype for name, p in before.named_parameters()}
+    for round_index, record in enumerate(records):
+        after, _ = load_smolvla_checkpoint(record["policy"])
+        moved = {
+            name.split(".")[0]
+            for name, p in after.named_parameters()
+            if not torch.equal(p, before.get_parameter(name))
+        }
+        # lerobot's split: the vision tower, connector, token embedding and text layers stay frozen.
+        assert moved == {name.split(".")[0] for name, _ in after.named_parameters()} - LEROBOT_FROZEN_TRUNK, moved
+        assert {name: p.dtype for name, p in after.named_parameters()} == dtypes
+        before = after
+
+
+def test_prepare_flow_rl_stores_the_trained_scope_in_fp32_and_the_trunk_as_it_was(rounds, tmp_path):
+    release, _ = load_smolvla_checkpoint(str(rounds.release))
+    prepared, _ = load_smolvla_checkpoint(str(rounds.start))
+    expert = SmolVLAPolicy.ACTION_EXPERT_MODULES
+    for name, parameter in prepared.named_parameters():
+        expected = torch.float32 if name.split(".")[0] in expert else release_dtype(name)
+        assert parameter.dtype == expected, name
+        assert torch.equal(parameter, release.get_parameter(name).to(expected)), name
+    assert PREPARE.main(["--policy", "smolvla", "--model", str(rounds.start), "--out", str(tmp_path / "again")]) == 0
+    with pytest.raises(ValueError, match="no RL binding trains policy=gem4, distribution=flow_sde"):
+        PREPARE.main(["--policy", "gem4", "--model", str(rounds.start), "--out", str(tmp_path / "gem4")])
+
+
+@pytest.mark.parametrize(
+    ("checkpoint", "scope"), [("release", "action_expert"), ("start", "full")], ids=["bf16-expert", "bf16-trunk"]
+)
+def test_the_update_refuses_to_train_parameters_stored_in_bf16(rounds, tmp_path, checkpoint, scope):
+    """A bf16 step moves a weight by whole ulps, so the update trains only what the checkpoint stores in fp32: the
+    release's bf16 expert, or the prepared checkpoint's bf16 trunk under a full fine-tune, is refused."""
+    model = getattr(rounds, checkpoint)
+    with pytest.raises(ValueError, match=rf"trainable_scope '{scope}' holds \['torch.bfloat16'\] parameters"):
+        _update_round_0(rounds, tmp_path, f"--trainable_scope={scope}", model=model)
+
+
+def _update_round_0(rounds: _Rounds, output_dir: Path, *overrides: str, model=None, patches=()) -> None:
+    argv = [
+        str(rounds.recipe),
+        f"--model_name_or_path={model or rounds.start}",
+        f"--output_dir={output_dir}",
+        *overrides,
+    ]
+    _update([*argv, f"--rollout_store={rounds.out / 'round-0' / 'rollouts'}"], *patches)
+
+
+def _no_weights():
+    return mock.patch.object(smolvla_release, "load_saved_policy", side_effect=AssertionError("the policy was loaded"))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        (("--dataloader_num_workers=2",), "dataloader_num_workers: 0"),
+        (("--use_cpu=false", "--dataloader_pin_memory=true"), "dataloader_pin_memory: false"),
+        (("--kl_coef=0.1",), "the KL term reads a frozen reference exactly when kl_coef is above 0"),
+        (("--reference_model_name_or_path=reference",), "the KL term reads a frozen reference exactly when"),
+        (("--model_revision=abc123",), r"a Flow-SDE update does not support .*model_revision"),
+        (("--action_expert=flow_expert",), "no RL binding trains policy=smolvla, action_expert=flow_expert"),
+        (("--distribution=gaussian",), "no RL binding trains policy=smolvla, distribution=gaussian"),
+        (("--advantage_estimator=value",), "set truncation: terminal"),
+    ],
+    ids=[
+        "workers",
+        "pinned",
+        "kl-without-reference",
+        "reference-without-kl",
+        "revision",
+        "other-expert",
+        "other-distribution",
+        "bootstrap",
+    ],
+)
+def test_the_smolvla_update_refuses_what_it_cannot_honour_before_loading_weights(rounds, tmp_path, overrides, match):
+    with pytest.raises(ValueError, match=match):
+        _update_round_0(rounds, tmp_path, *overrides, patches=(_no_weights(),))
+
+
+def test_the_smolvla_update_refuses_a_sharded_forward_before_loading_weights(rounds, tmp_path):
+    sizes = {"tp_size": 2, "cp_size": 1, "pp_size": 1, "ep_size": 1, "expert_tp_size": 1}
+
+    def across_two(*args, **kwargs):
+        return init_training_script(*args, **kwargs)._replace(parallelism_config=SimpleNamespace(**sizes))
+
+    with pytest.raises(ValueError, match="runs data parallel only"):
+        _update_round_0(
+            rounds, tmp_path, patches=(_no_weights(), mock.patch.object(UPDATE, "init_training_script", across_two))
+        )
+
+
+def test_the_smolvla_update_hands_gem4_s_exploration_settings_to_the_trainer_s_refusal(rounds, tmp_path):
+    with pytest.raises(ValueError, match=r"FlowSdeEvaluator does not support .*action_std"):
+        _update_round_0(rounds, tmp_path, "--action_std=0.2")
+
+
+def test_a_kl_update_refuses_a_policy_stored_in_more_than_its_compute_dtype(rounds, tmp_path):
+    """The tiny policy holds the release's bf16 trunk and fp32 projections; a reference in fp32 would differ from it by
+    rounding alone."""
+    with pytest.raises(ValueError, match=r"computes at its stored \['torch.bfloat16', 'torch.float32'\]"):
+        _update_round_0(rounds, tmp_path, "--kl_coef=0.1", f"--reference_model_name_or_path={rounds.start}")
+
+
+def test_a_policy_stored_in_its_compute_dtype_starts_at_kl_0_to_itself(monkeypatch, tmp_path):
+    """One round of a tiny policy saved in fp32, the dtype the update computes in, with its starting weights as the
+    reference: the first step's KL to it is exactly 0 and its ratio exactly 1, and the update moves the weights. A
+    reference stored at the release's dtypes loads cast to fp32, where the trainer takes it."""
+    monkeypatch.setattr(policy_loading, "load_smolvla_tokenizer", CharacterTokenizer)
+    monkeypatch.setattr(ROUNDS, "_run", _in_process)
+    start = save_tiny_libero_smolvla(tmp_path / "smolvla")
+    recipe, out = tmp_path / "smolvla-grpo-kl.yaml", tmp_path / "rounds"
+    recipe.write_text(f"{RECIPE}kl_coef: 0.1\nreference_model_name_or_path: {start}\n")
+    with LIBERO_FAKE.running() as url:
+        _freeze(url, tmp_path / "sde.json", "sqrt_tau")
+        flags = ["--config", str(recipe), "--model", str(start), "--out", str(out), "--rounds", "1"]
+        flags += ["--cohort", str(tmp_path / "sde.json"), "--group-size", str(GROUP)]
+        assert ROUNDS.main([*flags, "--collect-args", f"--sim-endpoints {url} --device cpu"]) == 0
+    updated = json.loads((out / "rounds.jsonl").read_text())["policy"]
+    first = _first_step(Path(updated))
+    assert first["reference_kl"] == 0.0 and first["ratio"] == 1.0 and first["rollout_gap"] == 0.0
+    before, after = load_smolvla_checkpoint(str(start))[0], load_smolvla_checkpoint(updated)[0]
+    assert any(not torch.equal(p, before.get_parameter(name)) for name, p in after.named_parameters())
+    mixed = save_tiny_libero_smolvla(tmp_path / "mixed", release_dtypes=True)
+    argv = [str(recipe), f"--model_name_or_path={start}", f"--reference_model_name_or_path={mixed}"]
+    _update([*argv, f"--rollout_store={out / 'round-0' / 'rollouts'}", f"--output_dir={tmp_path / 'mixed-update'}"])
+    assert _first_step(Path(get_last_checkpoint(str(tmp_path / "mixed-update"))))["reference_kl"] > 0
+
+
+def test_the_update_computes_in_the_trained_dtype_and_shards_no_frozen_parameter_of_it(rounds, tmp_path):
+    """The fp32 expert trains at bf16: false alone; across processes FSDP2 keeps the frozen trunk out of its shard
+    groups by dtype, so a trunk stored in the trained fp32 is refused there."""
+    with pytest.raises(ValueError, match=r"computes in torch.bfloat16: set bf16: false"):
+        _update_round_0(rounds, tmp_path / "bf16", "--bf16=true")
+    sizes = {"world_size": 2, "tp_size": 1, "cp_size": 1, "pp_size": 1, "ep_size": 1, "expert_tp_size": 1}
+
+    def across_two(*args, **kwargs):
+        return init_training_script(*args, **kwargs)._replace(parallelism_config=SimpleNamespace(**sizes))
+
+    fp32 = save_tiny_libero_smolvla(tmp_path / "fp32")
+    with pytest.raises(ValueError, match="across 2 processes FSDP2 keeps the frozen parameters"):
+        _update_round_0(
+            rounds,
+            tmp_path / "dp2",
+            model=fp32,
+            patches=(mock.patch.object(UPDATE, "init_training_script", across_two),),
+        )
+
+
+def test_the_smolvla_update_refuses_rollouts_sampled_at_other_numerics(rounds, tmp_path):
+    """The worker ran batches of 8 rows; an update batching 4 would round every density another way."""
+    with pytest.raises(ValueError, match=r"\['batch_size'\] differ"):
+        _update_round_0(rounds, tmp_path, "--per_device_train_batch_size=4")
+
+
+@pytest.mark.parametrize(
+    ("field", "match"),
+    [("reference_model_name_or_path", "which GEM-4 has no KL for"), ("trainable_scope", "GEM-4's trains its whole")],
+)
+def test_gem4_s_update_refuses_a_flow_policy_s_settings(field, match):
+    args = RobotPolicyRLScriptArguments(**{field: "full" if field == "trainable_scope" else "reference"})
+    with pytest.raises(ValueError, match=match):
+        UPDATE._gem4_update(None, args, None, None, None, "cpu", None, [])
+
+
+def test_every_rl_binding_has_one_update_builder():
+    assert set(UPDATE._UPDATE_BUILDERS) == {binding.key for binding in RL_POLICY_BINDINGS}
+
+
+def test_the_smolvla_update_scores_one_recorded_schedule(rounds):
+    store = TrajectoryStore(rounds.out / "round-0" / "rollouts")
+    trajectories = list(store)
+    frozen = read_cohort(rounds.out.parent / "sde.json").settings.sampling
+    assert build_flow_sampling(UPDATE._recorded_schedule(trajectories)) == frozen
+    evaluated = list(TrajectoryStore(rounds.out / "round-0" / "eval"))
+    with pytest.raises(ValueError, match="sampled under 2 settings"):
+        UPDATE._recorded_schedule([*trajectories, *evaluated])
+
+
+def _driven(monkeypatch, tmp_path, *extra: str) -> list[list[str]]:
+    commands = []
+
+    def run(script, command):
+        commands.append(command)
+        return json.dumps({"event": "summary"})
+
+    monkeypatch.setattr(ROUNDS, "_run", run)
+    monkeypatch.setattr(ROUNDS, "_newest", lambda round_dir: str(round_dir / "policy" / "checkpoint-1"))
+    recipe = tmp_path / "smolvla-grpo.yaml"
+    recipe.write_text(RECIPE)
+    flags = ["--config", str(recipe), "--model", "start", "--out", str(tmp_path), "--rounds", "2", "--group-size", "8"]
+    assert ROUNDS.main([*flags, *extra]) == 0
+    return commands
+
+
+def test_smolvla_rounds_seed_each_collection_anew_and_every_evaluation_alike(monkeypatch, tmp_path):
+    commands = _driven(monkeypatch, tmp_path, "--cohort", "sde.json", "--seed", "5", "--eval-cohort", "ode.json")
+    collects = [c for c in commands if str(ROUNDS.COLLECT) in c]
+    seeds = [
+        (next(f for f in c if f.startswith("--cohort=")), next(f for f in c if f.startswith("--seed=")))
+        for c in collects
+    ]
+    assert seeds == [
+        ("--cohort=sde.json", "--seed=5"),
+        ("--cohort=ode.json", "--seed=5"),
+        ("--cohort=sde.json", "--seed=6"),
+        ("--cohort=ode.json", "--seed=5"),
+    ]
+    assert all("--policy=smolvla" in c and not any(f.startswith("--temperature") for f in c) for c in collects)
+    updates = [c for c in commands if str(ROUNDS.UPDATE) in c]
+    assert [next(f for f in c if f.startswith("--model_name_or_path=")) for c in updates] == [
+        "--model_name_or_path=start",
+        f"--model_name_or_path={tmp_path / 'round-0' / 'policy' / 'checkpoint-1'}",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("extra", "recipe", "match"),
+    [
+        (("--task", "pick_up_the_milk", "--episodes", "1", "--horizon", "10"), RECIPE, "run a frozen --cohort"),
+        (("--cohort", "sde.json", "--action-std", "0.2"), RECIPE, "--action-std sets a Gaussian's exploration"),
+        (("--cohort", "sde.json", "--episodes", "2"), RECIPE, "drop --episodes and --horizon"),
+        (("--cohort", "sde.json"), "policy: ministral\n", "no RL binding trains policy=ministral"),
+        (("--cohort", "sde.json"), "policy: gem4\n", "--cohort runs LIBERO's"),
+        (
+            ("--cohort", "sde.json"),
+            "policy: smolvla\naction_expert: flow_expert\n",
+            "no RL binding trains policy=smolvla, action_expert=flow_expert",
+        ),
+    ],
+    ids=["no-cohort", "action-std", "cohort-with-episodes", "unbound-policy", "gem4-cohort", "unbound-expert"],
+)
+def test_smolvla_rounds_refuse_what_their_collection_cannot_run(tmp_path, capsys, extra, recipe, match):
+    path = tmp_path / "recipe.yaml"
+    path.write_text(recipe)
+    flags = ["--config", str(path), "--model", "m", "--out", str(tmp_path), "--rounds", "1", "--group-size", "8"]
+    with pytest.raises(SystemExit):
+        ROUNDS.parse_args([*flags, *extra])
+    assert match in capsys.readouterr().err
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

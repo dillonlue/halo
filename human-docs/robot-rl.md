@@ -1,0 +1,85 @@
+# Robot-policy RL
+
+One entry trains every robot policy with GRPO or PPO on its own rollouts: `scripts/training/robot_policy_rl.py`
+updates a checkpoint, and `scripts/robocasa/rl_rounds.py` alternates collecting grouped rollouts with updating, one
+synchronous round at a time. The reference is [RL on robot rollouts ↗](../agent-docs/robotics/rl.md).
+
+## What you choose
+
+| Choice | Where | Values |
+|---|---|---|
+| Model | recipe `policy` | `gem4`, `smolvla`, `ministral`, `neso` |
+| Action expert | recipe `action_expert` | `native_flow`, `flow_expert`, `regression_head`; unset takes the model's one |
+| Simulator | recipe `environment` | `libero` (native LIBERO), `robocasa` |
+| Action distribution | recipe `distribution` | `flow_sde` for a flow expert, per denoising transition; `gaussian` for GEM-4's regression head |
+| GRPO or PPO | recipe `advantage_estimator` | `group` (GRPO) or `value` (PPO) |
+| Starting checkpoint | `rl_rounds.py --model` | a Hub id or a saved checkpoint; a flow policy's from `prepare-flow-rl` |
+| What trains | recipe `trainable_scope` | `action_expert` (unset) or `full`, each in fp32 |
+| Group size | `rl_rounds.py --group-size` | rollouts per start state |
+| Flow-SDE settings | the cohort you freeze | `--flow-schedule` (`sqrt_tau`, `sqrt_odds`), `--flow-scale`, `--flow-steps` |
+
+These combinations train today:
+
+| Model | Action expert | Simulator | Distribution | Recipe |
+|---|---|---|---|---|
+| SmolVLA | its own flow head | native LIBERO | Flow-SDE | `examples/rl/libero/smolvla-grpo.yaml` |
+| GEM-4-VLA | regression head | RoboCasa | Gaussian | `examples/rl/robocasa/gem4-grpo.yaml`, `gem4-ppo.yaml` |
+
+Any other combination stops before loading a model, with an error listing these. Ministral 3 and Neso with the shared
+flow expert, GEM-4-VLA's flow expert, and GEM-4-VLA's regression head on native LIBERO join this table with their
+bindings.
+
+## SmolVLA on native LIBERO
+
+Start LIBERO servers on a GPU node, one per concurrent episode
+([LIBERO simulator ↗](../agent-docs/robotics/libero-simulator.md)):
+
+```bash
+cd packages/halo-libero
+for i in 1 2 3 4 5 6 7 8; do
+  MUJOCO_GL=egl LIBERO_CONFIG_PATH=<config> uv run --frozen halo-libero-server --port 0 --max-sessions 1 &
+done
+```
+
+Each server prints a `ready` line with its port. Freeze the training cohort with the Flow-SDE settings every round
+samples under, and a deterministic cohort to evaluate each update on:
+
+```bash
+TASKS=pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate,pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate
+halo run robocasa/build-cohort --name train --backend libero --scene-split libero_spatial --tasks $TASKS \
+    --episodes-per-task 1 --first-seed 1 --image-size 256 --executed-steps 1 \
+    --flow-schedule sqrt_tau --flow-scale 0.4 --flow-steps 10 --sim-endpoints <urls> --out train.json
+halo run robocasa/build-cohort --name eval --backend libero --scene-split libero_spatial --tasks $TASKS \
+    --episodes-per-task 3 --first-seed 0 --image-size 256 --executed-steps 1 \
+    --flow-schedule zero --flow-steps 10 --sim-endpoints <urls> --out eval.json
+```
+
+Write the starting checkpoint, the release with its action expert stored in fp32. The update trains the expert in
+fp32 beside the frozen trunk, and the rounds sample at those numerics:
+
+```bash
+halo run robocasa/prepare-flow-rl --policy smolvla --model HuggingFaceVLA/smolvla_libero --out smolvla-rl-start
+```
+
+Then run the rounds:
+
+```bash
+halo run robocasa/rl-rounds --config examples/rl/libero/smolvla-grpo.yaml --model smolvla-rl-start \
+    --out rl/smolvla --rounds 4 --cohort train.json --group-size 8 --seed 11 --eval-cohort eval.json \
+    --collect-args "--sim-endpoints <urls>"
+```
+
+Each round samples 8 rollouts from each start state of `train.json`, with its own noise seed. It checks that the
+update scores them at the numerics the worker recorded, updates the policy, saves it, and evaluates the save on
+`eval.json` before the next round collects from it. `rl/smolvla/rounds.jsonl` records every round's checkpoint and
+success rates. Pick start states the policy solves sometimes but not always: a group whose rollouts all earn the same
+reward teaches nothing and is skipped, and a round where every group ties stops with an error.
+
+`trainable_scope: full` trains the whole policy, from a checkpoint `prepare-flow-rl --trainable-scope full` stored
+in fp32. `kl_coef` with `reference_model_name_or_path` adds a KL to a frozen reference, and needs a checkpoint saved
+in one dtype. `--nproc` above 1 runs the update data parallel under FSDP2. PPO needs `truncation: terminal` until the
+flow policies' bootstrap row lands.
+
+## GEM-4-VLA on RoboCasa
+
+See [Train GEM-4-VLA with GRPO or PPO](robocasa.md#8-train-gem-4-vla-with-grpo-or-ppo).

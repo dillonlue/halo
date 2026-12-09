@@ -313,11 +313,15 @@ def get_native_num_steps(checkpoint: Path) -> int:
 
 
 def load_smolvla_checkpoint(
-    model: str, *, revision: str | None = None, device: str | torch.device = "cpu"
+    model: str,
+    *,
+    revision: str | None = None,
+    device: str | torch.device = "cpu",
+    dtype: torch.dtype | None = None,
 ) -> tuple[SmolVLAPolicy, Path]:
-    """The policy ``model`` names (:func:`resolve_smolvla_checkpoint`) at its stored dtypes on ``device``, and the
-    directory it loaded."""
+    """The policy ``model`` names (:func:`resolve_smolvla_checkpoint`) on ``device``, at its stored dtypes unless
+    ``dtype`` casts every tensor, and the directory it loaded."""
     checkpoint = resolve_smolvla_checkpoint(model, revision)
     if (checkpoint / "policy_preprocessor.json").is_file():
-        return load_release(checkpoint, device=device), checkpoint
-    return load_saved_policy(checkpoint, device=device), checkpoint
+        return load_release(checkpoint, dtype=dtype, device=device), checkpoint
+    return load_saved_policy(checkpoint, dtype=dtype, device=device), checkpoint

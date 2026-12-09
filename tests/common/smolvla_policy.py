@@ -1,6 +1,7 @@
 """A tiny random SmolVLA policy of the release's architecture for CPU tests: a two-layer SmolVLM vision tower over 4x4
 patches pixel-shuffled to four tokens, four text and four expert layers alternating self- and cross-attention,
-observation inputs for it, a LIBERO-shaped variant saved as a checkpoint, and a character tokenizer for its vocabulary."""
+observation inputs for it, a LIBERO-shaped variant saved as a checkpoint, at the release's dtypes when asked, and a
+character tokenizer for its vocabulary."""
 
 from pathlib import Path
 
@@ -16,6 +17,15 @@ TINY_IMAGE_SIZE = 32
 TINY_PROMPT_LENGTH = 6
 # Rows of tiny_smolvla_inputs' first instruction past this length are padding.
 TINY_FIRST_PROMPT_TOKENS = 4
+# The release's fp32 tensors: the projections lerobot builds beside the VLM, and the expert's cross-attention keys and
+# values, rebuilt at the VLM's key width.
+RELEASE_FP32_PREFIXES = (
+    "state_proj.",
+    "action_in_proj.",
+    "action_out_proj.",
+    "action_time_mlp_in.",
+    "action_time_mlp_out.",
+)
 
 
 def tiny_smolvla_config(**overrides) -> SmolVLAConfig:
@@ -92,11 +102,22 @@ def tiny_libero_smolvla_config(**overrides) -> SmolVLAConfig:
     return tiny_smolvla_config(**{**fields, **overrides})
 
 
-def save_tiny_libero_smolvla(directory: Path, seed: int = 0, **overrides) -> Path:
+def release_dtype(name: str) -> torch.dtype:
+    """The dtype the release stores the port's tensor ``name`` in: bf16 but for its fp32 tensors."""
+    cross_attention = name.startswith("expert_layers.") and int(name.split(".")[1]) % 2 == 1
+    if name.startswith(RELEASE_FP32_PREFIXES) or (cross_attention and (".k_proj." in name or ".v_proj." in name)):
+        return torch.float32
+    return torch.bfloat16
+
+
+def save_tiny_libero_smolvla(directory: Path, seed: int = 0, *, release_dtypes: bool = False, **overrides) -> Path:
     """A tiny LIBERO-shaped policy, its config fields ``overrides`` changes, as ``save_pretrained`` writes it, which
-    ``load_saved_policy`` reloads."""
+    ``load_saved_policy`` reloads, each tensor in fp32 or, under ``release_dtypes``, at the dtype the release stores
+    it in."""
     torch.manual_seed(seed)
-    SmolVLAPolicy(tiny_libero_smolvla_config(**overrides)).save_pretrained(directory)
+    policy = SmolVLAPolicy(tiny_libero_smolvla_config(**overrides))
+    state = {name: tensor.to(release_dtype(name)) for name, tensor in policy.state_dict().items()}
+    policy.save_pretrained(directory, state_dict=state if release_dtypes else None)
     return directory
 
 

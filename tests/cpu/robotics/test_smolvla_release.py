@@ -20,6 +20,7 @@ from halo.robotics.policies.smolvla.release import (
 )
 from tests.common.smolvla_policy import (
     TINY_IMAGE_SIZE,
+    release_dtype,
     tiny_noisy_actions,
     tiny_smolvla_config,
     tiny_smolvla_inputs,
@@ -36,18 +37,8 @@ LEROBOT_NAMES = (
     ("", "model."),
 )
 UNREAD = ("model.vlm_with_expert.vlm.lm_head.weight", "model.vlm_with_expert.vlm.model.text_model.norm.weight")
-# The release's fp32 tensors: the projections lerobot builds beside the VLM, and the expert's cross-attention keys and
-# values, rebuilt at the VLM's key width.
-FP32_PREFIXES = ("state_proj.", "action_in_proj.", "action_out_proj.", "action_time_mlp_in.", "action_time_mlp_out.")
 STATS_FILE = "policy_preprocessor_step_5_normalizer_processor.safetensors"
 UNNORMALIZER_FILE = "policy_postprocessor_step_1_unnormalizer_processor.safetensors"
-
-
-def _stored_dtype(name: str) -> torch.dtype:
-    cross_attention = name.startswith("expert_layers.") and int(name.split(".")[1]) % 2 == 1
-    if name.startswith(FP32_PREFIXES) or (cross_attention and (".k_proj." in name or ".v_proj." in name)):
-        return torch.float32
-    return torch.bfloat16
 
 
 def _lerobot_name(name: str) -> str:
@@ -60,7 +51,7 @@ def release() -> dict:
     """``state`` the port's tensors at the release's dtypes, ``tensors`` the same in lerobot's layout."""
     torch.manual_seed(0)
     state = {
-        name: tensor.to(_stored_dtype(name))
+        name: tensor.to(release_dtype(name))
         for name, tensor in SmolVLAPolicy(tiny_smolvla_config()).state_dict().items()
     }
     tensors = {_lerobot_name(name): tensor for name, tensor in state.items()}

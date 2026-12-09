@@ -92,7 +92,7 @@ export are verified.
 | RoboCasa chat GRPO | `scripts/training/grpo/robocasa_chat.py` | No | No | camera frames on every turn; plain data parallelism, a vLLM server and RoboCasa simulator servers |
 | Distillation | `scripts/training/distillation/` | No | No | teacher and self distillation |
 | Embedding | `scripts/training/embedding.py` | No | No | SentenceTransformer trainer |
-| Robot policy RL (GEM-4-VLA GRPO or PPO) | `scripts/training/robot_policy_rl.py` | No | No | trains on RoboCasa rollouts its own checkpoint recorded; `scripts/robocasa/rl_rounds.py` runs the rounds |
+| Robot policy RL (GEM-4-VLA GRPO or PPO; SmolVLA Flow-SDE GRPO or PPO) | `scripts/training/robot_policy_rl.py` | No | No | trains on RoboCasa (GEM-4) or native LIBERO (SmolVLA) rollouts its own checkpoint recorded; `scripts/robocasa/rl_rounds.py` runs the rounds |
 
 ### Rollout engines
 

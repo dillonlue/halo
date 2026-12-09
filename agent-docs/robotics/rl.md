@@ -7,7 +7,8 @@ RoboCasa rollouts carry what a policy-gradient step needs:
 - the sampled output, with the log-likelihood the inference worker gave it.
 
 `halo/robotics/rl/` turns those into rewards, trainer-side likelihoods and update rows. `ContinuousPolicyTrainer`
-(`halo/trainers/continuous_policy/`) updates GEM-4-VLA on them with GRPO or PPO, one synchronous round at a time. Two
+(`halo/trainers/continuous_policy/`) updates GEM-4-VLA on them, and SmolVLA on its native LIBERO rollouts, with GRPO
+or PPO, one synchronous round at a time. Two
 scripts check the pieces before a run: whether the trainer scores a rollout as the worker did, and whether one GRPO
 update moves the policy toward its advantages. Chat policies train on their own episodes online, through
 [environmental GRPO](#chat-policies-under-environmental-grpo).
@@ -54,12 +55,28 @@ over a store's sampled decisions, a GEM-4 chunk scored in eval mode at the batch
 decision a forward where it recorded none. Both check scripts take the `--action-format` a chat store was collected
 with, since the format sets the system prompt and tools the digest covers.
 
+## RL bindings
+
+`RL_POLICY_BINDINGS` (`policy_bindings.py`) lists the combinations a run trains, each an `RLPolicyBinding` of the
+model (`policy`), the action expert, the simulator (`environment`), the action distribution its update scores and
+the `collect_rollouts.py --policy` that samples it ([Robot-policy RL](../../human-docs/robot-rl.md) tables the ones
+a user runs). A recipe sets the four fields of `RobotPolicyRLScriptArguments` of the same names, and `resolve_rl_binding` fills
+each unset one from the policy's one binding. Both `robot_policy_rl.py`, before it starts the run, and
+`rl_rounds.py`, before the first collection, refuse a combination no binding registers, listing the registered
+ones. The script keeps one update builder per binding, keyed by `(policy, action_expert, environment)`, and a test
+holds its keys to the table's. A flow policy on native LIBERO loads for its update through a `LiberoFlowLoading`:
+`load`, `resolve`, `numerics`, `binding` and `observations`, the functions its rollout worker loads it with.
+`SMOLVLA_LIBERO_LOADING` is SmolVLA's. A new combination trains once its binding row and its builder are registered.
+
 ## The policy update
 
 `scripts/training/robot_policy_rl.py` (`halo launch robot-policy-rl`) trains the checkpoint the rollouts in
 `rollout_store` were sampled from ([RobotPolicyRLScriptArguments](../reference/configuration-reference.md#robotpolicyrlscriptarguments),
-[ContinuousPolicyConfig](../reference/configuration-reference.md#continuouspolicyconfig)). `gem4_update_rows`
-(`gem4_update_rows.py`) makes one row per sampled decision and raises on any of these:
+[ContinuousPolicyConfig](../reference/configuration-reference.md#continuouspolicyconfig)). Its RL binding picks what
+the trainer receives, the model, rows, collator and evaluator: GEM-4's Gaussian, below, or a flow policy's Flow-SDE
+([SmolVLA on LIBERO](#smolvla-on-libero)). Both share the reward, the grouping and the step.
+
+`gem4_update_rows` (`gem4_update_rows.py`) makes one row per sampled decision and raises on any of these:
 
 - the rebuilt input does not hash to the recorded digest, which also holds `model_name_or_path` to the path the
   rollouts named;
@@ -311,8 +328,8 @@ each decision's per-transition `old_log_probs` before the first step, whatever t
 (`action_std`, `action_std_trainable`, `action_std_bounds`, `mask_constant_action_dims`) are its `UNREAD_SETTINGS`,
 which the trainer refuses off their defaults. Its
 `logprob_level` is `transition`, the default, one unit of one term per transition, `[N, K, 1]`; or `path`, one unit
-of K terms per decision, `[N, 1, K]`, whose ratio is the product of its transitions'. No entry script trains a flow
-policy: a caller builds the trainer with this evaluator.
+of K terms per decision, `[N, 1, K]`, whose ratio is the product of its transitions'. `robot_policy_rl.py` builds
+it for SmolVLA ([SmolVLA on LIBERO](#smolvla-on-libero)).
 
 `flow_update_rows` (`flow_update_rows.py`) makes one row per decision of a rollout. A row holds the prepared payload,
 checked against the recorded digest as GEM-4's rows are. It also holds the recorded path (`flow_states`,
@@ -406,18 +423,71 @@ held-out targets from -0.64 to -0.26. Negated advantages lower it. `tests/cpu/ro
 the toy through `ContinuousPolicyTrainer` instead, two epochs a round: 25 rounds raise the same reward to -0.26 under
 GRPO and to -0.27 under PPO, and 10 rounds of negated advantages lower it to -0.84.
 
+### SmolVLA on LIBERO
+
+Under `policy: smolvla` (`examples/rl/libero/smolvla-grpo.yaml`) `robot_policy_rl.py` trains SmolVLA on the rollouts
+`collect_rollouts.py --policy smolvla` sampled on native LIBERO ([SmolVLA](smolvla.md)). The update loads the
+checkpoint at the dtypes it is stored in, as the worker ran it: a starting checkpoint holds the release's bf16 trunk
+and its action expert in fp32 ([Trainable scope](#trainable-scope)). Before
+building rows, `verify_behavior_policy` holds the store's recorded numerics against `smolvla_numerics` at
+`per_device_train_batch_size`, so the update must batch the worker's 8 rows. `FlowSdeEvaluator` takes the one
+Flow-SDE schedule the decisions recorded and the fingerprints of `model_name_or_path`'s files, the ones the rollouts
+name, a resume's included. `flow_update_rows` and `attach_group_advantages`, or `attach_gae_inputs` under PPO, make
+the rows, and `FlowUpdateCollator` builds their observations on the training device, where the worker built them.
+`kl_coef` above 0 loads `reference_model_name_or_path` as the frozen reference, cast to the dtype the update computes
+in. The policy must be stored in that dtype too. Against a uniform reference the release's mixed dtypes would leave a
+rounding floor in the KL, so a KL run samples from and updates a checkpoint saved in one dtype. The trainer saves the
+policy as `save_pretrained` writes it, which `load_smolvla_checkpoint` reloads at the same dtypes for the next round.
+
+### Trainable scope
+
+`trainable_scope` picks what the update trains, `action_expert` unless set: the modules the policy's class names in
+`ACTION_EXPERT_MODULES`, SmolVLA's expert layers and norm with its state, action and time projections, as lerobot's
+`train_expert_only` trains them. `full` trains the whole policy. `apply_trainable_scope` (`trainable_scope.py`)
+freezes the rest and refuses a scope holding any parameter not stored in fp32, and the recipe steps it with fp32
+AdamW (`bf16_optimizer: false`). A bf16 step moves a weight by a whole ulp or not at all, and a transition's density
+sums those jumps over every action coordinate: job 19230537 fine-tuned the whole release under AdamWBF16 at 5e-6, and
+its second step logged an approx KL of 6.2, a median log-ratio of -6.0 and 15 refused units, and skipped until
+`max_consecutive_skipped_steps` stopped it. `scripts/robocasa/prepare_flow_rl.py` writes the starting checkpoint
+with the scope stored in fp32 and the rest as it was; the worker samples from it at those numerics, and every
+update saves them unchanged. A PPO critic trains in fp32 beside the expert.
+
+Every trained parameter shares one dtype, the one the update computes in (`bf16: false` for fp32). The update runs
+data parallel under FSDP2 at any world size. There no frozen parameter may share the trained dtype: the trainer keeps
+the frozen trunk out of the shard groups by its dtype alone, so each group holds fp32 parameters only. GPU job
+19232297 trained SmolVLA and the flow expert this way, bf16 trunk frozen and fp32 expert under fp32 AdamW. Its first
+two steps were bit-identical on one and two H200s.
+
+Before any weight loads, the update refuses:
+
+- `model_revision`: the port loads the release at its pinned revision;
+- DataLoader workers and pinned memory, which cannot hold tensors built on the GPU;
+- `kl_coef` and `reference_model_name_or_path` given apart;
+- PPO under `truncation: bootstrap`: no Flow-SDE row values the observation a horizon cut a rollout on;
+- tensor, context, pipeline or expert parallelism: a Flow-SDE update runs data parallel only, under FSDP2.
+
+`tests/cpu/robotics/test_smolvla_rl_rounds.py` runs two rounds of a tiny SmolVLA, saved at the release's dtypes, on
+the fake LIBERO server through `rl_rounds.py`, every stage in-process. Each update's first step logs `ratio` 1 and
+`rollout_gap` 0 exactly, and its weights move. Round 1 samples from round 0's saved update at the same numerics and
+the same dtypes, and its own update passes the same gate. A tiny policy saved in fp32, with its starting weights as
+the reference, logs a first-step `reference_kl` of exactly 0.
+
 ## Synchronous rounds
 
-`scripts/robocasa/rl_rounds.py` (`halo run robocasa/rl-rounds`) alternates the two halves. Round `r` runs these steps:
+`scripts/robocasa/rl_rounds.py` (`halo run robocasa/rl-rounds`) alternates the two halves for the policy its
+`--config` recipe names. Round `r` runs these steps:
 
 1. `collect_rollouts.py` samples `--group-size` rollouts per episode from the newest checkpoint, at
-   `--policy-version r`, from seed `--seed + r * --episodes`, so each round sees new start states.
+   `--policy-version r`. GEM-4 runs `--task` episodes from seed `--seed + r * --episodes`, so each round sees new
+   start states. SmolVLA runs a frozen Flow-SDE `--cohort` with its noise seeded at `--seed + r`.
 2. `robot_policy_rl.py` updates that checkpoint on the round's store under torchrun.
 3. The update's last checkpoint becomes the next round's policy. The worker reloads it from disk; no weights are
    pushed.
+4. Under `--eval-cohort`, `collect_rollouts.py` runs the update once on that deterministic cohort into
+   `<round>/eval`, SmolVLA's noise seeded at `--seed` every round.
 
-Only the last `--keep-policies` rounds keep their weights. `<out>/rounds.jsonl` records each round's checkpoint and
-the collection summary. A round starts from fresh optimizer state.
+Only the last `--keep-policies` rounds keep their weights. `<out>/rounds.jsonl` records each round's checkpoint, the
+collection summary and the evaluation's. A round starts from fresh optimizer state.
 
 ## One GRPO update
 

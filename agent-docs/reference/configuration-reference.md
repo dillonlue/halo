@@ -785,8 +785,14 @@ checkpoint the rollouts were sampled from, by the same path. **Source:** `halo/c
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
+| `policy` | `str` | `"gem4"` | The model the rollouts were sampled by: `gem4`, `smolvla`, `ministral` or `neso`. With the three fields below it picks the run's [RL binding](../robotics/rl.md#rl-bindings); a combination none registers is refused. |
+| `action_expert` | `str \| None` | `None` | The action expert the policy decides through: `native_flow`, its own flow head; `flow_expert`, Halo's shared flow expert; `regression_head`, GEM-4's. Unset takes the policy's one binding. |
+| `environment` | `str \| None` | `None` | The simulator the rollouts ran in: `libero` (native LIBERO) or `robocasa`. Unset takes the policy's one binding. |
+| `distribution` | `str \| None` | `None` | The action distribution the update scores: `flow_sde`, a flow expert's denoising transitions, or `gaussian`, GEM-4's regression head. Unset takes the binding's own. |
 | `rollout_store` | `str` | `"/path/to/rollouts"` | Trajectory store of the rollouts `collect_rollouts.py` wrote. |
 | `policy_version` | `int` | `0` | Version the rollouts were sampled at (`collect_rollouts.py --policy-version`), `>= 0`; a decision of another version raises. |
+| `trainable_scope` | `str \| None` | `None` | What a flow policy's update trains, each parameter in fp32 as the checkpoint stores it (`prepare_flow_rl.py` stores them): `action_expert` (unset), the expert and its projections beside a frozen trunk, or `full`. A parameter of the scope stored in another dtype is refused. Flow-SDE policies only; GEM-4 refuses it. |
+| `reference_model_name_or_path` | `str \| None` | `None` | The frozen policy whose closed-form KL `kl_coef` above 0 adds, loaded as `model_name_or_path` is; required there and refused otherwise. Flow-SDE policies only. |
 | `reward_weights` | `dict[str, float]` | `{"task_success": 1.0}` | The episode reward as `term: weight` over `episode_reward`'s terms; YAML only, and at least one term. |
 
 ### RoboCasaChatGRPOScriptArguments
