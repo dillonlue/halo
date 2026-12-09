@@ -168,42 +168,31 @@ entry-script row (`tests/gpu/trainers/other/test_entry_scripts.py`) runs the sam
 expert saved at the end is the last checkpoint's. On tiny towers, 30 frozen-backbone steps at batch 8 take the loss at a
 fixed noise draw from 1.87 to 0.86 (Ministral 3) and 0.87 (Neso-4B).
 
-## Measured on LIBERO-Spatial
+## Measured on LIBERO
 
-These runs wrote each decision with the chat policies' `decision_messages` under prompt version 1 and read the
-stored frames unturned; the adapter now writes `LIBERO_FLOW_PROMPT` from the shared LIBERO payload, so these experts
-predate it.
+The recipes (`examples/sft/libero/`) train each expert on one H200, the backbone in bf16 under SDPA and frozen, the
+expert at its defaults in fp32 (8 x 7 chunks, width 512, 6 layers; 27.6M parameters over Ministral 3, 27.3M over
+Neso-4B). A run is three passes over the 108,137 train windows of LIBERO-Object and LIBERO-Spatial, 10,140 steps at
+batch 32, scored every 500 steps on every 8th step of both validation splits (1,514 windows).
 
-Each release ran on one H200 with the backbone in bf16 under SDPA and frozen. The expert ran at its defaults: 8 x 7
-chunks, width 512, 6 layers, 27.6M and 27.3M parameters with the feature projection. It trained in fp32 in a loop of
-its own (`jobs/ij1-vlm-flow/vlm_flow_job.py`, outside the repository), not through `DistributedSFTTrainer` under the
-bf16 FSDP2 wrap. The run took 600 steps at batch 32 on the train split's 47,678 windows, with AdamW at 3e-4, 25 warmup
-steps and a cosine decay to 3e-5. The held-out loss averages 512 windows of the 42 validation episodes, each batch at
-one fixed noise and time draw.
-
-| | Ministral 3 3B | Neso-4B |
+| | Ministral 3 3B (job 19230919) | Neso-4B (job 19230920) |
 |---|---|---|
-| Tokens per observation (the two frames' share) | 369 to 378 (220) | 290 to 299 (132) |
-| Encode at batch 1 and 32 | 26 and 526 ms | 54 and 294 ms |
-| Backbone weights, and the encode's peak on top at batch 32 | 7.2 GiB, 2.7 GiB | 8.6 GiB, 3.3 GiB |
-| Held-out loss at steps 0, 100 and 600 | 1.58, 0.45, 0.25 | 1.65, 0.43, 0.24 |
+| Step time, and the whole run | 0.56 s, 1 h 48 m | 0.33 s, 1 h 07 m |
+| Held-out loss at steps 500, 5,000 and 10,000 | 0.284, 0.168, 0.142 | 0.270, 0.162, 0.141 |
+| LIBERO-Object successes | 44/50 | 46/50 |
+| LIBERO-Spatial successes | 33/50 | 45/50 |
 
-The encode bounds a training step: 0.57 s for Ministral 3 and 0.34 s for Neso-4B, at a peak of 11.5 and 13.1 GiB.
+The closed-loop runs (jobs 19234789 and 19234788) play the cohorts `libero-object-smolvla-ode-10x5` and
+`libero-spatial-smolvla-ode-10x5` (10 tasks x init states 0 to 4) under the `zero` schedule, 10 Euler steps and one
+action per decision. On those cohorts SmolVLA's release through Halo succeeds in 45/50 and 39/50. The episodes are
+in-distribution: the demonstrations come from the same tasks and the same init-state distribution.
 
-What the backbone adds, on the same 512 windows and draws with the trained experts: the features zeroed, or each row
-given another row's features and mask with its own proprioception kept. A batch holds 32 consecutive held-out windows,
-so the shuffled features come from other steps of the same two to four episodes, of one or two tasks.
-
-| Held-out loss | Ministral 3 3B | Neso-4B |
-|---|---|---|
-| Features as encoded | 0.252 | 0.241 |
-| Features zeroed | 0.339 | 0.281 |
-| Features shuffled | 0.254 | 0.302 |
-| Proprioception shuffled, features kept | 0.728 | 0.581 |
-
-Shuffling the proprioception costs 0.476 for Ministral 3 and 0.340 for Neso-4B, far more than any change to the
-features. Shuffling features among those nearby windows costs Neso-4B 0.061 and Ministral 3 0.002: Neso-4B's features
-tell the windows apart, and Ministral 3's barely do. Zeroing them costs 0.087 and 0.039.
+The two experts reach the same held-out loss, and Ministral 3's still fails 17 Spatial episodes to Neso-4B's 5. Most
+of those pick the named bowl and hold it over the plate's edge without releasing it. On LIBERO-Object both experts fail
+mostly by missing the grasp and running the rest of the motion; Ministral 3 then closes on the basket and lifts it.
+What the features carry: shuffling them among nearby held-out windows costs Ministral 3 0.002 in held-out loss and
+Neso-4B 0.061 (experts trained 600 steps on LIBERO-Spatial), so Neso-4B's features tell nearby windows apart and
+Ministral 3's barely do.
 
 ## Limits
 
