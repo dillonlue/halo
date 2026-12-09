@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from halo.robotics.schema import ActionSpec, FeedbackEvent, PolicyOutput, RobotObservation
+from halo.robotics.schema import ActionSpec, FeedbackEvent, PolicyOutput, RobotObservation, RobotTrajectory
 
 
 @dataclass(frozen=True)
@@ -76,3 +76,7 @@ class RobotPolicyBase(ABC):
     def interpret(
         self, prepared: PreparedDecision, raw: dict[str, Any], *, policy_version: int, sampling: dict[str, Any]
     ) -> PolicyOutput: ...
+
+    def verify_recording(self, trajectory: RobotTrajectory) -> None:  # noqa: B027 — optional hook
+        """Raises when ``trajectory`` recorded another rendering of its inputs than this policy's, so rescoring would
+        rebuild other inputs than the policy was shown; the base records none to compare."""

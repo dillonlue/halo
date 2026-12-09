@@ -145,13 +145,9 @@ def _robocasa_observation(store: ImageStore, step: int) -> RobotObservation:
     )
 
 
-@pytest.mark.parametrize("action_format", ["action_tokens", "robot_tools"])
-def test_a_chat_decision_rebuilds_under_the_action_that_ran_before_it(tmp_path, action_format):
-    """Robot tools expand under the gripper command in force, so the rebuilt context carries the action executed just
-    before the decision: the open command that ran, not the close that ends the chunk it cut. The rebuilt input hashes
-    to the recorded digest in either action format."""
-    store = ImageStore(tmp_path)
-    policy = ChatPolicy("test", ChatPromptFormat(action_format, CAMERAS, ROBOCASA_STATE_KEYS), store)
+def _chat_rollout(policy: ChatPolicy, store: ImageStore) -> tuple[RobotTrajectory, tuple[PreparedDecision, ...]]:
+    """Two decisions of ``policy`` over four steps, recorded as the rollout loop records them, with the inputs each was
+    shown. The first chunk opens the gripper and ends closing it; the rollout cuts it after two actions."""
     gripper = PANDA_OMRON_ACTION_SPEC.component("gripper_close").start
     chunk = np.zeros((4, PANDA_OMRON_ACTION_SPEC.dim))
     chunk[:, gripper] = -1.0
@@ -191,12 +187,51 @@ def test_a_chat_decision_rebuilds_under_the_action_that_ran_before_it(tmp_path, 
             for index, prepared in enumerate(recorded)
         ),
         initial_state_digest=digest_of("initial-state"),
+        provenance={"embodiment_adapter": policy.embodiment_adapter},
     )
+    return trajectory, recorded
+
+
+@pytest.mark.parametrize("action_format", ["action_tokens", "robot_tools"])
+def test_a_chat_decision_rebuilds_under_the_action_that_ran_before_it(tmp_path, action_format):
+    """Robot tools expand under the gripper command in force, so the rebuilt context carries the action executed just
+    before the decision: the open command that ran, not the close that ends the chunk it cut. The rebuilt input hashes
+    to the recorded digest in either action format."""
+    store = ImageStore(tmp_path)
+    policy = ChatPolicy("test", ChatPromptFormat(action_format, CAMERAS, ROBOCASA_STATE_KEYS), store)
+    trajectory, recorded = _chat_rollout(policy, store)
     for decision, prepared in zip(trajectory.decisions, recorded, strict=True):
         rebuilt = prepare_recorded(policy, trajectory, decision)
         assert (rebuilt.digest, rebuilt.payload["tool_state"]) == (prepared.digest, prepared.payload["tool_state"])
     if action_format == "robot_tools":
         assert recorded[1].payload["tool_state"]["gripper_command"] == -1.0
+
+
+def test_a_chat_rollout_rescores_under_the_prompt_version_it_recorded_and_no_other(tmp_path):
+    """A rollout recorded before prompt versions records no embodiment adapter, which is version 1: a version 1 policy
+    rebuilds its digests, and a version 2 one refuses it naming both versions, as a version 1 one refuses a version 2
+    rollout."""
+    store = ImageStore(tmp_path)
+    policies = {
+        version: ChatPolicy(
+            "test", ChatPromptFormat("action_tokens", CAMERAS, ROBOCASA_STATE_KEYS, prompt_version=version), store
+        )
+        for version in (1, 2)
+    }
+    assert [policies[1].embodiment_adapter, policies[2].embodiment_adapter] == [None, {"prompt_version": 2}]
+    for version, policy in policies.items():
+        trajectory, recorded = _chat_rollout(policy, store)
+        rebuilt = [prepare_recorded(policy, trajectory, decision).digest for decision in trajectory.decisions]
+        assert rebuilt == [prepared.digest for prepared in recorded]
+        other = policies[3 - version]
+        with pytest.raises(
+            ValueError,
+            match=f"recorded under chat prompt version {version}, and this policy renders "
+            f"version {3 - version}.*prompt_version={version}",
+        ):
+            prepare_recorded(other, trajectory, trajectory.decisions[0])
+    # The versions render other prompts, so a version 1 digest never passes as a version 2 one.
+    assert _chat_rollout(policies[1], store)[1][0].digest != _chat_rollout(policies[2], store)[1][0].digest
 
 
 def test_a_prompt_rendered_otherwise_than_recorded_is_refused(rollout):

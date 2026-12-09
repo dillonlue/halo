@@ -18,10 +18,13 @@ from halo.robotics.policies.action_tokens import ActionTokenCodec, DecodedAction
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS, RobotToolCodec, RobotToolState
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
-from halo.robotics.schema import ImageRef, PolicyOutput
+from halo.robotics.schema import ImageRef, PolicyOutput, RobotTrajectory
 
 ActionFormat = Literal["action_tokens", "robot_tools"]
 ToolCallSyntax = Literal["qwen_xml", "mistral"]
+# How a decision's text parts are written: 1, each its own content part, which Qwen3.5's template joins with no
+# separator ("...the fridge doors.robot0_agentview_left at step 40:"); 2, each on a line of its own.
+ChatPromptVersion = Literal[1, 2]
 
 _SYSTEM_PROMPTS: dict[ActionFormat, str] = {
     "action_tokens": (
@@ -49,7 +52,9 @@ _EEF_POSITION_KEY = "robot0_base_to_eef_pos"
 @dataclass(frozen=True)
 class ChatPromptFormat:
     """How a decision is written as a chat turn. ``history`` earlier observations are shown before the current one;
-    state vectors are written with ``state_decimals`` decimals, so the text is a fixed function of the record."""
+    state vectors are written with ``state_decimals`` decimals, so the text is a fixed function of the record.
+    ``prompt_version`` (:data:`ChatPromptVersion`) is how its text parts are separated; a policy records it with every
+    rollout, and a run rescoring a rollout renders the version it recorded."""
 
     action_format: ActionFormat
     cameras: tuple[str, ...]
@@ -59,10 +64,15 @@ class ChatPromptFormat:
     state_decimals: int = 4
     bins: int = 256
     system_prompt: str | None = None
+    prompt_version: ChatPromptVersion = 2
 
     def __post_init__(self):
         if self.action_format not in get_args(ActionFormat):
             raise ValueError(f"action_format {self.action_format!r} is not one of {list(get_args(ActionFormat))}")
+        if self.prompt_version not in get_args(ChatPromptVersion):
+            raise ValueError(
+                f"prompt_version {self.prompt_version!r} is not one of {list(get_args(ChatPromptVersion))}"
+            )
 
     def system_text(self) -> str:
         if self.system_prompt is not None:
@@ -70,25 +80,42 @@ class ChatPromptFormat:
         return _SYSTEM_PROMPTS[self.action_format].format(top=self.bins - 1)
 
 
+def chat_content_parts(items: list[str | ImageRef], prompt_version: ChatPromptVersion) -> list[dict[str, Any]]:
+    """``items`` as a user turn's content parts, each frame an ``{"type": "image"}`` placeholder. Version 1 makes each
+    text its own part. Version 2 starts each text on a line of its own and merges adjacent texts into one part, so no
+    chat template's way of joining text parts changes the prompt."""
+    parts: list[dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, ImageRef):
+            parts.append({"type": "image"})
+        elif prompt_version == 1:
+            parts.append({"type": "text", "text": item})
+        elif parts and parts[-1]["type"] == "text":
+            parts[-1]["text"] += f"\n{item}"
+        else:
+            parts.append({"type": "text", "text": f"\n{item}" if parts else item})
+    return parts
+
+
 def decision_messages(
     context: DecisionContext, prompt: ChatPromptFormat
 ) -> tuple[list[dict[str, Any]], list[ImageRef]]:
     """The system and user turns of one decision, images as ``{"type": "image"}`` placeholders, and the frames that
-    fill them in order."""
-    content: list[dict[str, Any]] = [{"type": "text", "text": f"Task: {context.instruction}"}]
-    frames: list[ImageRef] = []
+    fill them in order: the task, each camera's label and frame, the state and the latest feedback, written as
+    ``prompt.prompt_version`` separates them."""
+    items: list[str | ImageRef] = [f"Task: {context.instruction}"]
     for observation in context.observations[-(prompt.history + 1) :]:
         for camera in prompt.cameras:
-            content.append({"type": "text", "text": f"{camera} at step {observation.step_index}:"})
-            content.append({"type": "image"})
-            frames.append(observation.image(camera))
+            items += [f"{camera} at step {observation.step_index}:", observation.image(camera)]
         state = "; ".join(
             f"{key}=[{', '.join(f'{v:.{prompt.state_decimals}f}' for v in observation.state[key])}]"
             for key in prompt.state_keys
         )
-        content.append({"type": "text", "text": f"State at step {observation.step_index}: {state}"})
+        items.append(f"State at step {observation.step_index}: {state}")
     if context.feedback:
-        content.append({"type": "text", "text": f"Feedback: {context.feedback[-1].text}"})
+        items.append(f"Feedback: {context.feedback[-1].text}")
+    content = chat_content_parts(items, prompt.prompt_version)
+    frames = [item for item in items if isinstance(item, ImageRef)]
     return [{"role": "system", "content": prompt.system_text()}, {"role": "user", "content": content}], frames
 
 
@@ -190,7 +217,8 @@ def assistant_message(actions: np.ndarray, prompt: ChatPromptFormat, *, gripper_
 class ChatPolicy(RobotPolicyBase):
     """A chat VLM acting through :class:`ChatPromptFormat`. ``processor`` (the model's own, at the pinned revision)
     renders the prompt ids; without one the digest still pins the messages and frames, and the ids come from the
-    engine."""
+    engine. Its ``embodiment_adapter`` records ``prompt_version`` from version 2 on; version 1 records none, as every
+    rollout recorded before versions were does."""
 
     # decision_messages writes the latest feedback event into the user turn.
     feedback_shown = 1
@@ -212,6 +240,7 @@ class ChatPolicy(RobotPolicyBase):
         self.tool_call_syntax = tool_call_syntax
         self.processor = processor
         self.action_spec = PANDA_OMRON_ACTION_SPEC
+        self.embodiment_adapter = None if prompt.prompt_version == 1 else {"prompt_version": prompt.prompt_version}
         self._tokens = ActionTokenCodec(self.action_spec, bins=prompt.bins, max_actions=prompt.actions_per_decision)
         self._tools = RobotToolCodec()
 
@@ -268,6 +297,18 @@ class ChatPolicy(RobotPolicyBase):
             "tool_state": tool_state,
         }
         return PreparedDecision(digest=digest, payload=payload, prompt_token_ids=prompt_ids)
+
+    def verify_recording(self, trajectory: RobotTrajectory) -> None:
+        """Raises when ``trajectory`` was recorded under another prompt version than this policy renders; a rollout
+        whose embodiment adapter records none was rendered by version 1."""
+        recorded = (trajectory.provenance or {}).get("embodiment_adapter")
+        version = 1 if recorded is None else recorded.get("prompt_version")
+        if version != self.prompt.prompt_version:
+            raise ValueError(
+                f"{trajectory.trajectory_id} was recorded under chat prompt version {version}, and this policy renders "
+                f"version {self.prompt.prompt_version}, so its decisions would rebuild to other prompts than the policy "
+                f"was shown. Score it with ChatPromptFormat(prompt_version={version}), the scripts' --prompt-version"
+            )
 
     def decode(
         self, prepared: PreparedDecision, text: str, tool_calls: list[dict[str, Any]] | None = None

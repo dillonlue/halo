@@ -22,7 +22,7 @@ from halo.robotics.feedback.feedback_workers import (
     RuleFeedbackWorker,
     build_feedback_hook,
 )
-from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
+from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion
 from halo.robotics.policies.gem4.checkpoints import is_gem4_release
 from halo.robotics.policies.gem4.libero import LIBERO_FRAME_ORIENTATION, Gem4LiberoPolicy
 from halo.robotics.policies.gem4.processing import FrameOrientation
@@ -38,6 +38,7 @@ from halo.robotics.rollouts.policy_loading import (
     load_gem4_libero_policy,
     load_gem4_policy,
     read_gem4_bounds,
+    resolve_chat_prompt_version,
     write_gem4_bounds,
 )
 from halo.robotics.schema import EpisodeSpec
@@ -56,6 +57,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="action_tokens",
         choices=["action_tokens", "robot_tools"],
         help="chat policies: answer format",
+    )
+    parser.add_argument(
+        "--prompt-version",
+        type=int,
+        default=None,
+        choices=get_args(ChatPromptVersion),
+        help="chat policies: how a decision's text parts are separated; the checkpoint's recorded version when given "
+        "none, which a differing one raises against, and the default for a Hub release",
     )
     parser.add_argument(
         "--gem4-bounds", type=Path, default=None, help="GEM-4 release: robocasa_bounds.json to normalize with"
@@ -193,7 +202,12 @@ def _save_store_bounds(args: argparse.Namespace, policy) -> None:
 def _load_policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dict):
     policy_class = _resolve_policy_class(args)
     if policy_class is ChatPolicy:
-        prompt = ChatPromptFormat(args.action_format, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS)
+        prompt = ChatPromptFormat(
+            args.action_format,
+            ROBOCASA_CAMERAS,
+            ROBOCASA_STATE_KEYS,
+            prompt_version=resolve_chat_prompt_version(args.model, args.prompt_version),
+        )
         return load_chat_policy(
             args.model, args.revision, prompt, store.images, device=args.device, policy_version=args.policy_version
         )

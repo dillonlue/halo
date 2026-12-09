@@ -25,8 +25,8 @@ A rollout is a `policy_rollout` [trajectory](README.md):
   output exactly as sampled, unclipped, with the policy version that produced it and the sampling settings;
 - the feedback events shown, the initial-state digest the simulator reported, the realized scene, the
   identity of the simulator the episode ran on, and the policy's `embodiment_adapter`: for GEM-4, its adapter
-  (`robocasa` or `libero`), domain row and cameras, and for the LIBERO adapter its frame turns; None for a chat
-  policy.
+  (`robocasa` or `libero`), domain row and cameras, and for the LIBERO adapter its frame turns; for a chat policy,
+  its [prompt version](chat-policies.md#prompt-format) from version 2 on.
 
 An undecodable output is recorded with its reason and no actions, and the episode ends as `invalid_action`.
 `RolloutSettings.max_policy_lag` raises `StalePolicyError` when a worker answers from weights older than the newest

@@ -27,6 +27,24 @@ context into a system turn and one user turn holding the task, a label and an im
 latest feedback. Images are placeholders until a consumer fills them: `with_images` puts decoded frames in for a
 processor, and `engine_messages` writes them as PNG `image_url` data URIs for a vLLM chat request.
 
+`prompt_version` sets how those texts are separated, as chat templates join adjacent text parts differently: Qwen3.5's
+(and Neso-4B's) with nothing, so version 1 reads `...the fridge doors.robot0_agentview_left at step 40:`, and Ministral
+3's with a blank line. Version 2, the default, starts every text on a line of its own and leaves no two text parts
+adjacent, so both families render `Task: ...` and each `<camera> at step <n>:`, its frame, the state and the feedback on
+lines of their own; `tests/cpu/robotics/test_chat_policy.py` pins both renderings. A `ChatPolicy` records its version
+as its `embodiment_adapter`, `{"prompt_version": 2}`, in every rollout's provenance; version 1 records none, as every
+rollout recorded before versions does. `prepare_recorded` refuses a rollout recorded under another version than the
+scoring policy renders, naming both, so a store recorded before version 2 rescores only under `prompt_version=1`.
+
+A checkpoint acts under the version it was fine-tuned on. `resolve_chat_prompt_version` (`policy_loading.py`) reads
+it from the `robocasa_prompt.json` in the checkpoint's directory or its run directory, the record the SFT builder
+writes beside a dataset ([RoboCasa SFT](robocasa-sft.md)); a record without the field is version 1. A requested
+version that differs raises, naming both. A local checkpoint that records none raises unless the version is named,
+since every checkpoint fine-tuned before versions were recorded was trained on version 1; a Hub release, a base
+model, takes the default. `collect_rollouts.py`, `rl_update_check.py` and `check_likelihood_parity.py` resolve it for
+`--model` (`--prompt-version` names one), and `robocasa_chat.py` for `model_name_or_path`, setting the environment's
+`prompt_version`.
+
 ## Action formats
 
 - `action_tokens` (`action_tokens.py`): an `<actions>` block of one line per action, 12 integer bins per line. Bin

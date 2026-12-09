@@ -58,6 +58,7 @@ from halo.robotics.rl.chat_environment import (
     decision_prompt_tokens,
     register_robocasa_chat_environment,
 )
+from halo.robotics.rollouts.policy_loading import resolve_chat_prompt_version
 from halo.runtime.collectives import barrier
 from halo.trainers.grpo.environmental.image_trainer import (
     ImageEnvironmentalGRPOTrainer,
@@ -120,6 +121,10 @@ def main():
             "cohort was frozen against. Remove it from environment_kwargs."
         )
     env_config.environment_kwargs["simulator_identity"] = cohort.simulator
+    # The prompt the checkpoint was fine-tuned on; a prompt_version in the YAML must agree with it.
+    env_config.environment_kwargs["prompt_version"] = resolve_chat_prompt_version(
+        model_config.model_name_or_path, env_config.environment_kwargs.get("prompt_version")
+    )
     env_settings = env_config.to_env_config()
     probe_env = build_environment(env_config.environment_type, env_settings)
     if not async_config.rollout_thinking:

@@ -1,8 +1,12 @@
 """A chat policy's prompt is the exact prefix of the SFT row for the same decision under each model's own processor
-and template, its outputs decode into actions or a named error, and the engine request carries the same pixels."""
+and template, each of its texts starts a line of its own in either family's rendering while prompt version 1 keeps the
+parts earlier rollouts recorded, its outputs decode into actions or a named error, and the engine request carries the
+same pixels."""
 
 import base64
 import io
+import json
+from dataclasses import asdict
 from typing import get_args
 
 import numpy as np
@@ -23,7 +27,8 @@ from halo.robotics.policies.chat_policy import (
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.robot_tools import RobotToolCodec, RobotToolState
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
-from halo.robotics.schema import PolicyOutput, RobotObservation
+from halo.robotics.rollouts.policy_loading import CHAT_PROMPT_RECORD_FILE, resolve_chat_prompt_version
+from halo.robotics.schema import FeedbackEvent, PolicyOutput, RobotObservation
 from tests.common.models import MINISTRAL_3_3B, QWEN3_5_VLM_4B
 from tests.common.tokenizers import load_cached_processor
 
@@ -71,12 +76,90 @@ def test_messages_place_one_placeholder_per_frame_and_fixed_state_text(tmp_path)
         == decision_messages(context, ChatPromptFormat("action_tokens", CAMERAS, ROBOCASA_STATE_KEYS, history=1))[0]
     )
     state_text = messages[1]["content"][-1]["text"]
-    assert state_text.startswith("State at step 1: robot0_base_pos=[") and "robot0_gripper_qpos" in state_text
+    assert state_text.startswith("\nState at step 1: robot0_base_pos=[") and "robot0_gripper_qpos" in state_text
 
 
 @pytest.fixture(params=[QWEN3_5_VLM_4B, MINISTRAL_3_3B])
 def processor(request):
     return request.param, load_cached_processor(request.param, revision=REVISIONS[request.param])
+
+
+# One decision's user turn as each family's template renders it under prompt version 2: the task, every label and the
+# state each on a line of their own, every label right before its frame.
+RENDERED_USER_TURN = {
+    QWEN3_5_VLM_4B: (
+        "<|im_start|>user\nTask: Close the fridge doors.\nrobot0_agentview_left at step 40:"
+        "<|vision_start|><|image_pad|><|vision_end|>\nrobot0_eye_in_hand at step 40:"
+        "<|vision_start|><|image_pad|><|vision_end|>\nState at step 40: robot0_base_pos=[0.1000, -0.2000, 0.3000]"
+        "\nFeedback: Move toward the fridge.<|im_end|>\n<|im_start|>assistant\n"
+    ),
+    MINISTRAL_3_3B: (
+        "[INST]Task: Close the fridge doors.\nrobot0_agentview_left at step 40:[IMG]\nrobot0_eye_in_hand at step 40:"
+        "[IMG]\nState at step 40: robot0_base_pos=[0.1000, -0.2000, 0.3000]\nFeedback: Move toward the fridge.[/INST]"
+    ),
+}
+
+
+def _pinned_decision(store: ImageStore, prompt_version: int):
+    observation = RobotObservation(
+        step_index=40,
+        images=tuple(store.put(np.full((8, 8, 3), i, dtype=np.uint8), c) for i, c in enumerate(CAMERAS)),
+        state={"robot0_base_pos": (0.1, -0.2, 0.3)},
+        instruction="Close the fridge doors.",
+    )
+    feedback = FeedbackEvent(0, "rule", "no_progress", "Move toward the fridge.", "rule:test", 40, (40,), False)
+    context = DecisionContext("Close the fridge doors.", (observation,), feedback=(feedback,))
+    prompt = ChatPromptFormat("action_tokens", CAMERAS, ("robot0_base_pos",), prompt_version=prompt_version)
+    return decision_messages(context, prompt)
+
+
+def test_each_text_starts_a_line_of_its_own_in_either_familys_rendering(tmp_path, processor):
+    """Qwen3.5's template joins adjacent text parts with nothing between them, Ministral 3's with a blank line; under
+    prompt version 2 no two text parts are adjacent, so both read the same lines."""
+    model, processor = processor
+    store = ImageStore(tmp_path)
+    messages, frames = _pinned_decision(store, 2)
+    rendered = processor.apply_chat_template(
+        with_images(messages, frames, store), add_generation_prompt=True, tokenize=False, enable_thinking=False
+    )
+    assert RENDERED_USER_TURN[model] in rendered
+
+
+def test_a_checkpoint_acts_under_the_prompt_version_it_was_fine_tuned_on(tmp_path):
+    """The record in a checkpoint's directory, or its run directory, decides, and a requested version that differs
+    raises; one without the field is version 1. A local checkpoint recording none needs the version named, and a Hub
+    release is a base model, under the default."""
+    run = tmp_path / "run"
+    checkpoint = run / "checkpoint-200"
+    checkpoint.mkdir(parents=True)
+    with pytest.raises(ValueError, match="records no chat prompt version"):
+        resolve_chat_prompt_version(str(checkpoint), None)
+    assert resolve_chat_prompt_version(str(checkpoint), 1) == 1
+    (run / CHAT_PROMPT_RECORD_FILE).write_text(json.dumps({"prompt": {"action_format": "action_tokens"}}))
+    assert resolve_chat_prompt_version(str(checkpoint), None) == resolve_chat_prompt_version(str(checkpoint), 1) == 1
+    with pytest.raises(ValueError, match="fine-tuned on chat prompt version 1 .* asks for version 2"):
+        resolve_chat_prompt_version(str(checkpoint), 2)
+    recorded = asdict(ChatPromptFormat("action_tokens", CAMERAS, ROBOCASA_STATE_KEYS))
+    (checkpoint / CHAT_PROMPT_RECORD_FILE).write_text(json.dumps({"prompt": recorded}))
+    assert resolve_chat_prompt_version(str(checkpoint), None) == resolve_chat_prompt_version(str(checkpoint), 2) == 2
+    with pytest.raises(ValueError, match="fine-tuned on chat prompt version 2 .* asks for version 1"):
+        resolve_chat_prompt_version(str(checkpoint), 1)
+    assert resolve_chat_prompt_version(QWEN3_5_VLM_4B, None) == 2
+    assert resolve_chat_prompt_version(QWEN3_5_VLM_4B, 1) == 1
+
+
+def test_prompt_version_1_keeps_the_parts_every_earlier_rollout_recorded(tmp_path):
+    """A rollout recorded before prompt versions hashes these parts, so a store recorded then rescores under version 1."""
+    messages, _ = _pinned_decision(ImageStore(tmp_path), 1)
+    assert messages[1]["content"] == [
+        {"type": "text", "text": "Task: Close the fridge doors."},
+        {"type": "text", "text": "robot0_agentview_left at step 40:"},
+        {"type": "image"},
+        {"type": "text", "text": "robot0_eye_in_hand at step 40:"},
+        {"type": "image"},
+        {"type": "text", "text": "State at step 40: robot0_base_pos=[0.1000, -0.2000, 0.3000]"},
+        {"type": "text", "text": "Feedback: Move toward the fridge."},
+    ]
 
 
 def _training_ids(processor, messages, tools=None):
@@ -171,8 +254,11 @@ def test_every_action_format_has_a_system_prompt():
     assert set(_SYSTEM_PROMPTS) == set(get_args(ActionFormat))
 
 
-def test_an_unknown_action_format_or_tool_call_syntax_is_refused(tmp_path):
-    """Either would otherwise fall through to the other branch: robot tools, or Ministral's call syntax."""
+def test_an_unknown_action_format_tool_call_syntax_or_prompt_version_is_refused(tmp_path):
+    """Each would otherwise fall through to another branch: robot tools, Ministral's call syntax, or version 2's
+    separators."""
+    with pytest.raises(ValueError, match="prompt_version 3"):
+        ChatPromptFormat("action_tokens", CAMERAS, ROBOCASA_STATE_KEYS, prompt_version=3)
     with pytest.raises(ValueError, match="action_format 'tokens' is not one of"):
         ChatPromptFormat("tokens", CAMERAS, ROBOCASA_STATE_KEYS)
     with pytest.raises(ValueError, match="tool_call_syntax 'hermes' is not one of"):

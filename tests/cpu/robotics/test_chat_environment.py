@@ -352,6 +352,8 @@ def test_the_entry_script_hands_the_environment_its_cohorts_simulator(tmp_path, 
         with pytest.raises(RuntimeError, match="built"):
             main_with(dict(endpoints))
         assert build.call_args.args[1]["simulator_identity"] == ROBOCASA_FAKE_IDENTITY
+        # A Hub release records no prompt version and takes the default.
+        assert build.call_args.args[1]["prompt_version"] == 2
         with pytest.raises(ValueError, match="episode_cohort's own"):
             main_with({**endpoints, "simulator_identity": ROBOCASA_FAKE_IDENTITY})
 

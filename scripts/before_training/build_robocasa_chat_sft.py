@@ -22,6 +22,7 @@ from halo.robotics.datasets.splits import read_split
 from halo.robotics.policies.chat_policy import ChatPromptFormat
 from halo.robotics.policies.chat_training_rows import chat_training_rows
 from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
+from halo.robotics.rollouts.policy_loading import CHAT_PROMPT_RECORD_FILE
 
 _FEATURES = Features(
     {
@@ -90,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
         "rows": len(dataset),
         "trajectories": trajectories,
     }
-    (staged / "robocasa_prompt.json").write_text(json.dumps(record, indent=2))
+    (staged / CHAT_PROMPT_RECORD_FILE).write_text(json.dumps(record, indent=2))
     staged.rename(args.out)
     print(json.dumps(record), flush=True)
     return 0

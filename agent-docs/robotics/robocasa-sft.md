@@ -24,8 +24,10 @@ The builder verifies the split manifest before it reads any trajectory, and read
 store's digest check before writing it into the dataset: a frame changed after ingestion stops the build, and
 training reads the verified pixels, never the store. It writes `robocasa_prompt.json` beside the dataset, recording
 the prompt format and the manifest digest. Both are built in a staging directory beside `--out` and renamed into
-place together, so `--out` never exists without its record. `dataset` is a list field, so it takes no CLI override: set it in the copy
-of the recipe.
+place together, so `--out` never exists without its record. Copy the record into the SFT run's `output_dir`: the
+policy loaders read a checkpoint's [prompt version](chat-policies.md#prompt-format) from it, and refuse a local
+checkpoint that records none unless the version is named. `dataset` is a list field, so it takes no CLI override: set
+it in the copy of the recipe.
 
 ## Recipes
 

@@ -26,7 +26,13 @@ from halo.environments.episodes.messages import EnvStep, Message, StepOutcome, T
 from halo.environments.registry import register_environment
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.evaluation.cohorts import EvaluationCohort
-from halo.robotics.policies.chat_policy import ActionFormat, ChatPolicy, ChatPromptFormat, ToolCallSyntax
+from halo.robotics.policies.chat_policy import (
+    ActionFormat,
+    ChatPolicy,
+    ChatPromptFormat,
+    ChatPromptVersion,
+    ToolCallSyntax,
+)
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision
 from halo.robotics.rl.episode_rewards import EPISODE_REWARD_TERMS, episode_reward
 from halo.robotics.robocasa import ROBOCASA_BACKEND, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS, ROBOCASA_STATE_LAYOUT
@@ -114,6 +120,7 @@ class RoboCasaChatEnvironment(AsyncEnvironmentBase):
         actions_per_decision: int = 8,
         history: int = 0,
         bins: int = 256,
+        prompt_version: ChatPromptVersion = ChatPromptFormat.prompt_version,
         executed_steps: int | None = None,
         tool_call_syntax: ToolCallSyntax = "qwen_xml",
         shaping_weights: Mapping[str, float] | None = None,
@@ -123,7 +130,8 @@ class RoboCasaChatEnvironment(AsyncEnvironmentBase):
     ):
         """``simulator_endpoints``: the ``halo-robocasa`` servers sessions open on; ``image_store``: the directory under
         which this instance keeps its live episodes' frames, in a directory of its own; ``simulator_identity``: the
-        simulator the cohort was frozen against, which every server must run; ``executed_steps``: actions of each
+        simulator the cohort was frozen against, which every server must run; ``prompt_version``: how the decisions'
+        text parts are separated, the version the checkpoint was fine-tuned on; ``executed_steps``: actions of each
         chunk run before the next decision (all when None); ``shaping_weights``: :func:`episode_reward` terms beside
         task success, each its own reward component."""
         super().__init__(**kwargs)
@@ -142,7 +150,13 @@ class RoboCasaChatEnvironment(AsyncEnvironmentBase):
                 "grade's objective, weighted by the run's environment reward term."
             )
         self.prompt_format = ChatPromptFormat(
-            action_format, tuple(cameras), tuple(state_keys), actions_per_decision, history, bins=bins
+            action_format,
+            tuple(cameras),
+            tuple(state_keys),
+            actions_per_decision,
+            history,
+            bins=bins,
+            prompt_version=prompt_version,
         )
         # Actors share image_store, and a frame's file is named by its pixels: a directory per instance keeps one
         # actor from deleting a frame another's episode still shows.
@@ -406,7 +420,8 @@ class RoboCasaChatEnvironment(AsyncEnvironmentBase):
         return self.policy.prepare(context)
 
     def _robot_trajectory(self, live: _LiveEpisode) -> RobotTrajectory:
-        """The episode as a ``policy_rollout`` record; one the turn or token budget cut short ends ``aborted``."""
+        """The episode as a ``policy_rollout`` record, its provenance the policy, scene, simulator, prompt version and
+        history a rescoring reads; one the turn or token budget cut short ends ``aborted``."""
         transitions = tuple(live.transitions)
         return RobotTrajectory(
             trajectory_id=f"{live.session.episode.episode_id}-{live.session.session_id}",
@@ -420,6 +435,13 @@ class RoboCasaChatEnvironment(AsyncEnvironmentBase):
             success=bool(transitions and transitions[-1].success),
             decisions=tuple(live.decisions),
             initial_state_digest=live.session.initial_state_digest,
+            provenance={
+                "policy_id": self.policy.policy_id,
+                "scene": live.session.scene,
+                "settings": {"executed_steps": self.executed_steps, "history": self.prompt_format.history},
+                "simulator": self.simulator_identity,
+                "embodiment_adapter": self.policy.embodiment_adapter,
+            },
         )
 
 

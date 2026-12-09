@@ -461,7 +461,8 @@ def test_collect_rollouts_refuses_what_the_adapter_cannot_run_before_loading(
     [
         (("--policy", "gem4"), "Gem4RobotPolicy"),
         (("--policy", "gem4", "--gem4-adapter", "libero"), "Gem4LiberoPolicy"),
-        (("--policy", "chat"), None),
+        # A local checkpoint recording no prompt version needs the version named.
+        (("--policy", "chat", "--prompt-version", "2"), None),
     ],
     ids=["gem4", "gem4-libero", "chat"],
 )

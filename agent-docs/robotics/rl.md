@@ -415,6 +415,7 @@ start from its digest: an episode that starts elsewhere fails at its reset, its 
 | `simulator_identity` | set by the script | `episode_cohort`'s frozen simulator, which every server must run; the script refuses one in the YAML |
 | `action_format`, `tool_call_syntax` | `action_tokens`, `qwen_xml` | as in [Chat policies](chat-policies.md#action-formats) |
 | `cameras`, `state_keys`, `actions_per_decision`, `history`, `bins` | RoboCasa's cameras and state, 8, 0, 256 | the `ChatPromptFormat` the SFT rows used; a cohort episode must render every camera, and a robot-tools session also asks for `robot0_base_to_eef_pos`, which the calls expand from |
+| `prompt_version` | set by the script | how the decisions' texts are separated: the [version](chat-policies.md#prompt-format) `model_name_or_path` was fine-tuned on, which one set in the YAML must agree with |
 | `executed_steps` | `null` | actions of each chunk run before the next decision; `null` runs the whole chunk |
 | `shaping_weights` | `{}` | `valid_outputs`, `actions_in_bounds` or `action_smoothness` by weight; `task_success` is refused |
 | `request_timeout_s`, `session_wait_s` | 300, 600 | a simulator request's deadline, and how long a reset waits out busy servers |

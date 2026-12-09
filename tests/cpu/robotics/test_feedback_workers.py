@@ -187,8 +187,17 @@ def test_model_feedback_returns_the_critique_or_nothing(tmp_path):
 
     diagnosis, requests = asyncio.run(ask("Pull the left door handle toward you.<|im_end|>"))
     assert diagnosis.text == "Pull the left door handle toward you." and diagnosis.trigger == "model_critique"
-    images = [p for p in requests[0]["messages"][0]["content"] if p["type"] == "image_url"]
+    content = requests[0]["messages"][0]["content"]
+    images = [p for p in content if p["type"] == "image_url"]
     assert len(images) == 2 and images[0]["image_url"]["url"].startswith("data:image/png;base64,")
+    # Each text on a line of its own and no two text parts adjacent, so no chat template glues the task to a label.
+    assert [p["type"] for p in content] == ["text", "image_url", "text", "image_url", "text"]
+    assert [p["text"] for p in content if p["type"] == "text"] == [
+        "Task: Close the fridge doors.\nrobot0_agentview_left:",
+        "\nrobot0_eye_in_hand:",
+        "\nIf the robot is failing the task, give one short corrective instruction. If it is on track, answer "
+        "exactly: OK",
+    ]
     for on_track in ("OK", "ok.", " OK!<|im_end|>"):
         assert asyncio.run(ask(on_track))[0] is None, on_track
     for correction in ("Okay, open the gripper and approach again.", "OK, but move left before closing."):
@@ -311,7 +320,12 @@ def test_a_chat_policy_is_shown_the_feedback_its_decisions_list_and_earns_the_sa
     # The prompt shows the latest correction alone, so the last decision lists the second and not the first.
     assert with_feedback.decisions[-1].feedback_indices == (1,)
     shown = [
-        [part["text"] for part in request["messages"][1]["content"] if part.get("text", "").startswith("Feedback: ")]
+        [
+            line
+            for part in request["messages"][1]["content"]
+            for line in part.get("text", "").split("\n")
+            if line.startswith("Feedback: ")
+        ]
         for request in worker.requests
     ]
     listed = [

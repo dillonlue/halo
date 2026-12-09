@@ -13,7 +13,7 @@ from transformers import AutoModelForImageTextToText, AutoProcessor
 from halo.model_loading.dtype import cast_parameters_to_run_dtype
 from halo.model_loading.finalization import finalize_loaded_model
 from halo.robotics.artifacts import ImageStore
-from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ToolCallSyntax
+from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion, ToolCallSyntax
 from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_blocks,
     gem4_bounds_from_blocks,
@@ -34,6 +34,40 @@ ChatFamily = Literal["qwen3_5", "mistral3"]
 _TOOL_SYNTAX: dict[ChatFamily, ToolCallSyntax] = {"qwen3_5": "qwen_xml", "mistral3": "mistral"}
 # Written into a rollout store: the bounds its GEM-4 decisions were normalized with.
 GEM4_BOUNDS_FILE = "robocasa_bounds.json"
+# Written beside a chat SFT dataset, and kept in the run directory of a checkpoint trained on it: the prompt format.
+CHAT_PROMPT_RECORD_FILE = "robocasa_prompt.json"
+
+
+def resolve_chat_prompt_version(model_name: str, requested: ChatPromptVersion | None) -> ChatPromptVersion:
+    """The prompt version a chat checkpoint acts under. A local checkpoint's is the one its
+    :data:`CHAT_PROMPT_RECORD_FILE` records, in its directory or the run directory above it; a record without the field
+    is version 1, as every one written before versions were. Raises when ``requested`` differs from the record, and
+    when a local checkpoint records none and ``requested`` does not name its version: checkpoints fine-tuned before
+    versions were recorded were trained on version 1, so a default could show one a prompt it never saw. A Hub release
+    is a base model and takes ``requested`` or the default."""
+    path = Path(model_name)
+    if not path.is_dir():
+        return ChatPromptFormat.prompt_version if requested is None else requested
+    record = next(
+        (d / CHAT_PROMPT_RECORD_FILE for d in (path, path.parent) if (d / CHAT_PROMPT_RECORD_FILE).is_file()), None
+    )
+    if record is None:
+        if requested is None:
+            raise ValueError(
+                f"{model_name} records no chat prompt version ({CHAT_PROMPT_RECORD_FILE} in it or its run directory). "
+                "A checkpoint fine-tuned before prompt versions were recorded was trained on version 1: name its "
+                "version with --prompt-version (prompt_version in the environment's kwargs), or copy the SFT "
+                f"dataset's {CHAT_PROMPT_RECORD_FILE} into the run directory"
+            )
+        return requested
+    recorded = json.loads(record.read_text())["prompt"].get("prompt_version", 1)
+    if requested is not None and requested != recorded:
+        raise ValueError(
+            f"{model_name} was fine-tuned on chat prompt version {recorded} ({record}), and this run asks for "
+            f"version {requested}: the checkpoint would read a prompt it never saw. Drop the requested version, or "
+            "use a checkpoint trained on it"
+        )
+    return recorded
 
 
 def load_chat_policy(

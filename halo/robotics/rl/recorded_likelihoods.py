@@ -110,8 +110,10 @@ def _shown_history(trajectory: RobotTrajectory) -> int:
 def prepare_recorded(
     policy: RobotPolicyBase, trajectory: RobotTrajectory, decision: PolicyDecision
 ) -> PreparedDecision:
-    """The decision's input rebuilt from the trajectory; raises when it no longer hashes to what the rollout saw, or
+    """The decision's input rebuilt from the trajectory; raises when the policy renders inputs otherwise than the
+    rollout recorded (a chat policy's prompt version), when the input no longer hashes to what the rollout saw, or
     when the policy renders it to other prompt ids than the rollout recorded."""
+    policy.verify_recording(trajectory)
     prepared = policy.prepare(
         decision_context(trajectory, decision, _shown_history(trajectory), policy_class=type(policy))
     )

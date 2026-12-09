@@ -17,7 +17,7 @@ from typing import get_args
 import torch
 
 from halo.robotics.artifacts import TrajectoryStore
-from halo.robotics.policies.chat_policy import ActionFormat, ChatPromptFormat
+from halo.robotics.policies.chat_policy import ActionFormat, ChatPromptFormat, ChatPromptVersion
 from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.recorded_likelihoods import (
     chat_token_logprobs,
@@ -34,6 +34,7 @@ from halo.robotics.rollouts.policy_loading import (
     load_chat_policy,
     load_gem4_policy,
     read_gem4_bounds,
+    resolve_chat_prompt_version,
 )
 from halo.trainers.grpo.objective.advantages import group_relative_advantages
 
@@ -48,6 +49,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="action_tokens",
         choices=get_args(ActionFormat),
         help="chat policies: the answer format the rollouts were collected with (action_tokens)",
+    )
+    parser.add_argument(
+        "--prompt-version",
+        type=int,
+        default=None,
+        choices=get_args(ChatPromptVersion),
+        help="chat policies: how a decision's text parts are separated; the checkpoint's recorded version when given "
+        "none, which a differing one raises against, and the default for a Hub release",
     )
     parser.add_argument(
         "--store", type=Path, required=True, help="grouped rollouts (collect_rollouts.py --group-size)"
@@ -68,7 +77,12 @@ def main(argv: list[str] | None = None) -> int:
         policy, worker = load_chat_policy(
             args.model,
             args.revision,
-            ChatPromptFormat(args.action_format, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS),
+            ChatPromptFormat(
+                args.action_format,
+                ROBOCASA_CAMERAS,
+                ROBOCASA_STATE_KEYS,
+                prompt_version=resolve_chat_prompt_version(args.model, args.prompt_version),
+            ),
             store.images,
             device=args.device,
         )

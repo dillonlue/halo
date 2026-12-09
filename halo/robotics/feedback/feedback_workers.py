@@ -11,11 +11,11 @@ from typing import Any, Literal
 import numpy as np
 
 from halo.robotics.artifacts import ImageStore
-from halo.robotics.policies.chat_policy import engine_messages
+from halo.robotics.policies.chat_policy import chat_content_parts, engine_messages
 from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
 from halo.robotics.rollouts.episode_runner import FeedbackHook
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
-from halo.robotics.schema import FeedbackEvent, PolicyDecision, RobotObservation
+from halo.robotics.schema import FeedbackEvent, ImageRef, PolicyDecision, RobotObservation
 from halo.robotics.simulation.client import SimulatorClient, SimulatorSession
 
 _ON_TRACK = "OK"
@@ -214,10 +214,12 @@ class ModelFeedbackWorker(FeedbackWorkerBase):
 
     async def diagnose(self, client, session, observations, decisions) -> Diagnosis | None:
         current = observations[-1]
-        content: list[dict[str, Any]] = [{"type": "text", "text": f"Task: {current.instruction}"}]
+        items: list[str | ImageRef] = [f"Task: {current.instruction}"]
         for camera in self.cameras:
-            content += [{"type": "text", "text": f"{camera}:"}, {"type": "image"}]
-        content.append({"type": "text", "text": _CRITIQUE_REQUEST})
+            items += [f"{camera}:", current.image(camera)]
+        items.append(_CRITIQUE_REQUEST)
+        # Each text on a line of its own, as a decision's version 2 prompt, so no template glues the task to a label.
+        content = chat_content_parts(items, 2)
         frames = [current.image(camera) for camera in self.cameras]
         messages = engine_messages([{"role": "user", "content": content}], frames, self.images)
         raw, _ = await self.worker.act({"messages": messages, "tools": None}, self.sampling)
