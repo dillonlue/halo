@@ -1,8 +1,9 @@
 """Flow-matching SFT of a flow-expert policy of any LIBERO flow family on LIBERO demonstrations through Halo's SFT
 trainer: windows of one or more suites' split manifests over a trajectory store, built as the family's rollout worker
-builds its inputs, the expert trained over the frozen backbone, and saved at the end with the record that names its
-family, which collect_rollouts.py --policy flow_expert loads."""
+builds its inputs, the expert trained over the frozen backbone, and saved at the end (and every expert_save_steps steps
+into expert-<step>) with the record that names its family, which collect_rollouts.py --policy flow_expert loads."""
 
+import functools
 import logging
 from pathlib import Path
 
@@ -29,6 +30,7 @@ from halo.model_loading.liger.dispatch import finalize_liger_after_direct_load
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.action_windows import build_split_windows
 from halo.robotics.datasets.splits import read_split
+from halo.robotics.policies.flow_expert.checkpoints import FlowExpertSnapshotCallback
 from halo.robotics.policies.libero_flow_families import require_libero_flow_family
 from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
 from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase, build_libero_window_rows
@@ -159,6 +161,11 @@ def main():
             sum(parameter.numel() for parameter in policy.expert.parameters()),
         )
     callbacks = configure_balancing_and_build_callbacks(args, sft_config, policy, context)
+    save_expert = functools.partial(
+        family.save_expert, policy, model_name=model_config.model_name_or_path, model_revision=revision
+    )
+    if args.expert_save_steps is not None:
+        callbacks.append(FlowExpertSnapshotCallback(save_expert, args.expert_save_steps))
     disable_trl_dataset_prep(sft_config)
     # HF's column pruning would drop the payload columns, which the collator reads and no forward argument names.
     sft_config.remove_unused_columns = False
@@ -174,9 +181,7 @@ def main():
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )
     run_trainer(trainer, context, method_name="LIBERO flow SFT")
-    directory = family.save_expert(
-        policy, sft_config.output_dir, model_name=model_config.model_name_or_path, model_revision=revision
-    )
+    directory = save_expert(sft_config.output_dir)
     if is_global_main_process():
         logger.info("Saved the flow expert and its conditioning record to %s", directory)
 

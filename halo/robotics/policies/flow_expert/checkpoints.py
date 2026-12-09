@@ -1,14 +1,17 @@
 """A flow expert saved apart from its backbone: every weight outside the backbone in one file at the one dtype they
 hold, the expert's config, and the record its family writes of what conditioned it. A family reads the record back
-under its own format, and loads the weights only once the record it rebuilds over the backbone at hand matches it."""
+under its own format, and loads the weights only once the record it rebuilds over the backbone at hand matches it. A
+training run may also save it every so many steps beside its trainer checkpoints."""
 
 import json
+import logging
 from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
 import torch
 from safetensors.torch import load_file, save_file
+from transformers import TrainerCallback
 
 from halo.checkpoint.config_export import save_model_config
 from halo.distributed.fsdp import reshard_fsdp2_modules
@@ -17,6 +20,9 @@ from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.runtime.consensus import barrier_on_exit
 from halo.runtime.dtensor import gather_full_tensors
 from halo.runtime.filesystem import is_fs_save_rank
+from halo.runtime.ranks import is_global_main_process
+
+logger = logging.getLogger(__name__)
 
 # Every weight outside the backbone: the expert's, and the value head's when the policy has one.
 FLOW_HEADS_FILE = "flow_heads.safetensors"
@@ -60,6 +66,22 @@ def save_flow_expert(
             save_model_config(policy, str(directory))
             (directory / FLOW_EXPERT_RECORD_FILE).write_text(json.dumps(record, indent=1, sort_keys=True))
     return directory
+
+
+class FlowExpertSnapshotCallback(TrainerCallback):
+    """COLLECTIVE under an FSDP2 wrap, on every rank at the same step. Every ``every`` optimizer steps, saves the
+    expert into ``<output_dir>/expert-<step>`` through ``save``, a family's ``save_expert`` bound to its policy and
+    backbone source, which takes the directory and returns it."""
+
+    def __init__(self, save: Callable[[Path], Path], every: int):
+        self.save = save
+        self.every = every
+
+    def on_step_end(self, args, state, control, **kwargs):
+        if state.global_step % self.every == 0:
+            directory = self.save(Path(args.output_dir) / f"expert-{state.global_step}")
+            if is_global_main_process():
+                logger.info("Saved the flow expert at step %d to %s", state.global_step, directory)
 
 
 def read_flow_expert_record(directory: str | Path, record_format: str) -> dict[str, Any]:

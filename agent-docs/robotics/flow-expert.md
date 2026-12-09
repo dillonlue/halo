@@ -173,6 +173,8 @@ demonstrations ([LIBERO demonstrations](demonstrations.md#libero-demonstrations)
   per batch.
 - At the end the family saves the expert into `output_dir`, recording the backbone named by `model_name_or_path` and a
   `model_revision` off its default.
+- With `expert_save_steps` set, the family also saves it every that many optimizer steps into
+  `output_dir/expert-<step>` (`FlowExpertSnapshotCallback`, on every rank), which loads as the final save does.
 
 The script refuses PEFT, layer freezing patterns, the text-SFT data knobs, gradient checkpointing (nothing runs a
 backward through the backbone), and any expert, context, tensor or pipeline parallel size. A trainer checkpoint holds

@@ -1,20 +1,25 @@
 """Flow-matching SFT of a VLM flow expert on LIBERO demonstrations ingested from LeRobot sets: a demonstration's
 training row shows the expert the set's own frames and state, as a rollout's payload of the same observation does; the
 bounds of a train split are the ones its manifest records; and libero_flow_sft.py trains an expert on two suites
-together over a frozen backbone, logs its held-out loss and saves it for collect_rollouts.py."""
+together over a frozen backbone, logs its held-out loss and saves it for collect_rollouts.py, also every
+expert_save_steps, on one rank and on two FSDP2 ranks."""
 
 import math
+from functools import partial
+from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 from safetensors.torch import load_file
+from torch.distributed.tensor import DTensor
 from trl import SFTConfig
 
 from halo.configs.parallelism_arguments import ParallelismArguments
 from halo.configs.parser import HaloArgumentParser
 from halo.configs.robotics import LiberoFlowSFTScriptArguments
 from halo.configs.script_arguments import ModelArguments
+from halo.distributed import fsdp, mesh
 from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore, read_manifest
 from halo.robotics.datasets.action_windows import build_split_windows
 from halo.robotics.datasets.splits import read_split
@@ -31,6 +36,8 @@ from halo.robotics.policies.normalization import normalize
 from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT
 from halo.robotics.rollouts.policy_loading import load_libero_flow_expert
 from tests.common.entry_scripts import vlm_flow_export_checks
+from tests.common.flow_expert_snapshots import assert_expert_snapshots, record_expert_weights
+from tests.common.gloo import run_gloo_ranks
 from tests.common.lerobot_libero import ingest_lerobot_libero
 from tests.common.repo import load_script_module
 from tests.common.tiny_vlm_backbones import save_tiny_vlm_backbone, tiny_vlm_flow_policy
@@ -170,10 +177,24 @@ def test_the_script_trains_an_expert_on_two_suites_over_a_frozen_backbone_and_sa
     saved = load_file(directory / FLOW_HEADS_FILE)
     for name, tensor in policy.expert.state_dict().items():
         assert torch.equal(saved[f"expert.{name}"], tensor), name
+    assert not list(directory.glob("expert-*"))
     loaded, _worker = load_libero_flow_expert(
         directory, ImageStore(tmp_path / "images"), TensorStore(tmp_path / "tensors"), device="cpu"
     )
     assert loaded.latent_shape == (CHUNK, 7)
+
+
+def test_expert_save_steps_saves_the_expert_alone_every_that_many_steps_beside_the_trainer_checkpoints(
+    ingested, tmp_path, monkeypatch
+):
+    """Five steps saving the expert every second one: expert-2 and expert-4 alone, each the family's files and the
+    expert the policy held at that step, beside the trainer checkpoint of every third step."""
+    recorder = record_expert_weights(SCRIPT, monkeypatch)
+    changes = {"max_steps": 5, "expert_save_steps": 2, "save_strategy": "steps", "save_steps": 3}
+    _train(monkeypatch, _recipe(tmp_path, ingested, **changes))
+    assert sorted(recorder.by_step) == [1, 2, 3, 4, 5]
+    assert_expert_snapshots(LIBERO_FLOW_FAMILIES["vlm"], tmp_path / "run", recorder.by_step, steps=(2, 4))
+    assert (tmp_path / "run" / "checkpoint-3" / "trainer_state.json").is_file()
 
 
 def test_a_run_resumes_from_its_trainer_checkpoint_and_passes_the_entry_script_export_check(
@@ -202,6 +223,28 @@ def test_a_run_resumes_from_its_trainer_checkpoint_and_passes_the_entry_script_e
     assert checks == dict.fromkeys(checks, True) and len(checks) == 4, checks
 
 
+def _fsdp2_snapshot_rank(rank: int, parsed: tuple) -> None:
+    """One rank of the script on two gloo ranks under FSDP2, saving the expert every second step. Rank 0 holds each
+    snapshot to the whole expert every rank gathered at its step."""
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(fsdp, "build_dp_mesh", partial(mesh.build_dp_mesh, device_type="cpu"))
+        recorder = record_expert_weights(SCRIPT, monkeypatch)
+        trainer = _train(monkeypatch, parsed)
+    shards = [parameter for parameter in trainer.model.expert.parameters() if isinstance(parameter, DTensor)]
+    assert any(shard.to_local().numel() < shard.numel() for shard in shards), "premise: the expert is sharded"
+    assert sorted(recorder.by_step) == [1, 2, 3, 4, 5]
+    if rank == 0:
+        output_dir = Path(parsed[1].output_dir)
+        assert_expert_snapshots(LIBERO_FLOW_FAMILIES["vlm"], output_dir, recorder.by_step, steps=(2, 4))
+
+
+def test_two_fsdp2_ranks_save_each_expert_snapshot_whole_at_its_step(ingested, tmp_path):
+    """Every rank runs the collective save at the same step, so neither hangs, and the save rank writes the expert
+    gathered from both ranks' shards, not its own shard."""
+    changes = {"max_steps": 5, "expert_save_steps": 2, "per_device_train_batch_size": 2, "eval_strategy": "no"}
+    run_gloo_ranks(_fsdp2_snapshot_rank, 2, _recipe(tmp_path, ingested, **changes))
+
+
 @pytest.mark.parametrize(
     ("changes", "match"),
     [
@@ -210,6 +253,7 @@ def test_a_run_resumes_from_its_trainer_checkpoint_and_passes_the_entry_script_e
         ({"freeze_layers_patterns": ["backbone.*"]}, "freeze_layers_patterns"),
         ({"eval_manifests": ["one.json"]}, "names 1 validation manifests for 2 train manifests"),
         ({"gradient_checkpointing": True}, "set gradient_checkpointing: false"),
+        ({"expert_save_steps": 0}, r"expert_save_steps must be an integer >= 1, got 0"),
     ],
 )
 def test_the_script_refuses_what_it_cannot_honour(ingested, tmp_path, monkeypatch, changes, match):

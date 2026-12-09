@@ -776,6 +776,7 @@ LIBERO suite, plus the fields below ([Flow expert → On native LIBERO](../robot
 | `decision_stride` | `int` | `1` | Demonstration steps between training windows, `>= 1`; 1 trains on every step. |
 | `eval_decision_stride` | `int` | `1` | Demonstration steps between validation windows, `>= 1`; 1 scores every step. |
 | `flow_expert` | `dict[str, int]` | `{}` | The family's expert config sizes to set by field (for `FlowExpertConfig`: `chunk_size`, `hidden_size`, `num_layers`, `num_heads`, `intermediate_size`, `num_action_queries`); YAML only, the rest keep their defaults. The script refuses any other key. |
+| `expert_save_steps` | `int \| None` | `None` | Optimizer steps between saves of the expert alone into `output_dir/expert-<step>`, `>= 1`, each as the final save writes `output_dir`; unset = the final save only. |
 
 ### RobotPolicyRLScriptArguments
 

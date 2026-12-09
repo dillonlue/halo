@@ -114,6 +114,7 @@ _EXPECTED = {
         "demonstration_store": "'/path/to/store'",
         "eval_decision_stride": "1",
         "eval_manifests": "None",
+        "expert_save_steps": "None",
         "flow_expert": "factory:{}",
         "flow_family": "'vlm'",
     },

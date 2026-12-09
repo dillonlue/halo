@@ -3,7 +3,8 @@ deterministic decision replays the Euler sampler and decodes through the expert'
 fake LIBERO server rescore to ratio 1 through the tensor store and the update rows, the fingerprints move with the
 expert, the release, the inputs and the bounds, the embodiment records the release's suite apart from the regression
 binding's, the loader rebuilds the binding from a saved expert over the release its record names, and
-libero_flow_sft.py trains the gem4 family's expert on two suites, saves it, resumes and reloads it for rollouts."""
+libero_flow_sft.py trains the gem4 family's expert on two suites, saves it (also every expert_save_steps), resumes
+and reloads it for rollouts."""
 
 import asyncio
 import functools
@@ -55,6 +56,7 @@ from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollo
 from halo.robotics.rollouts.policy_loading import load_libero_flow_expert
 from halo.robotics.rollouts.policy_workers import FlowModelWorker, build_flow_sampling
 from halo.robotics.schema import RobotObservation
+from tests.common.flow_expert_snapshots import assert_expert_snapshots, record_expert_weights
 from tests.common.gem4_policy import (
     PROMPT_WORDS,
     TINY_FLOW_PROPRIO_BOUNDS,
@@ -366,6 +368,7 @@ def test_the_sft_script_trains_the_gem4_expert_on_two_suites_and_its_rollout_rel
     saved = load_file(directory / FLOW_HEADS_FILE)
     for name, tensor in policy.expert.state_dict().items():
         assert torch.equal(saved[f"expert.{name}"], tensor), name
+    assert not list(directory.glob("expert-*"))
     binding, worker = load_libero_flow_expert(directory, store.images, store.tensors, device="cpu")
     attention = {"text_config": "eager", "vision_config": "eager"}
     assert loads[-1] == {"dtype": torch.bfloat16, "device": "cpu", "attn_implementation": attention}
@@ -378,6 +381,16 @@ def test_the_sft_script_trains_the_gem4_expert_on_two_suites_and_its_rollout_rel
     payloads = [build_libero_payload(store.images, window.context) for window in windows]
     for name, tensor in worker.build_observations(payloads).items():
         assert torch.equal(batch[name], tensor), name
+
+
+def test_a_gem4_sft_run_saves_the_expert_alone_every_expert_save_steps(ingested, tmp_path, monkeypatch):
+    """Five steps saving the expert every second one: expert-2 and expert-4 alone, each the family's files and the
+    expert the policy held at that step, reloaded over the release its record names."""
+    patch_tiny_flow_release_loads(monkeypatch)
+    recorder = record_expert_weights(SFT, monkeypatch)
+    _train(monkeypatch, _recipe(tmp_path, ingested, max_steps=5, expert_save_steps=2))
+    assert sorted(recorder.by_step) == [1, 2, 3, 4, 5]
+    assert_expert_snapshots(LIBERO_FLOW_FAMILIES["gem4"], tmp_path / "run", recorder.by_step, steps=(2, 4))
 
 
 def test_a_gem4_sft_run_resumes_from_its_trainer_checkpoint(ingested, tmp_path, monkeypatch):

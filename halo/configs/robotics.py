@@ -5,7 +5,7 @@ cohort."""
 from dataclasses import dataclass, field
 from typing import ClassVar, Literal, get_args
 
-from halo.config_validation import require_int
+from halo.config_validation import present, require_int
 from halo.configs.script_arguments import CommonScriptArguments, VisionTrainingArguments
 
 # What a robot-policy RL run selects, each a column of the RL bindings: the policy's model, the action expert it decides
@@ -81,11 +81,19 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
         default_factory=dict,
         metadata={"help": "FlowExpertConfig sizes to set, by field (YAML only); the rest keep its defaults."},
     )
+    expert_save_steps: int | None = field(
+        default=None,
+        metadata={
+            "help": "Optimizer steps between saves of the expert alone into output_dir/expert-<step>, each as the "
+            "final save writes output_dir; unset = the final save only."
+        },
+    )
 
     def _validate_fields(self) -> None:
         super()._validate_fields()
         owner = type(self).__name__
         require_int(owner, ge=1, decision_stride=self.decision_stride, eval_decision_stride=self.eval_decision_stride)
+        require_int(owner, ge=1, **present(expert_save_steps=self.expert_save_steps))
         train = [self.dataset] if isinstance(self.dataset, str) else self.dataset
         if self.eval_manifests is not None and len(self.eval_manifests) != len(train):
             raise ValueError(
