@@ -28,16 +28,12 @@ from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_CAMERAS
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.policies.flow_expert.checkpoints import FLOW_EXPERT_RECORD_FILE, FLOW_HEADS_FILE
 from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
-from halo.robotics.policies.libero_flow_family import FLOW_EXPERT_RECORD_FILE
 from halo.robotics.policies.normalization import BoundsQ99, denormalize, normalize
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.vlm_conditioning.adapter import PROPRIO_INPUT, VlmConditioningAdapter
-from halo.robotics.policies.vlm_conditioning.checkpoints import (
-    FLOW_HEADS_FILE,
-    load_vlm_flow_expert,
-    save_vlm_flow_expert,
-)
+from halo.robotics.policies.vlm_conditioning.checkpoints import load_vlm_flow_expert, save_vlm_flow_expert
 from halo.robotics.policies.vlm_conditioning.families import (
     VLM_CONDITIONING_FAMILIES,
     VlmConditioningFamily,

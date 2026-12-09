@@ -18,10 +18,11 @@ from transformers import AutoProcessor
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.libero import LIBERO_CAMERAS
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.policies.flow_expert.checkpoints import read_flow_expert_record
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
-from halo.robotics.policies.vlm_conditioning.checkpoints import read_vlm_flow_record, save_vlm_flow_expert
+from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT, save_vlm_flow_expert
 from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
 from halo.robotics.policies.vlm_conditioning.libero import (
     LIBERO_FLOW_PROMPT,
@@ -82,7 +83,7 @@ def _frozen_policy(model_type: str):
 def _binding(policy, store, directory) -> VlmFlowLiberoPolicy:
     """The binding over an expert saved into ``directory``, its fingerprints read from there."""
     save_vlm_flow_expert(policy, directory, backbone_name="tiny", backbone_revision=None)
-    fingerprints = vlm_flow_libero_fingerprints(directory, read_vlm_flow_record(directory))
+    fingerprints = vlm_flow_libero_fingerprints(directory, read_flow_expert_record(directory, CONDITIONING_FORMAT))
     return VlmFlowLiberoPolicy(
         "vlm_flow:tiny",
         store.images,
@@ -246,9 +247,9 @@ def test_a_stochastic_decision_rescores_to_ratio_one_through_the_store_and_updat
 def test_the_fingerprints_name_the_expert_the_inputs_and_the_bounds(model_type, tmp_path):
     policy = _frozen_policy(model_type)
     directory = save_vlm_flow_expert(policy, tmp_path / "expert", backbone_name="tiny", backbone_revision=None)
-    record = read_vlm_flow_record(directory)
+    record = read_flow_expert_record(directory, CONDITIONING_FORMAT)
     base = vlm_flow_libero_fingerprints(directory, record)
-    assert vlm_flow_libero_fingerprints(directory, read_vlm_flow_record(directory)) == base
+    assert vlm_flow_libero_fingerprints(directory, read_flow_expert_record(directory, CONDITIONING_FORMAT)) == base
     moved = {**record, "backbone": {**record["backbone"], "weights_sha256": "0" * 64}}
     assert vlm_flow_libero_fingerprints(directory, moved).checkpoint != base.checkpoint
     rendered = {**record, "rendered_prompt_sha256": "0" * 64}
@@ -260,7 +261,10 @@ def test_the_fingerprints_name_the_expert_the_inputs_and_the_bounds(model_type, 
     with torch.no_grad():
         policy.expert.velocity_proj.bias.add_(1.0)
     again = save_vlm_flow_expert(policy, tmp_path / "again", backbone_name="tiny", backbone_revision=None)
-    assert vlm_flow_libero_fingerprints(again, read_vlm_flow_record(again)).checkpoint != base.checkpoint
+    assert (
+        vlm_flow_libero_fingerprints(again, read_flow_expert_record(again, CONDITIONING_FORMAT)).checkpoint
+        != base.checkpoint
+    )
 
 
 def test_collect_rollouts_runs_a_saved_expert_over_the_backbone_its_record_names(tmp_path, capsys):
@@ -291,7 +295,7 @@ def test_collect_rollouts_runs_a_saved_expert_over_the_backbone_its_record_names
         BUILD.main([*cohort_flags, "--out", str(cohort_path), "--flow-schedule", "sqrt_tau", "--flow-steps", "4"])
         flags = ["--policy", "flow_expert", "--model", str(expert_dir), "--cohort", str(cohort_path), "--seed", "11"]
         assert COLLECT.main([*flags, "--sim-endpoints", url, "--device", "cpu", "--store", str(store.root)]) == 0
-    fingerprints = vlm_flow_libero_fingerprints(expert_dir, read_vlm_flow_record(expert_dir))
+    fingerprints = vlm_flow_libero_fingerprints(expert_dir, read_flow_expert_record(expert_dir, CONDITIONING_FORMAT))
     trajectories = list(store)
     assert len(trajectories) == 2
     for trajectory in trajectories:

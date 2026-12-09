@@ -172,6 +172,19 @@ backward through the backbone), and any expert, context, tensor or pipeline para
 the whole policy, frozen backbone included; a run that saves them resumes from one through `resume_from_checkpoint`
 with the expert, optimizer and log as saved.
 
+Every family saves its expert one way (`halo/robotics/policies/flow_expert/checkpoints.py`):
+
+- `save_flow_expert(policy, directory, build_record)`, collective under an FSDP2 wrap, reshards, gathers every weight
+  outside the backbone (the expert's and any value head's) to whole tensors and calls `build_record` on every rank,
+  so the record may fingerprint the sharded backbone. The save rank writes `flow_heads.safetensors` at the weights'
+  one dtype (`flow_heads_dtype` refuses a mix), the expert's config and the record as `conditioning.json`. No
+  backbone weight is saved.
+- `read_flow_expert_record(directory, record_format)` refuses a record of another format before anything loads.
+- `differing_record_keys(saved, rebuilt, nested=...)` names each key where the record differs from the one the
+  backbone at hand would write; a family refuses the load naming them.
+- `load_flow_heads(policy, directory, dtype)` refuses saved weights that are not exactly the rebuilt policy's outside
+  the backbone, in either direction, and loads them on the backbone's device at the recorded dtype.
+
 `collect_rollouts.py --policy flow_expert --model <expert>` runs a saved expert of any family:
 `load_libero_flow_expert` (`halo/robotics/rollouts/policy_loading.py`) resolves the family from the record, loads the
 policy, binds it and builds its `FlowModelWorker` over the family's `observations`.

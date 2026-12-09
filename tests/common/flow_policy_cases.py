@@ -1,5 +1,6 @@
-"""Every flow-expert policy builder the shared Flow-SDE contract tests run over: the tiny backbone, and each VLM
-conditioning family's tiny towers behind its adapter, each with the observation tensors of three decisions."""
+"""Every flow-expert policy builder the shared Flow-SDE contract tests run over: the tiny backbone, each VLM
+conditioning family's tiny towers behind its adapter, and the tiny GEM-4 release behind its adapter, each with the
+observation tensors of three decisions."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,9 +11,11 @@ from torch import nn
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
+from halo.robotics.policies.gem4.flow_expert import build_gem4_flow_observations
 from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
 from halo.robotics.policies.vlm_conditioning.libero import build_libero_flow_observations
 from tests.common.flow_expert_backbone import tiny_flow_expert_policy, tiny_observations
+from tests.common.gem4_policy import tiny_gem4_flow_policy
 from tests.common.tiny_vlm_backbones import libero_rows, tiny_vlm_flow_policy
 
 # Three decisions per batch, a pair of them alike, as the tiny backbone's instructions are.
@@ -40,6 +43,11 @@ def _libero_observations(policy: FlowExpertPolicy, scratch: Path, seed: int) -> 
     return build_libero_flow_observations(policy.adapter, rows, device="cpu")
 
 
+def _gem4_libero_observations(policy: FlowExpertPolicy, scratch: Path, seed: int) -> dict[str, torch.Tensor]:
+    rows = libero_rows(ImageStore(scratch / "images"), _LIBERO_INSTRUCTIONS, seed)
+    return build_gem4_flow_observations(policy.adapter, rows, device="cpu")
+
+
 def _vlm_case(model_type: str) -> FlowPolicyCase:
     return FlowPolicyCase(
         build=lambda **config: tiny_vlm_flow_policy(model_type, **config),
@@ -55,4 +63,9 @@ FLOW_POLICY_CASES = {
         backbone_input=lambda policy: policy.backbone.embed_tokens.weight,
     ),
     **{model_type: _vlm_case(model_type) for model_type in VLM_CONDITIONING_FAMILIES},
+    "gem4": FlowPolicyCase(
+        build=lambda **config: tiny_gem4_flow_policy(**config),
+        observations=_gem4_libero_observations,
+        backbone_input=lambda policy: policy.backbone.language_model.embed_tokens.weight,
+    ),
 }

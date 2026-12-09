@@ -11,7 +11,7 @@ import torch
 
 from halo.robotics.artifacts import ImageStore, TensorStore, canonical_json, file_sha256, sha256_hex
 from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_SCENE_CAMERA, LIBERO_WRIST_CAMERA
-from halo.robotics.policies.inference_numerics import forward_numerics
+from halo.robotics.policies.inference_numerics import forward_numerics, fp32_rounding_numerics
 from halo.robotics.policies.libero_policy import (
     LIBERO_POLICY_STATE_DIM,
     LiberoFlowPolicyBase,
@@ -104,8 +104,7 @@ def smolvla_numerics(model: SmolVLAPolicy, *, batch_size: int) -> dict[str, Any]
         **forward_numerics(model, batch_size=batch_size, attention=attention),
         "instruction_length": model.config.tokenizer_max_length,
         "parameter_dtypes": dict(sorted(parameter_dtypes.items())),
-        "float32_matmul_precision": torch.get_float32_matmul_precision(),
-        "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
+        **fp32_rounding_numerics(),
     }
 
 

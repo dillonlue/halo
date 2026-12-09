@@ -103,9 +103,9 @@ backbone: the `zero` schedule's Euler replay, a stochastic trace rescored to rat
 
 ## Saving and loading
 
-`save_vlm_flow_expert(policy, directory, backbone_name=..., backbone_revision=...)` (`checkpoints.py`) writes every
-weight outside the backbone at its dtype (`flow_heads.safetensors`: the expert's and, when the policy has one, the
-[value head](flow-expert.md#state-values)'s), the `FlowExpertConfig` and `conditioning.json`. The record holds:
+`save_vlm_flow_expert(policy, directory, backbone_name=..., backbone_revision=...)` (`checkpoints.py`) saves the
+expert, and the [value head](flow-expert.md#state-values) when the policy has one, as every
+[LIBERO flow family](flow-expert.md#on-native-libero) does. The record holds:
 
 - the adapter's `to_json_dict`: the model type, the family's settings, the read layer and width, the prompt and both
   bounds, with sha256s of the processor (its settings, chat template and tokenizer state) and of the text a fixed
@@ -115,18 +115,15 @@ weight outside the backbone at its dtype (`flow_heads.safetensors`: the expert's
 - the dtype of the weights outside the backbone.
 
 The weights fingerprint is the one GEM-4's rollouts record (`halo/robotics/policies/fingerprints.py`): every state-dict
-entry rounded to bf16, so the dtype the backbone loads in does not count. Under an FSDP2 wrap every rank calls the save:
-it reshards, gathers the expert and value head to whole tensors and fingerprints the sharded backbone, and the save
-rank writes. The checkpoint holds no backbone weights. A backbone that trained, a merged LoRA included, is
-fingerprinted as it is at the save, so it is saved on its own and loaded back as the backbone.
+entry rounded to bf16, so the dtype the backbone loads in does not count. A backbone that trained, a merged LoRA
+included, is fingerprinted as it is at the save, so it is saved on its own and loaded back as the backbone.
 
 `load_vlm_flow_expert(directory, backbone, processor)` rebuilds the adapter from the saved bounds and prompt and loads
 the expert and value head at their saved dtype. It refuses, naming the keys, a backbone or processor that would
 condition the expert otherwise: other weights, dtype or attention, another model type, family setting, read layer or
 width, another processor or another rendering of a decision. Two releases of one architecture, such as Neso-4B and
-Qwen3.5-4B, differ only in the weights fingerprint. Loading also refuses saved weights that are not exactly the rebuilt
-policy's outside the backbone, in either direction, and a record whose format is not `halo-vlm-flow-expert/3`: a
-`/2` record holds a chat prompt format, which this adapter no longer writes.
+Qwen3.5-4B, differ only in the weights fingerprint. It refuses a record whose format is not `halo-vlm-flow-expert/3`:
+a `/2` record holds a chat prompt format, which this adapter no longer writes.
 
 ## Native LIBERO
 
@@ -136,8 +133,8 @@ policy's outside the backbone, in either direction, and a record whose format is
 `build_libero_flow_observations` at its `max_batch` rows and the family's token budget. It samples the chunk under the
 cohort's Flow-SDE schedule, and the binding records the path in the tensor store. `vlm_flow_libero_fingerprints` names
 the expert's weights and config beside the backbone's identity, the inputs (processor, prompt and its rendering,
-family, read layer, embodiment) and the bounds. `vlm_flow_numerics` records the backbone's dtype and attention, the
-batch shape, the expert's dtype and the fp32 matmul settings as every rollout's `inference` provenance.
+family, read layer, embodiment) and the bounds. `vlm_flow_numerics` records the `flow_expert_numerics` of both towers'
+attention as every rollout's `inference` provenance.
 
 Loading a saved expert reads the backbone and processor its record names, at its dtype and attention, then the expert
 over them. `collect_rollouts.py --policy flow_expert --model <expert>` runs it on a frozen LIBERO cohort or seeded

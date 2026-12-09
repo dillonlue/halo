@@ -19,6 +19,7 @@ from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore, re
 from halo.robotics.datasets.action_windows import build_split_windows
 from halo.robotics.datasets.splits import read_split
 from halo.robotics.libero import LIBERO_CAMERAS
+from halo.robotics.policies.flow_expert.checkpoints import FLOW_HEADS_FILE, read_flow_expert_record
 from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
 from halo.robotics.policies.libero_policy import (
     build_libero_payload,
@@ -27,7 +28,7 @@ from halo.robotics.policies.libero_policy import (
     read_libero_frames,
 )
 from halo.robotics.policies.normalization import normalize
-from halo.robotics.policies.vlm_conditioning.checkpoints import FLOW_HEADS_FILE, read_vlm_flow_record
+from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT
 from halo.robotics.rollouts.policy_loading import load_libero_flow_expert
 from tests.common.entry_scripts import vlm_flow_export_checks
 from tests.common.lerobot_libero import ingest_lerobot_libero
@@ -159,7 +160,7 @@ def test_the_script_trains_an_expert_on_two_suites_over_a_frozen_backbone_and_sa
     assert not any(p.requires_grad for p in policy.backbone.parameters())
     assert {p.dtype for p in policy.expert.parameters()} == {torch.float32}
     directory = tmp_path / "run"
-    record = read_vlm_flow_record(directory)
+    record = read_flow_expert_record(directory, CONDITIONING_FORMAT)
     assert record["backbone"]["name"] == str(tmp_path / "backbone") and record["backbone"]["dtype"] == "bfloat16"
     state_bounds, action_bounds = libero_demonstration_bounds(train)
     assert (record["proprio_bounds"]["q01"], record["action_bounds"]["q99"]) == (

@@ -25,8 +25,9 @@ from transformers import (
 from halo.cli import TRAINING_ROOT, training_methods
 from halo.robotics.artifacts import ImageStore, TensorStore
 from halo.robotics.evaluation.cohorts import write_cohort
+from halo.robotics.policies.flow_expert.checkpoints import FLOW_HEADS_FILE, read_flow_expert_record
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.vlm_conditioning.checkpoints import FLOW_HEADS_FILE, read_vlm_flow_record
+from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT
 from halo.robotics.rollouts.policy_loading import load_libero_flow_expert
 from halo.trainers.continuous_policy.behavior_snapshot import RESTORED_LOG
 from tests.common.checkpoint_io import loading_problems, weight_files
@@ -219,7 +220,7 @@ def vlm_flow_export_checks(checkpoint: Path, base: str, *, learned: bool) -> dic
     expert = {name: tensor for name, tensor in saved.items() if not name.startswith("backbone.")}
     # Raises when the expert's keys or the backbone's fingerprint differ from the save's.
     load_libero_flow_expert(output, ImageStore(output / "images"), TensorStore(output / "tensors"), device="cpu")
-    record = read_vlm_flow_record(output)
+    record = read_flow_expert_record(output, CONDITIONING_FORMAT)
     backbone = AutoModelForImageTextToText.from_pretrained(base, dtype=getattr(torch, record["backbone"]["dtype"]))
     as_loaded = backbone.state_dict()
     final = load_file(output / FLOW_HEADS_FILE)

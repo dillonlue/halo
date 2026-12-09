@@ -1,5 +1,6 @@
 """A tiny random GEM-4-VLA policy of the release's architecture for CPU tests: four Gemma-4 layers with KV sharing,
-per-layer embeddings and both attention kinds, a three-layer SigLIP tower over 2x2 patches, and inputs for it."""
+per-layer embeddings and both attention kinds, a three-layer SigLIP tower over 2x2 patches, and inputs for it; and the
+same backbone behind a tiny flow expert, on a tiny LIBERO release's row and statistics."""
 
 import json
 from pathlib import Path
@@ -9,17 +10,48 @@ import torch
 from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
 from transformers.models.siglip.configuration_siglip import SiglipVisionConfig
 
+from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.gem4 import checkpoints as gem4_checkpoints
 from halo.robotics.policies.gem4.config import Gem4Config
+from halo.robotics.policies.gem4.flow_expert import Gem4ConditioningAdapter, build_gem4_flow_policy
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.processing import CROP_SIZE
+from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_EXTRA_ACTION_DIM, ROBOCASA_NUM_DOMAINS
+from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.rollouts import policy_loading
+from tests.common.flow_expert_backbone import tiny_flow_expert_config
 from tests.common.tiny_models import word_level_tokenizer
 
 TINY_IMAGE_SIZE = 28
 # The words of GEM-4's prompt template, so a tiny tokenizer gives them ids of their own.
 PROMPT_WORDS = ("what", "action", "should", "the", "robot", "take", "to")
+# A tiny LIBERO release on LIBERO-Object's row, and a flow expert's own bounds over its demonstrations, all
+# asymmetric, so a skipped normalization or a swapped bound moves a value.
+TINY_LIBERO_RELEASE = LiberoRelease(
+    suite="libero_object",
+    domain_id=11,
+    action_bounds=BoundsQ99(
+        q01=(-0.5, -0.9, -0.9, -0.07, -0.12, -0.16, 0.0),
+        q99=(0.8, 0.8, 0.9, 0.08, 0.15, 0.09, 1.0),
+        mask=(True,) * 6 + (False,),
+    ),
+    proprio_bounds=BoundsQ99(
+        q01=(-0.15, -0.26, 0.01, 2.75, -1.4, -0.69, 0.008, -0.04),
+        q99=(0.09, 0.29, 0.34, 3.26, 0.32, 0.4, 0.04, -0.009),
+        mask=(True,) * 8,
+    ),
+)
+TINY_FLOW_PROPRIO_BOUNDS = BoundsQ99(
+    q01=(-0.3, -0.3, 0.0, 2.5, -1.5, -0.7, 0.0, -0.045),
+    q99=(0.2, 0.4, 1.3, 3.4, 1.0, 0.7, 0.045, 0.0),
+    mask=(True,) * 8,
+)
+TINY_FLOW_ACTION_BOUNDS = BoundsQ99(
+    q01=(-0.9, -0.7, -0.95, -0.1, -0.2, -0.3, -1.0), q99=(0.95, 0.85, 0.9, 0.15, 0.25, 0.2, 1.0), mask=(True,) * 7
+)
+# The tiny Gemma's second hidden state: below the last head layer (4), so the head's reads differ from the adapter's.
+TINY_GEM4_FEATURE_LAYER = 2
 
 
 def tiny_gem4_config(**overrides) -> Gem4Config:
@@ -169,3 +201,27 @@ def patch_tiny_release_loads(monkeypatch: pytest.MonkeyPatch, meta: dict) -> lis
         policy_loading, "load_gem4_tokenizer", lambda *_args, **_kwargs: word_level_tokenizer(PROMPT_WORDS)
     )
     return calls
+
+
+def tiny_gem4_flow_adapter(backbone: Gem4Policy, *, action_head_features: bool = False) -> Gem4ConditioningAdapter:
+    """The tiny release's adapter over ``backbone`` at :data:`TINY_GEM4_FEATURE_LAYER`, with a word-level tokenizer
+    over the prompt template."""
+    return Gem4ConditioningAdapter(
+        backbone.config,
+        word_level_tokenizer(PROMPT_WORDS),
+        TINY_LIBERO_RELEASE,
+        feature_layer=TINY_GEM4_FEATURE_LAYER,
+        action_head_features=action_head_features,
+        proprio_bounds=TINY_FLOW_PROPRIO_BOUNDS,
+        action_bounds=TINY_FLOW_ACTION_BOUNDS,
+    )
+
+
+def tiny_gem4_flow_policy(seed: int = 0, *, action_head_features: bool = False, **expert) -> FlowExpertPolicy:
+    """The tiny LIBERO-shaped GEM-4 behind a tiny expert over its 8x7 chunk, both drawn from ``seed``, in eval mode."""
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        backbone = Gem4Policy(libero_tiny_gem4_config())
+        adapter = tiny_gem4_flow_adapter(backbone, action_head_features=action_head_features)
+        config = tiny_flow_expert_config(**{"chunk_size": 8, "action_dim": 7, **expert})
+        return build_gem4_flow_policy(backbone, adapter, config).eval()

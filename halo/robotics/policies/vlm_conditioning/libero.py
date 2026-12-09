@@ -20,9 +20,10 @@ from halo.robotics.libero import (
     LIBERO_SCENE_CAMERA,
     LIBERO_WRIST_CAMERA,
 )
+from halo.robotics.policies.flow_expert.checkpoints import FLOW_HEADS_FILE, read_flow_expert_record
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
-from halo.robotics.policies.inference_numerics import forward_numerics
+from halo.robotics.policies.inference_numerics import flow_expert_numerics
 from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, read_flow_expert_format
 from halo.robotics.policies.libero_policy import (
     LiberoFlowPolicyBase,
@@ -33,10 +34,8 @@ from halo.robotics.policies.libero_policy import (
 from halo.robotics.policies.vlm_conditioning.adapter import FlowChatPrompt, VlmConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.checkpoints import (
     CONDITIONING_FORMAT,
-    FLOW_HEADS_FILE,
     load_vlm_backbone,
     load_vlm_flow_expert,
-    read_vlm_flow_record,
     save_vlm_flow_expert,
 )
 from halo.robotics.schema import PolicyFingerprints, RobotTrajectory
@@ -104,12 +103,7 @@ def vlm_flow_numerics(policy: FlowExpertPolicy, *, batch_size: int) -> dict[str,
         "text": config.get_text_config()._attn_implementation,
         "vision": config.vision_config._attn_implementation,
     }
-    return {
-        **forward_numerics(policy.backbone, batch_size=batch_size, attention=attention),
-        "expert_dtype": str(policy.expert.velocity_proj.weight.dtype).removeprefix("torch."),
-        "float32_matmul_precision": torch.get_float32_matmul_precision(),
-        "cudnn_allow_tf32": torch.backends.cudnn.allow_tf32,
-    }
+    return flow_expert_numerics(policy, batch_size=batch_size, attention=attention)
 
 
 class VlmFlowLiberoPolicy(LiberoFlowPolicyBase):
@@ -204,7 +198,7 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
         self, model: str | Path, *, device: str | torch.device, dtype: torch.dtype | None = None
     ) -> tuple[FlowExpertPolicy, Path]:
         directory = self.resolve(model)
-        saved = read_vlm_flow_record(directory)["backbone"]
+        saved = read_flow_expert_record(directory, CONDITIONING_FORMAT)["backbone"]
         backbone, processor = load_vlm_backbone(
             saved["name"],
             revision=saved["revision"],
@@ -231,7 +225,9 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
             tensors,
             config=policy.config,
             prompt=policy.adapter.prompt,
-            fingerprints=vlm_flow_libero_fingerprints(checkpoint_dir, read_vlm_flow_record(checkpoint_dir)),
+            fingerprints=vlm_flow_libero_fingerprints(
+                checkpoint_dir, read_flow_expert_record(checkpoint_dir, CONDITIONING_FORMAT)
+            ),
         )
 
     def numerics(self, policy: FlowExpertPolicy, *, batch_size: int) -> dict[str, Any]:

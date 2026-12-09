@@ -64,7 +64,8 @@ sampling setting. An episode cancelled while its decision waits drops only its o
   `max_batch` rows, its padding repeating the last decision, and its `numerics` come from the policy's
   `describe_numerics(batch_size=max_batch)`, which every rollout records as `inference`. `forward_numerics`
   (`halo/robotics/policies/inference_numerics.py`) gives the dtype, attention kernels and batch size both workers'
-  numerics share.
+  numerics share, and `fp32_rounding_numerics` the fp32 matmul precision and cuDNN TF32 setting an fp32 path rounds
+  under; `flow_expert_numerics` adds a flow expert's dtype and both to its backbone's.
 
 `halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id at `--revision`
 or a checkpoint. GEM-4's release is grown by RoboCasa's domain row on load and takes its q01/q99 bounds from a split

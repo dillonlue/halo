@@ -14,13 +14,11 @@ import torch
 
 from halo.robotics.artifacts import ImageStore, TensorStore
 from halo.robotics.libero import LIBERO_ACTION_SPEC
+from halo.robotics.policies.flow_expert.checkpoints import FLOW_EXPERT_RECORD_FILE
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
 from halo.robotics.schema import RobotTrajectory
-
-# Saved beside every family's expert: a JSON record whose ``format`` is its family's ``record_format``.
-FLOW_EXPERT_RECORD_FILE = "conditioning.json"
 
 
 @dataclass(frozen=True)

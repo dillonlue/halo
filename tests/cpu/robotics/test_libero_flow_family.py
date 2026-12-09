@@ -8,19 +8,16 @@ import torch
 from transformers import AutoModelForImageTextToText
 
 from halo.robotics.artifacts import ImageStore, TensorStore
+from halo.robotics.policies.flow_expert.checkpoints import FLOW_EXPERT_RECORD_FILE, read_flow_expert_record
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.libero_flow_families import (
     LIBERO_FLOW_FAMILIES,
     require_libero_flow_family,
     resolve_libero_flow_family,
 )
-from halo.robotics.policies.libero_flow_family import (
-    FLOW_EXPERT_RECORD_FILE,
-    LiberoFlowFamilyBase,
-    build_libero_flow_expert_config,
-)
+from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, build_libero_flow_expert_config
 from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
-from halo.robotics.policies.vlm_conditioning.checkpoints import read_vlm_flow_record, save_vlm_flow_expert
+from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT, save_vlm_flow_expert
 from halo.robotics.policies.vlm_conditioning.libero import vlm_flow_libero_fingerprints
 from tests.common.tiny_vlm_backbones import save_tiny_vlm_backbone, tiny_vlm_flow_policy
 
@@ -71,7 +68,9 @@ def test_a_saved_expert_loads_at_its_saved_dtypes_or_one_cast_and_binds_as_rollo
         str(directory), loaded, checkpoint_dir, ImageStore(tmp_path / "i"), TensorStore(tmp_path / "t")
     )
     assert isinstance(binding, family.binding_class)
-    assert binding.fingerprints == vlm_flow_libero_fingerprints(directory, read_vlm_flow_record(directory))
+    assert binding.fingerprints == vlm_flow_libero_fingerprints(
+        directory, read_flow_expert_record(directory, CONDITIONING_FORMAT)
+    )
     assert family.numerics(loaded, batch_size=4)["batch_size"] == 4
     with pytest.raises(ValueError, match="holds no conditioning.json"):
         family.resolve(str(tmp_path / "nowhere"))

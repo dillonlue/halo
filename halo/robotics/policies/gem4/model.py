@@ -58,7 +58,7 @@ def _build_value_head(hidden: int) -> nn.Sequential:
 
 
 @dataclass(frozen=True)
-class _Layout:
+class SequenceLayout:
     """Where each block of the Gemma sequence sits: ``[BOS | soft prompt | scene | prompt | wrist | proprio |
     action queries | EOS]``."""
 
@@ -68,6 +68,17 @@ class _Layout:
     wrist: slice
     proprio: slice
     action: slice
+
+
+@dataclass(frozen=True, eq=False)
+class Gem4Sequence:
+    """Gemma's pass over one decision per row: ``hidden_states`` indexed as Gemma's (0 the embedding output, the last
+    after its final norm), None at an index not asked for; where each block sits; and ``task_mask [B, K_task]`` over
+    the task stream (scene, wrist, proprio, prompt), False at padded prompt positions."""
+
+    hidden_states: tuple[torch.Tensor | None, ...]
+    layout: SequenceLayout
+    task_mask: torch.Tensor
 
 
 def masked_l1(prediction: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -131,6 +142,68 @@ class Gem4Policy(PreTrainedModel):
         ``action_mask`` ``[B, T]`` (default all True) drops steps from the loss. ``sample`` draws actions from the
         Gaussian; the mean is returned either way. ``perturb_head_input=False`` drops the train-time noise on the
         action head's input, so a training forward scores a recorded sample as the inference forward drew it."""
+        sequence = self.encode_sequence(
+            scene_image,
+            wrist_image,
+            input_ids,
+            attention_mask,
+            proprio,
+            domain_id,
+            wrist_mask,
+            hidden_state_indices=self.config.head_layer_indices,
+            use_cache=use_cache,
+        )
+        head_out = self.action_head_states(sequence, perturb=self.training and perturb_head_input)
+        if self.config.fp32_action_decoder:
+            # fp32 inputs and fp32 copies of the weights: the mean carries no bf16 rounding into the Gaussian's
+            # density, whose standard deviation of 0.1 resolves one bf16 step of a mean near 1.
+            decoder_in = head_out.float()
+            mean = self.action_decoder(decoder_in, domain_id)
+            if self.extra_action_decoder is not None:
+                mean = torch.cat([mean, _linears_at_input_dtype(self.extra_action_decoder, decoder_in)], dim=-1)
+        else:
+            mean = self.action_decoder(head_out, domain_id)
+            if self.extra_action_decoder is not None:
+                mean = torch.cat([mean, self.extra_action_decoder(head_out)], dim=-1)
+
+        # Built once every field is known: ModelOutput maps only the fields set at construction.
+        loss = sampled = log_probs = state_values = None
+        if self.value_head is not None:
+            # Detached, as RLinf's critic input is: the value loss trains the head alone, not the policy it scores.
+            state_values = self.value_head(head_out.mean(dim=1).detach()).squeeze(-1).float()
+        if actions is not None:
+            if actions.shape != mean.shape:
+                raise ValueError(f"Gem4Policy actions {tuple(actions.shape)} must match the chunk {tuple(mean.shape)}")
+            if action_mask is None:
+                action_mask = torch.ones(mean.shape[:2], dtype=torch.bool, device=mean.device)
+            loss = masked_l1(mean, actions, action_mask)
+            log_probs = self.action_distribution.log_prob(mean, actions)
+        elif sample:
+            sampled, log_probs = self.action_distribution.sample(mean, generator)
+        return Gem4PolicyOutput(
+            loss=loss,
+            mean_actions=mean,
+            sampled_actions=sampled,
+            log_probs=log_probs,
+            action_log_std=self.action_distribution.effective_log_std(),
+            state_values=state_values,
+        )
+
+    def encode_sequence(
+        self,
+        scene_image: torch.Tensor,
+        wrist_image: torch.Tensor,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor,
+        proprio: torch.Tensor,
+        domain_id: torch.Tensor,
+        wrist_mask: torch.Tensor | None = None,
+        *,
+        hidden_state_indices: tuple[int, ...],
+        use_cache: bool = False,
+    ) -> Gem4Sequence:
+        """Gemma's pass over the forward's observation inputs, keeping the hidden states at ``hidden_state_indices``.
+        Raises on a prompt not padded to ``prompt_max_len``."""
         config = self.config
         batch = domain_id.shape[0]
         if input_ids.shape != (batch, config.prompt_max_len):
@@ -176,9 +249,8 @@ class Gem4Policy(PreTrainedModel):
             attention_mask=torch.ones_like(layout_ids),
             position_ids=positions,
             use_cache=use_cache,
-            output_hidden_states=list(config.head_layer_indices),
+            output_hidden_states=list(hidden_state_indices),
         ).hidden_states
-        layers = [hidden_states[index] for index in config.head_layer_indices]
         task_mask = torch.cat(
             [
                 torch.ones(batch, 2 * config.num_image_tokens + 1, dtype=torch.bool, device=layout_ids.device),
@@ -186,58 +258,47 @@ class Gem4Policy(PreTrainedModel):
             ],
             dim=1,
         )
+        return Gem4Sequence(hidden_states=tuple(hidden_states), layout=layout, task_mask=task_mask)
+
+    def action_head_states(
+        self, sequence: Gem4Sequence, *, perturb: bool, contiguous_states: bool = False
+    ) -> torch.Tensor:
+        """The action head's output ``[B, action_chunk_len, hidden]``, which the action decoders read, from Gemma's
+        states at ``head_layer_indices``; ``perturb`` adds upstream's train-time noise to the head's all-zero input.
+        ``contiguous_states`` copies the action-query and soft-prompt slices before the head projects them, so the
+        output does not depend on whether the head's weights require grad: PyTorch's matmul folds a strided input one
+        way or another by that flag. Raises when ``sequence`` holds no state at a head layer."""
+        config = self.config
+        layers = [sequence.hidden_states[index] for index in config.head_layer_indices]
+        if any(layer is None for layer in layers):
+            raise ValueError(
+                f"Gem4Policy.action_head_states reads Gemma's hidden states {config.head_layer_indices}; encode the "
+                "sequence with them among its hidden_state_indices"
+            )
+        layout = sequence.layout
         head_input = torch.zeros(
-            batch,
+            layers[0].shape[0],
             config.action_chunk_len,
             config.action_dim * config.hidden_size,
             dtype=layers[0].dtype,
-            device=input_ids.device,
+            device=layers[0].device,
         )
-        if self.training and perturb_head_input:
+        if perturb:
             head_input = head_input + HEAD_INPUT_NOISE_STD * torch.randn_like(head_input)
-        head_out = self.action_head(
+        action_states = [h[:, layout.action] for h in layers]
+        soft_prompt_states = [h[:, layout.soft_prompt] for h in layers]
+        if contiguous_states:
+            action_states = [state.contiguous() for state in action_states]
+            soft_prompt_states = [state.contiguous() for state in soft_prompt_states]
+        return self.action_head(
             head_input,
-            action_states=[h[:, layout.action] for h in layers],
+            action_states=action_states,
             task_states=[
                 torch.cat([h[:, layout.scene], h[:, layout.wrist], h[:, layout.proprio], h[:, layout.prompt]], dim=1)
                 for h in layers
             ],
-            soft_prompt_states=[h[:, layout.soft_prompt] for h in layers],
-            task_mask=task_mask,
-        )
-        if config.fp32_action_decoder:
-            # fp32 inputs and fp32 copies of the weights: the mean carries no bf16 rounding into the Gaussian's
-            # density, whose standard deviation of 0.1 resolves one bf16 step of a mean near 1.
-            decoder_in = head_out.float()
-            mean = self.action_decoder(decoder_in, domain_id)
-            if self.extra_action_decoder is not None:
-                mean = torch.cat([mean, _linears_at_input_dtype(self.extra_action_decoder, decoder_in)], dim=-1)
-        else:
-            mean = self.action_decoder(head_out, domain_id)
-            if self.extra_action_decoder is not None:
-                mean = torch.cat([mean, self.extra_action_decoder(head_out)], dim=-1)
-
-        # Built once every field is known: ModelOutput maps only the fields set at construction.
-        loss = sampled = log_probs = state_values = None
-        if self.value_head is not None:
-            # Detached, as RLinf's critic input is: the value loss trains the head alone, not the policy it scores.
-            state_values = self.value_head(head_out.mean(dim=1).detach()).squeeze(-1).float()
-        if actions is not None:
-            if actions.shape != mean.shape:
-                raise ValueError(f"Gem4Policy actions {tuple(actions.shape)} must match the chunk {tuple(mean.shape)}")
-            if action_mask is None:
-                action_mask = torch.ones(mean.shape[:2], dtype=torch.bool, device=mean.device)
-            loss = masked_l1(mean, actions, action_mask)
-            log_probs = self.action_distribution.log_prob(mean, actions)
-        elif sample:
-            sampled, log_probs = self.action_distribution.sample(mean, generator)
-        return Gem4PolicyOutput(
-            loss=loss,
-            mean_actions=mean,
-            sampled_actions=sampled,
-            log_probs=log_probs,
-            action_log_std=self.action_distribution.effective_log_std(),
-            state_values=state_values,
+            soft_prompt_states=soft_prompt_states,
+            task_mask=sequence.task_mask,
         )
 
     @torch.no_grad()
@@ -295,7 +356,7 @@ class Gem4Policy(PreTrainedModel):
         layer = self.config.vision_feature_layer
         return self.vision_model(pixel_values=pixel_values, output_hidden_states=[layer]).hidden_states[layer]
 
-    def _layout_input_ids(self, prompt_input_ids: torch.Tensor) -> tuple[torch.Tensor, _Layout]:
+    def _layout_input_ids(self, prompt_input_ids: torch.Tensor) -> tuple[torch.Tensor, SequenceLayout]:
         """The placeholder ids around the prompt, and where each block sits."""
         config = self.config
         device = prompt_input_ids.device
@@ -324,7 +385,7 @@ class Gem4Policy(PreTrainedModel):
         prompt_start = 1 + soft + images
         wrist_start = prompt_start + config.prompt_max_len
         action_start = wrist_start + images + 1
-        layout = _Layout(
+        layout = SequenceLayout(
             soft_prompt=slice(1, 1 + soft),
             scene=slice(1 + soft, prompt_start),
             prompt=slice(prompt_start, wrist_start),
