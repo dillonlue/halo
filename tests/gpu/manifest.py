@@ -2483,6 +2483,18 @@ MANIFEST: dict[str, TestSpec] = {
         timeout=1500,
         launcher="python",
     ),
+    "trainers/other/test_flow_policy_fsdp2.py": TestSpec(
+        nproc=2,
+        markers=("gpu", "core", "2gpu"),
+        args_matrix=(
+            "--policy smolvla --precision frozen_trunk",
+            "--policy flow_expert --precision frozen_trunk",
+            "--policy smolvla --precision bf16",
+            "--policy flow_expert --precision bf16",
+        ),
+        timeout=900,
+        launcher="python",
+    ),
     "trainers/other/test_reward.py": TestSpec(
         nproc=2,
         markers=("gpu", "core", "2gpu", "qwen3"),
