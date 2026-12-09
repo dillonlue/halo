@@ -310,3 +310,47 @@ Densities are computed in fp32 whatever the policy's dtype (`gaussian_log_densit
 against `mean_actions` outside a sharded forward. `Gem4Config.fp32_action_decoder` runs the action decoders on fp32
 inputs and fp32 copies of their weights, which leaves the mean without bf16 rounding; it is off by default, as the
 release ran.
+
+### Flow-matching expert
+
+A LIBERO release also drives the shared [flow-matching expert](flow-expert.md), beside its regression head and
+Gaussian, which stay unchanged. `Gem4Policy.encode_sequence` runs the towers, projectors and Gemma once, and
+`action_head_states` runs the head over that sequence, so the regression forward and the expert read one encoding.
+`Gem4ConditioningAdapter` (`flow_expert.py`) hands the expert:
+
+- Gemma's hidden state `feature_layer` (0 is the embedding output) at the soft prompt, scene, prompt, wrist, proprio
+  and action-query positions, prompt padding masked, then, with `action_head_features`, the head's output, one token
+  per chunk step. Each token is scaled to unit RMS in fp32: the release's per-token RMS spans five orders of
+  magnitude at the embedding output.
+- The state twice. The backbone reads it under the release's statistics on the release's own domain row, as it was
+  fine-tuned (`proprio`). The expert reads it under the bounds of its training demonstrations (`expert_proprio`),
+  and denoises actions under them too. A LIBERO-Spatial state clips under LIBERO-Object's statistics, and the
+  expert's bounds cover both suites.
+
+The conditioning is the same whether or not the backbone trains: the head reads contiguous copies of Gemma's states
+and draws no input noise. `build_gem4_flow_observations` builds the tensors from LIBERO's shared payload, for a
+training row and a rollout decision alike.
+
+`Gem4LiberoFlowFamily` (`flow_libero.py`) is the `gem4` [LIBERO flow family](flow-expert.md#on-native-libero):
+
+- `build_policy` loads the release `model_name_or_path` names, a release directory or a Hub repo at
+  `model_revision`, frozen at the run dtype under `attn_implementation`. The expert reads the hidden state after the
+  last layer that computes its own keys and values (`num_hidden_layers - num_kv_shared_layers`, 15 of Gemma-4-E2B's
+  35) joined by the head's output, and normalizes with the train splits' `libero_demonstration_bounds`. On 800 steps
+  of LIBERO-Object windows that reading reached a held-out flow-matching loss of 0.139, against 0.19 to 0.21 for
+  layer 15 alone, layer 3 or layer 35. Every row runs on the release's domain row, 11 for LIBERO-Object's, the
+  LIBERO-Spatial demonstrations included.
+- `save_gem4_flow_expert` records the release (name, revision, sha256 of `model.pt`), its suite, domain row and
+  statistics, the read layer, whether the head's output joins, the sha256 of the tokenizer's state, the expert's
+  bounds, and the dtype and per-tower attention the release loaded with. It refuses a policy whose backbone trains.
+  `load_gem4_flow_expert` refuses, naming the keys, a release, tokenizer, dtype or attention the record does not
+  name. The family's `load` reloads the release the record names at its dtype and attention.
+- `Gem4FlowLiberoPolicy` binds the expert to native LIBERO on `LiberoFlowPolicyBase`. Its embodiment adds the action
+  path, the release's suite and domain row and the frame size to the shared conversion. `gem4_flow_libero_fingerprints`
+  hash the expert's files beside the release's identity, the inputs (tokenizer, read layer, head output, domain row,
+  embodiment) and both sets of statistics, and `gem4_flow_numerics` is the two towers' `flow_expert_numerics`.
+
+`examples/sft/libero/gem4-object-libero-flow.yaml` trains it over LIBERO-Object's release with `flow_family: gem4`.
+`tests/cpu/robotics/test_gem4_flow_expert.py` holds the adapter, the save and the refusals. `test_gem4_flow_libero.py`
+covers the binding, a stochastic decision rescored to ratio 1 through the update rows, and the script's SFT run on two
+suites, its resume and the rollout loader's reload.

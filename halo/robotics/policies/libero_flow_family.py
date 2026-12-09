@@ -88,9 +88,18 @@ class LiberoFlowFamilyBase(ABC):
         """COLLECTIVE under an FSDP2 wrap. Writes the trained expert, with its record, into ``directory`` and returns
         it; ``model_name`` and ``model_revision`` are what the backbone was loaded from."""
 
-    @abstractmethod
     def resolve(self, model: str | Path) -> Path:
-        """The directory ``model`` names, holding an expert of this family, without loading it."""
+        """The directory ``model`` names, holding an expert of this family, without loading it; raises when its record
+        is another family's."""
+        record_format = read_flow_expert_format(model)
+        if record_format != self.record_format:
+            raise ValueError(f"{model} holds a {record_format!r} flow expert, not a {self.record_format} one")
+        return Path(model)
+
+    @abstractmethod
+    def backbone_source(self, checkpoint_dir: str | Path) -> tuple[str, str | None]:
+        """The name and revision of the backbone the expert in ``checkpoint_dir`` was saved over, as its record names
+        them: what :meth:`save_expert` takes to save that expert again after an update."""
 
     @abstractmethod
     def load(

@@ -2,10 +2,12 @@
 Hub repo at a pinned revision, that holds the row, carries the q01/q99 bounds it normalized with in its config and
 saves its tokenizer beside its weights."""
 
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 
 import torch
+from huggingface_hub import snapshot_download
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from halo.config_validation import differs_from_default
@@ -26,6 +28,12 @@ from halo.robotics.policies.normalization import BoundsQ99
 def is_gem4_release(checkpoint: str) -> bool:
     """Whether ``checkpoint`` is the release's own directory (``meta.json`` and ``model.pt``)."""
     return all((Path(checkpoint) / name).is_file() for name in ("meta.json", "model.pt"))
+
+
+def resolve_gem4_release_dir(name: str, revision: str | None) -> str:
+    """The release directory ``name`` names: itself when it holds ``meta.json`` beside ``model.pt``, else the Hub
+    snapshot of that repo at ``revision``."""
+    return name if is_gem4_release(name) else snapshot_download(name, revision=revision)
 
 
 def gem4_bounds_blocks(action_bounds: BoundsQ99, proprio_bounds: BoundsQ99) -> dict:
@@ -127,17 +135,22 @@ def resolve_native_libero_release(checkpoint: str) -> LiberoRelease:
 
 
 def load_native_libero_gem4(
-    checkpoint: str, *, device: str, dtype: torch.dtype = torch.bfloat16
+    checkpoint: str,
+    *,
+    device: str,
+    dtype: torch.dtype = torch.bfloat16,
+    attn_implementation: str | Mapping[str, str] | None = None,
 ) -> tuple[Gem4Policy, LiberoRelease]:
-    """A LIBERO release as released, or a policy saved after an update of one, cast whole to ``dtype``, and the release
-    it runs as (:func:`resolve_native_libero_release`, checked before any weight loads). A release's config is given
-    its ``libero_release``, so every save of the policy carries it."""
+    """A LIBERO release as released, or a policy saved after an update of one, cast whole to ``dtype`` under
+    ``attn_implementation`` (one kernel, or one per tower), and the release it runs as
+    (:func:`resolve_native_libero_release`, checked before any weight loads). A release's config is given its
+    ``libero_release``, so every save of the policy carries it."""
     release = resolve_native_libero_release(checkpoint)
     if is_gem4_release(checkpoint):
-        model, _ = load_release(checkpoint, dtype=dtype, device=device)
+        model, _ = load_release(checkpoint, dtype=dtype, device=device, attn_implementation=attn_implementation)
         model.config.libero_release = libero_release_block(release)
     else:
-        model = load_saved_policy(checkpoint, dtype=dtype, device=device)
+        model = load_saved_policy(checkpoint, dtype=dtype, device=device, attn_implementation=attn_implementation)
     return model, release
 
 

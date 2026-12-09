@@ -323,10 +323,11 @@ def load_release(
     extra_action_dim: int = 0,
     dtype: torch.dtype = torch.bfloat16,
     device: str | torch.device = "cpu",
-    attn_implementation: str | None = None,
+    attn_implementation: str | Mapping[str, str] | None = None,
 ) -> tuple[Gem4Policy, dict]:
     """The release in ``release_dir`` (its ``meta.json`` and ``model.pt``) as a :class:`Gem4Policy` built on
-    ``device`` in ``dtype``, with its ``meta.json``. ``model.pt`` is memory-mapped, never read whole into host
+    ``device`` in ``dtype`` under ``attn_implementation`` (one kernel, or one per tower as ``{"text_config": ...,
+    "vision_config": ...}``), with its ``meta.json``. ``model.pt`` is memory-mapped, never read whole into host
     memory. Upstream casts its whole policy to the run dtype, buffers included, to train and to serve, so its weights
     learned Gemma's RoPE at frequencies rounded to that dtype; the same cast here, after finalization rebuilds those
     non-persistent buffers in fp32, reproduces them."""
@@ -348,7 +349,7 @@ def load_saved_policy(
     revision: str | None = None,
     dtype: torch.dtype = torch.bfloat16,
     device: str | torch.device = "cpu",
-    attn_implementation: str | None = None,
+    attn_implementation: str | Mapping[str, str] | None = None,
 ) -> Gem4Policy:
     """A :class:`Gem4Policy` that ``save_pretrained`` wrote, at ``revision`` of a Hub repo, cast whole to ``dtype``
     after finalization as :func:`load_release` casts: no checkpoint holds the RoPE frequencies the policy learned at,

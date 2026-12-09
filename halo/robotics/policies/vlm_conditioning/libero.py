@@ -24,7 +24,7 @@ from halo.robotics.policies.flow_expert.checkpoints import FLOW_HEADS_FILE, read
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.inference_numerics import flow_expert_numerics
-from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, read_flow_expert_format
+from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase
 from halo.robotics.policies.libero_policy import (
     LiberoFlowPolicyBase,
     build_libero_embodiment,
@@ -188,11 +188,9 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
     ) -> Path:
         return save_vlm_flow_expert(policy, directory, backbone_name=model_name, backbone_revision=model_revision)
 
-    def resolve(self, model: str | Path) -> Path:
-        record_format = read_flow_expert_format(model)
-        if record_format != self.record_format:
-            raise ValueError(f"{model} holds a {record_format!r} flow expert, not a {self.record_format} one")
-        return Path(model)
+    def backbone_source(self, checkpoint_dir: str | Path) -> tuple[str, str | None]:
+        backbone = read_flow_expert_record(checkpoint_dir, CONDITIONING_FORMAT)["backbone"]
+        return backbone["name"], backbone["revision"]
 
     def load(
         self, model: str | Path, *, device: str | torch.device, dtype: torch.dtype | None = None

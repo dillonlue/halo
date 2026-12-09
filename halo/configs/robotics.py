@@ -55,7 +55,10 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
 
     flow_family: str = field(
         default="vlm",
-        metadata={"help": "LIBERO flow family of the policy (LIBERO_FLOW_FAMILIES): vlm for Ministral 3 and Neso-4B."},
+        metadata={
+            "help": "LIBERO flow family of the policy (LIBERO_FLOW_FAMILIES): vlm for Ministral 3 and Neso-4B, gem4 "
+            "for GEM-4's LIBERO releases."
+        },
     )
 
     demonstration_store: str = field(

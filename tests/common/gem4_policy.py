@@ -12,6 +12,7 @@ from transformers.models.siglip.configuration_siglip import SiglipVisionConfig
 
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.gem4 import checkpoints as gem4_checkpoints
+from halo.robotics.policies.gem4 import flow_libero
 from halo.robotics.policies.gem4.config import Gem4Config
 from halo.robotics.policies.gem4.flow_expert import Gem4ConditioningAdapter, build_gem4_flow_policy
 from halo.robotics.policies.gem4.model import Gem4Policy
@@ -52,6 +53,21 @@ TINY_FLOW_ACTION_BOUNDS = BoundsQ99(
 )
 # The tiny Gemma's second hidden state: below the last head layer (4), so the head's reads differ from the adapter's.
 TINY_GEM4_FEATURE_LAYER = 2
+
+# The entries of the tiny release's meta.json a LIBERO binding reads.
+TINY_LIBERO_RELEASE_META = {
+    "cfg": {
+        "data": {"type": "libero_rlds", "dataset_name": "libero_object_no_noops", "unnorm_key": "s", "domain_id": 11}
+    },
+    "norm_stats": {
+        "s": {
+            "action": {
+                name: list(getattr(TINY_LIBERO_RELEASE.action_bounds, name)) for name in ("q01", "q99", "mask")
+            },
+            "proprio": {name: list(getattr(TINY_LIBERO_RELEASE.proprio_bounds, name)) for name in ("q01", "q99")},
+        }
+    },
+}
 
 
 def tiny_gem4_config(**overrides) -> Gem4Config:
@@ -201,6 +217,22 @@ def patch_tiny_release_loads(monkeypatch: pytest.MonkeyPatch, meta: dict) -> lis
         policy_loading, "load_gem4_tokenizer", lambda *_args, **_kwargs: word_level_tokenizer(PROMPT_WORDS)
     )
     return calls
+
+
+def patch_tiny_flow_release_loads(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """Every release load of the gem4 family: the seeded tiny release at the dtype and attention it asks for, and a
+    word-level tokenizer over the prompt template; returns each load's keyword arguments."""
+    loads = []
+
+    def load_release(_path, **kwargs):
+        loads.append(kwargs)
+        torch.manual_seed(0)
+        model = Gem4Policy._from_config(libero_tiny_gem4_config(), attn_implementation=kwargs["attn_implementation"])
+        return model.to(kwargs["dtype"]).eval(), TINY_LIBERO_RELEASE_META
+
+    monkeypatch.setattr(gem4_checkpoints, "load_release", load_release)
+    monkeypatch.setattr(flow_libero, "load_gem4_tokenizer", lambda *_a, **_k: word_level_tokenizer(PROMPT_WORDS))
+    return loads
 
 
 def tiny_gem4_flow_adapter(backbone: Gem4Policy, *, action_head_features: bool = False) -> Gem4ConditioningAdapter:

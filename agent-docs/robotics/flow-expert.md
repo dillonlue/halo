@@ -3,8 +3,8 @@
 GEM-4-VLA, Ministral 3 3B and Neso-4B have no flow-matching action head. `halo/robotics/policies/flow_expert/` gives
 each the same configurable conditional flow-matching expert, trained separately per backbone, behind the velocity
 interface [SmolVLA](smolvla.md) exposes. A conditioning adapter per backbone is the only model-specific part.
-Ministral 3 3B and Neso-4B share the [VLM conditioning adapter](vlm-conditioning.md); GEM-4 has none yet, and the
-tests below run a tiny backbone.
+Ministral 3 3B and Neso-4B share the [VLM conditioning adapter](vlm-conditioning.md), and GEM-4's LIBERO releases
+have [their own](README.md#flow-matching-expert); the tests below run a tiny backbone.
 
 ## The FlowPolicy interface
 
@@ -84,7 +84,10 @@ A backbone's adapter subclasses `ConditioningAdapterBase` (`conditioning.py`). I
 - `decode_actions(normalized_actions)` undoes the normalization the targets were trained in.
 
 `FlowExpertPolicy(config, backbone, adapter)` holds the backbone under `backbone.`, the expert under `expert.` and
-the [value head](#state-values) under `value_head.`.
+the [value head](#state-values) under `value_head.`. An adapter holds no parameter, so the expert, its feature and
+state projections included, is every parameter flow-matching SFT trains over the frozen backbone.
+`ACTION_EXPERT_MODULES` names it, `("expert",)`, as the modules an RL update's action-expert scope trains; the value
+head trains apart.
 Its forward takes the adapter's observation tensors by keyword. While no backbone parameter trains, the backbone
 runs without grad, and a conditioning encoded at sampling time stays valid for rescoring. While the backbone trains,
 a grad-enabled call refuses a conditioning whose `encoded_with_grad` is false. The recorded mode decides, not whether
@@ -143,11 +146,15 @@ A family is a `LiberoFlowFamilyBase` (`halo/robotics/policies/libero_flow_family
 - `build_policy`, a fresh expert over the named backbone, frozen, with its normalization;
 - `observations(policy, device=...)`, the one builder of the forward's observation tensors from LIBERO payload rows,
   and `action_normalizer`, which map training rows and rollout decisions alike;
-- `processing_class` and `save_expert` for training; `resolve(model)`, the saved expert's directory without a load,
-  `load(model, device=..., dtype=None)`, at the saved dtypes unless `dtype` casts every weight, `binding(model, policy,
-  checkpoint_dir, images, tensors)` and `numerics(policy, batch_size=...)` for rollouts and the Flow-SDE update.
+- `processing_class` and `save_expert` for training; `load(model, device=..., dtype=None)`, at the saved dtypes
+  unless `dtype` casts every weight, `binding(model, policy, checkpoint_dir, images, tensors)` and
+  `numerics(policy, batch_size=...)` for rollouts and the Flow-SDE update;
+- `backbone_source(checkpoint_dir)`, the backbone name and revision the saved expert's record names, which
+  `save_expert` takes to save it again after an RL update, so the next round loads it through `load`.
 
-`LIBERO_FLOW_FAMILIES` holds the [VLM family](vlm-conditioning.md#native-libero) (Ministral 3, Neso-4B).
+The base's `resolve(model)` gives the saved expert's directory without a load, refusing another family's record.
+`LIBERO_FLOW_FAMILIES` holds the [VLM family](vlm-conditioning.md#native-libero) (`vlm`: Ministral 3, Neso-4B) and
+[GEM-4's](README.md#flow-matching-expert) (`gem4`: its LIBERO releases).
 
 `scripts/training/libero_flow_sft.py` (`halo launch libero-flow-sft`) trains the family `flow_family` names on LIBERO
 demonstrations ([LIBERO demonstrations](demonstrations.md#libero-demonstrations)):
@@ -194,9 +201,6 @@ on the VLM family ([VLM conditioning → Training](vlm-conditioning.md#training)
 
 ## Limits
 
-- No GEM-4 adapter, and no rows, collator, loader or entry script, exists yet. The entry-script path
-  (`parse_script_args`, the script's seeding, the trainer's FSDP2 wrap under `torchrun`) lands with the first
-  consumer that has LIBERO data; the tests cover the trainer alone.
 - Noise and τ come from the global RNG, which every rank seeds alike, so data-parallel ranks draw the same noise
   and times for the same row index of their different batches, as lerobot does.
 - Activation checkpointing is not supported: the trainer raises under `gradient_checkpointing: true`.

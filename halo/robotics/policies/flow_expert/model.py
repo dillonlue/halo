@@ -7,6 +7,7 @@ conditioning."""
 import contextlib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import ClassVar
 
 import torch
 import torch.nn.functional as F
@@ -169,6 +170,9 @@ class FlowExpertPolicy(PreTrainedModel):
     # The loss is a mean over the kept targets; HF's token-count scaling would rescale it.
     accepts_loss_kwargs = False
     _no_split_modules = ["FlowExpertLayer"]
+    # What an RL update's action-expert scope trains: the expert, its feature and state projections included, which
+    # is every parameter flow-matching SFT trains over the frozen backbone; the value head is trained apart.
+    ACTION_EXPERT_MODULES: ClassVar[tuple[str, ...]] = ("expert",)
 
     def __init__(self, config: FlowExpertConfig, backbone: nn.Module, adapter: ConditioningAdapterBase):
         super().__init__(config)

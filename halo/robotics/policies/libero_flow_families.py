@@ -5,11 +5,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
+from halo.robotics.policies.gem4.flow_libero import Gem4LiberoFlowFamily
 from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, read_flow_expert_format
 from halo.robotics.policies.vlm_conditioning.libero import VlmLiberoFlowFamily
 
 LIBERO_FLOW_FAMILIES: Mapping[str, LiberoFlowFamilyBase] = MappingProxyType(
-    {family.name: family for family in (VlmLiberoFlowFamily(),)}
+    {family.name: family for family in (VlmLiberoFlowFamily(), Gem4LiberoFlowFamily())}
 )
 
 
