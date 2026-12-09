@@ -66,7 +66,9 @@ each unset one from the policy's one binding. Both `robot_policy_rl.py`, before 
 ones. The script keeps one update builder per binding, keyed by `(policy, action_expert, environment)`, and a test
 holds its keys to the table's. A flow policy on native LIBERO loads for its update through a `LiberoFlowLoading`:
 `load`, `resolve`, `numerics`, `binding` and `observations`, the functions its rollout worker loads it with.
-`SMOLVLA_LIBERO_LOADING` is SmolVLA's. A new combination trains once its binding row and its builder are registered.
+`SMOLVLA_LIBERO_LOADING` is SmolVLA's. GEM-4's regression head trains on RoboCasa and on native LIBERO: there the
+update loads the release, or a policy an update of one saved, through `load_native_libero_gem4`, and collates through
+the worker's `build_gem4_libero_batch`. A new combination trains once its binding row and its builder are registered.
 
 ## The policy update
 
@@ -469,7 +471,7 @@ Before any weight loads, the update refuses:
 - PPO under `truncation: bootstrap`: no Flow-SDE row values the observation a horizon cut a rollout on;
 - tensor, context, pipeline or expert parallelism: a Flow-SDE update runs data parallel only, under FSDP2.
 
-`tests/cpu/robotics/test_smolvla_rl_rounds.py` runs two rounds of a tiny SmolVLA, saved at the release's dtypes, on
+`tests/cpu/robotics/test_rl_rounds_lifecycle.py` runs two rounds of a tiny SmolVLA, saved at the release's dtypes, on
 the fake LIBERO server through `rl_rounds.py`, every stage in-process. Each update's first step logs `ratio` 1 and
 `rollout_gap` 0 exactly, and its weights move. Round 1 samples from round 0's saved update at the same numerics and
 the same dtypes, and its own update passes the same gate. A tiny policy saved in fp32, with its starting weights as

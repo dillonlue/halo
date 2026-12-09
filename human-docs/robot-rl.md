@@ -24,10 +24,10 @@ These combinations train today:
 |---|---|---|---|---|
 | SmolVLA | its own flow head | native LIBERO | Flow-SDE | `examples/rl/libero/smolvla-grpo.yaml`, `smolvla-ppo.yaml` |
 | GEM-4-VLA | regression head | RoboCasa | Gaussian | `examples/rl/robocasa/gem4-grpo.yaml`, `gem4-ppo.yaml` |
+| GEM-4-VLA | regression head | native LIBERO | Gaussian | `examples/rl/libero/gem4-grpo.yaml` |
 
 Any other combination stops before loading a model, with an error listing these. Ministral 3 and Neso with the shared
-flow expert, GEM-4-VLA's flow expert, and GEM-4-VLA's regression head on native LIBERO join this table with their
-bindings.
+flow expert and GEM-4-VLA's flow expert join this table with their bindings.
 
 ## SmolVLA on native LIBERO
 
@@ -81,6 +81,22 @@ in one dtype. `--nproc` above 1 runs the update data parallel under FSDP2. `smol
 beside the expert instead of comparing within groups, and continues a rollout its horizon cut from the critic's value
 where it stopped. Both recipes set `target_kl: 0.15`: an update whose approx KL to the rollouts' policy passes it ends
 there and saves, applying nothing past it.
+
+## GEM-4-VLA on native LIBERO
+
+A GEM-4-VLA LIBERO release samples its Gaussian at temperature 1. Freeze the cohort at that temperature, with the
+LIBERO servers above, and run the rounds from the release's directory:
+
+```bash
+halo run robocasa/build-cohort --name train --backend libero --scene-split libero_spatial --tasks $TASKS \
+    --episodes-per-task 1 --first-seed 1 --image-size 256 --executed-steps 8 --temperature 1 \
+    --sim-endpoints <urls> --out gem4-train.json
+halo run robocasa/rl-rounds --config examples/rl/libero/gem4-grpo.yaml --model <GEM-4-FT-libero-spatial dir> \
+    --out rl/gem4 --rounds 4 --cohort gem4-train.json --group-size 8 --collect-args "--sim-endpoints <urls>"
+```
+
+Each update saves the policy with the release's LIBERO row and statistics in its config, and the next round reloads
+it through the same native loader.
 
 ## GEM-4-VLA on RoboCasa
 

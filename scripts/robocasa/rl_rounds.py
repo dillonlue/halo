@@ -116,9 +116,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("RoboCasa rounds run --task episodes from a new seed each round; --cohort runs LIBERO's")
     if libero and args.cohort is None:
         parser.error("LIBERO rounds run a frozen --cohort, which pins each episode's start and sampler")
-    if args.binding.distribution != "gaussian" and args.action_std is not None:
-        parser.error("--action-std sets a Gaussian's exploration; a flow policy's is the cohort's Flow-SDE schedule")
-    args.round_0_std = _round_0_std(parser, args, recipe) if args.binding.distribution == "gaussian" else None
+    if libero and args.action_std is not None:
+        parser.error(
+            "--action-std sets the exploration of RoboCasa --task episodes; a LIBERO cohort freezes its sampler"
+        )
+    args.round_0_std = _round_0_std(parser, args, recipe) if not libero else None
     return args
 
 
@@ -142,7 +144,8 @@ def _episode_flags(args: argparse.Namespace, round_index: int) -> list[str]:
     """collect_rollouts.py's episodes and sampler for round ``round_index``: GEM-4's ``--task`` episodes from a new
     seed at temperature 1, or a LIBERO cohort with a flow policy's noise at a new seed."""
     if args.cohort is not None:
-        return [f"--cohort={args.cohort}", f"--seed={args.seed + round_index}"]
+        flow_noise = [f"--seed={args.seed + round_index}"] if args.binding.distribution == "flow_sde" else []
+        return [f"--cohort={args.cohort}", *flow_noise]
     return [
         f"--task={args.task}",
         f"--episodes={args.episodes}",

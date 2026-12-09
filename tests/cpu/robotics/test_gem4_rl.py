@@ -1454,7 +1454,7 @@ def test_collect_rollouts_samples_gem4_at_temperature_1_and_the_std_it_is_given(
 
 def _rounds_flags(tmp_path, recipe: str, *extra) -> list[str]:
     path = tmp_path / "recipe.yaml"
-    path.write_text(recipe)
+    path.write_text(f"environment: robocasa\n{recipe}")
     flags = ["--config", str(path), "--model", "m", "--out", str(tmp_path), "--task", "CloseFridge"]
     return [*flags, "--episodes", "1", "--group-size", "2", "--horizon", "10", *extra]
 

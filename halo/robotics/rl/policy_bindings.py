@@ -33,6 +33,7 @@ class RLPolicyBinding:
 
 RL_POLICY_BINDINGS = (
     RLPolicyBinding("gem4", "regression_head", "robocasa", "gaussian", "gem4"),
+    RLPolicyBinding("gem4", "regression_head", "libero", "gaussian", "gem4"),
     RLPolicyBinding("smolvla", "native_flow", "libero", "flow_sde", "smolvla"),
 )
 

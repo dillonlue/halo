@@ -1,6 +1,6 @@
-"""SmolVLA's synchronous Flow-SDE RL rounds on the fake LIBERO server, each stage in this process: rl_rounds.py collects
-grouped rollouts from a tiny checkpoint on a frozen cohort, robot_policy_rl.py updates it under GRPO and saves it, the
-next round collects from the saved policy, and a deterministic cohort evaluates each round's update."""
+"""Synchronous RL rounds on the fake LIBERO server, each stage in this process: rl_rounds.py collects grouped rollouts
+from a tiny checkpoint on a frozen cohort, robot_policy_rl.py updates it and saves it, and the next round collects from
+the saved policy: SmolVLA's Flow-SDE, with a deterministic cohort evaluating each update, and GEM-4's Gaussian."""
 
 import contextlib
 import io
@@ -28,11 +28,18 @@ from halo.robotics.rl.flow_update_rows import flow_bootstrap_row, read_flow_trac
 from halo.robotics.rl.policy_bindings import RL_POLICY_BINDINGS
 from halo.robotics.rollouts import policy_loading
 from halo.robotics.rollouts.policy_workers import build_flow_sampling
-from tests.common.gem4_policy import build_tiny_robocasa_gem4
+from tests.common.gem4_policy import (
+    PROMPT_WORDS,
+    build_tiny_robocasa_gem4,
+    patch_tiny_release_loads,
+    write_release_dir,
+)
 from tests.common.gem4_rollouts import write_recorded_rollouts
 from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.simulator_servers import LIBERO_FAKE
 from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_tiny_libero_smolvla
+from tests.common.tiny_models import word_level_tokenizer
+from tests.cpu.robotics.test_gem4_native_libero import FAKE_TASK, SPATIAL_META
 
 ROUNDS = load_script_module("scripts/robocasa/rl_rounds.py")
 COLLECT = load_script_module("scripts/robocasa/collect_rollouts.py")
@@ -280,13 +287,21 @@ _RL_RECIPES = sorted(
 
 
 @pytest.mark.parametrize("recipe", _RL_RECIPES, ids=[path.stem for path in _RL_RECIPES])
-def test_every_shipped_rl_recipe_passes_every_check_up_to_training(rounds, gem4_store, tmp_path, recipe):
+def test_every_shipped_rl_recipe_passes_every_check_up_to_training(
+    rounds, gem4_store, gem4_libero_rounds, monkeypatch, tmp_path, recipe
+):
     """Each recipe, on a tiny policy of its binding and rollouts that policy recorded, through the entry's parsing,
     the update's construction-time refusals and the trainer's, stopping where training would start. Ties are kept,
     since the tiny rollouts all earn one reward."""
     fields = yaml.safe_load(recipe.read_text())
     policy = fields.get("policy", RobotPolicyRLScriptArguments.policy)
-    model, store = (rounds.start, rounds.out / "round-0" / "rollouts") if policy == "smolvla" else gem4_store
+    if policy == "smolvla":
+        model, store = rounds.start, rounds.out / "round-0" / "rollouts"
+    elif fields.get("environment") == "libero":
+        _patch_tiny_gem4_release(monkeypatch)
+        model, store = gem4_libero_rounds[0], gem4_libero_rounds[1] / "round-0" / "rollouts"
+    else:
+        model, store = gem4_store
     argv = [str(recipe), f"--model_name_or_path={model}", f"--rollout_store={store}", f"--output_dir={tmp_path}"]
     argv += ["--use_cpu=true", "--report_to=none", "--dataloader_num_workers=0"]
     if fields["advantage_estimator"] == "group":
@@ -294,6 +309,81 @@ def test_every_shipped_rl_recipe_passes_every_check_up_to_training(rounds, gem4_
     with mock.patch.object(UPDATE, "run_trainer") as run_trainer:
         _update(argv)
     assert run_trainer.called
+
+
+GEM4_LIBERO_RECIPE = """\
+environment: libero
+model_name_or_path: set-by-the-rounds
+rollout_store: set-by-the-rounds
+reward_weights:
+  action_smoothness: 1.0
+advantage_estimator: group
+per_device_train_batch_size: 8
+num_train_epochs: 1
+learning_rate: 1.0e-3
+lr_scheduler_type: constant
+save_strategy: epoch
+save_only_model: true
+logging_steps: 1
+use_cpu: true
+dataloader_pin_memory: false
+report_to: none
+"""
+
+
+def _patch_tiny_gem4_release(patch) -> None:
+    """Every load of the GEM-4 LIBERO release, the update's included, a tiny one with a word-level tokenizer."""
+    patch_tiny_release_loads(patch, SPATIAL_META)
+    patch.setattr(UPDATE, "load_gem4_tokenizer", lambda *_args, **_kwargs: word_level_tokenizer(PROMPT_WORDS))
+
+
+@pytest.fixture(scope="module")
+def gem4_libero_rounds(tmp_path_factory) -> tuple[Path, Path, list[dict]]:
+    """Two GRPO rounds of a tiny GEM-4 LIBERO release at temperature 1 on a frozen cohort: the release, the rounds'
+    directory and their records."""
+    root = tmp_path_factory.mktemp("gem4-libero-rounds")
+    release = write_release_dir(root / "release", SPATIAL_META)
+    recipe, out = root / "gem4-libero-grpo.yaml", root / "rounds"
+    recipe.write_text(GEM4_LIBERO_RECIPE)
+    with pytest.MonkeyPatch.context() as patch, LIBERO_FAKE.running() as url:
+        _patch_tiny_gem4_release(patch)
+        patch.setattr(ROUNDS, "_run", _in_process)
+        flags = ["--name", "gem4", "--backend", "libero", "--tasks", FAKE_TASK, "--scene-split", "libero_spatial"]
+        flags += ["--episodes-per-task", "2", "--first-seed", "0", "--image-size", "32", "--temperature", "1"]
+        flags += ["--executed-steps", "1", "--sim-endpoints", url, "--out", str(root / "cohort.json")]
+        assert BUILD.main(flags) == 0
+        flags = ["--config", str(recipe), "--model", str(release), "--out", str(out), "--rounds", "2"]
+        flags += ["--cohort", str(root / "cohort.json"), "--group-size", str(GROUP)]
+        assert ROUNDS.main([*flags, "--collect-args", f"--sim-endpoints {url} --device cpu"]) == 0
+    return release, out, [json.loads(line) for line in (out / "rounds.jsonl").read_text().splitlines()]
+
+
+def test_gem4_s_gaussian_rounds_on_native_libero_reload_each_update_through_the_native_loader(gem4_libero_rounds):
+    """Each update's first step scores the draws at ratio 1, and round 1 samples from round 0's save, which the native
+    loader reloads on the release's row and statistics."""
+    release, out, records = gem4_libero_rounds
+    assert [record["sampled_from"] for record in records] == [str(release), records[0]["policy"]]
+    fingerprints = []
+    for round_index, record in enumerate(records):
+        trajectories = list(TrajectoryStore(out / f"round-{round_index}" / "rollouts"))
+        assert {d.output.trace_kind for t in trajectories for d in t.decisions} == {"gaussian"}
+        fingerprints.append({d.output.fingerprints for t in trajectories for d in t.decisions})
+        first = _first_step(Path(record["policy"]))
+        assert first["ratio"] == 1.0 and first["rollout_gap"] == 0.0
+    assert len(fingerprints[0]) == len(fingerprints[1]) == 1 and fingerprints[0] != fingerprints[1]
+
+
+def test_gem4_s_native_libero_update_refuses_a_revision_before_loading_weights(
+    gem4_libero_rounds, monkeypatch, tmp_path
+):
+    release, out, _ = gem4_libero_rounds
+    loads = patch_tiny_release_loads(monkeypatch, SPATIAL_META)
+    recipe = tmp_path / "gem4-libero-grpo.yaml"
+    recipe.write_text(GEM4_LIBERO_RECIPE)
+    argv = [str(recipe), f"--model_name_or_path={release}", f"--rollout_store={out / 'round-0' / 'rollouts'}"]
+    with pytest.raises(ValueError, match="model_revision 'abc123' pins a Hub commit"):
+        _update([*argv, f"--output_dir={tmp_path / 'update'}", "--model_revision=abc123"])
+    assert loads == [], "the release loaded before the refusal"
 
 
 def _update_round_0(rounds: _Rounds, output_dir: Path, *overrides: str, model=None, patches=()) -> None:
@@ -476,17 +566,26 @@ def test_smolvla_rounds_seed_each_collection_anew_and_every_evaluation_alike(mon
     ("extra", "recipe", "match"),
     [
         (("--task", "pick_up_the_milk", "--episodes", "1", "--horizon", "10"), RECIPE, "run a frozen --cohort"),
-        (("--cohort", "sde.json", "--action-std", "0.2"), RECIPE, "--action-std sets a Gaussian's exploration"),
+        (("--cohort", "sde.json", "--action-std", "0.2"), RECIPE, "a LIBERO cohort freezes its sampler"),
         (("--cohort", "sde.json", "--episodes", "2"), RECIPE, "drop --episodes and --horizon"),
         (("--cohort", "sde.json"), "policy: ministral\n", "no RL binding trains policy=ministral"),
-        (("--cohort", "sde.json"), "policy: gem4\n", "--cohort runs LIBERO's"),
+        (("--cohort", "sde.json"), "environment: robocasa\n", "--cohort runs LIBERO's"),
+        (("--cohort", "sde.json"), "policy: gem4\n", "policy=gem4 matches 2 RL bindings"),
         (
             ("--cohort", "sde.json"),
             "policy: smolvla\naction_expert: flow_expert\n",
             "no RL binding trains policy=smolvla, action_expert=flow_expert",
         ),
     ],
-    ids=["no-cohort", "action-std", "cohort-with-episodes", "unbound-policy", "gem4-cohort", "unbound-expert"],
+    ids=[
+        "no-cohort",
+        "action-std",
+        "cohort-with-episodes",
+        "unbound-policy",
+        "robocasa-cohort",
+        "gem4-of-two",
+        "unbound-expert",
+    ],
 )
 def test_smolvla_rounds_refuse_what_their_collection_cannot_run(tmp_path, capsys, extra, recipe, match):
     path = tmp_path / "recipe.yaml"

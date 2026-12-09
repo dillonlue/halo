@@ -4,6 +4,7 @@ RoboCasa, or a flow policy's Flow-SDE on native LIBERO, as the RL binding of the
 what the worker saw, from the policy and at the numerics it was sampled with, and scored against its recorded
 log-densities through the policy's evaluator, with group-relative advantages or GAE over a value head."""
 
+import functools
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -33,11 +34,13 @@ from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_blocks,
     gem4_bounds_from_blocks,
     load_gem4_tokenizer,
+    load_native_libero_gem4,
     load_robocasa_gem4,
     resolve_gem4_revision,
 )
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.gem4.processing import Gem4Rows
+from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, build_gem4_libero_batch
+from halo.robotics.policies.gem4.processing import Gem4Rows, build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.rl.episode_rewards import episode_reward
@@ -266,17 +269,56 @@ class _PolicyUpdate:
     reference_model: nn.Module | None = None
 
 
-def _gem4_update(
-    binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
-) -> _PolicyUpdate:
-    """GEM-4-VLA's Gaussian update on RoboCasa: the checkpoint at the training dtype, holding the standard deviation,
-    bounds and decoder precision the rollouts were sampled with."""
+def _reject_flow_settings(args: RobotPolicyRLScriptArguments) -> None:
+    """Raises on the settings only a flow policy's update reads."""
     if args.reference_model_name_or_path is not None:
         raise ValueError(
             "reference_model_name_or_path names a frozen reference for kl_coef, which GEM-4 has no KL for"
         )
     if args.trainable_scope is not None:
         raise ValueError("trainable_scope picks what a flow policy's update trains; GEM-4's trains its whole policy")
+
+
+def _gem4_gaussian_update(
+    args, config, context, trajectories, model: Gem4Policy, tokenizer, bounds, bind, build_batch
+) -> _PolicyUpdate:
+    """GEM-4-VLA's Gaussian update on ``model`` as loaded, holding the standard deviation and decoder precision the
+    rollouts were sampled with: ``bind(fingerprints)`` is the binding the rollouts were prepared through, ``bounds``
+    its action and proprio bounds, and ``build_batch`` the worker's batch builder."""
+    if config.advantage_estimator == "value" and model.value_head is None:
+        model.attach_value_head()
+    elif config.advantage_estimator == "group" and model.value_head is not None:
+        # A PPO round's head has no loss under GRPO; frozen, it carries no gradient a shard group would wait on.
+        model.value_head.requires_grad_(False)
+    _hold_sampled_std(model, config, trajectories, resumed=context.policy_from_checkpoint)
+    _apply_sampled_decoder_precision(trajectories, model)
+    fingerprints = gem4_fingerprints(model, tokenizer, *bounds)
+    policy = bind(fingerprints)
+    _verify_sampling_policy(
+        config,
+        trajectories,
+        None if context.resume_checkpoint is not None else fingerprints,
+        gem4_numerics(model, batch_size=config.per_device_train_batch_size),
+    )
+    rows, bootstrap_rows = _update_rows(args, config, trajectories, policy)
+    collator = Gem4UpdateCollator(
+        tokenizer,
+        model.config.prompt_max_len,
+        batch_size=config.per_device_train_batch_size,
+        scored_dims=bounds[0].varying_dims if config.mask_constant_action_dims else None,
+        build_batch=build_batch,
+    )
+    return _PolicyUpdate(
+        model, Gem4Rows(rows), bootstrap_rows, collator, Gem4GaussianEvaluator(), processing_class=tokenizer
+    )
+
+
+def _gem4_update(
+    binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
+) -> _PolicyUpdate:
+    """GEM-4-VLA's Gaussian update on RoboCasa: the checkpoint at the training dtype, on the bounds the store was
+    sampled with, which it carries from then on."""
+    _reject_flow_settings(args)
     revision = resolve_gem4_revision(model_config, from_checkpoint=context.policy_from_checkpoint)
     model = load_robocasa_gem4(
         context.model_source,
@@ -285,12 +327,6 @@ def _gem4_update(
         revision=revision,
         attn_implementation=model_config.attn_implementation,
     )
-    if config.advantage_estimator == "value" and model.value_head is None:
-        model.attach_value_head()
-    elif config.advantage_estimator == "group" and model.value_head is not None:
-        # A PPO round's head has no loss under GRPO; frozen, it carries no gradient a shard group would wait on.
-        model.value_head.requires_grad_(False)
-    _hold_sampled_std(model, config, trajectories, resumed=context.policy_from_checkpoint)
     sampled_with = read_gem4_bounds(store.root / GEM4_BOUNDS_FILE)
     carried = model.config.robocasa_bounds
     if carried is not None and gem4_bounds_from_blocks(carried) != sampled_with:
@@ -298,31 +334,45 @@ def _gem4_update(
             f"{args.rollout_store} was sampled with other bounds than {model_config.model_name_or_path} carries"
         )
     model.config.robocasa_bounds = gem4_bounds_blocks(*sampled_with)
-    policy = Gem4RobotPolicy(
-        f"gem4:{model_config.model_name_or_path}",
-        store.images,
-        action_bounds=sampled_with[0],
-        proprio_bounds=sampled_with[1],
-    )
+
+    def bind(_fingerprints):
+        return Gem4RobotPolicy(
+            f"gem4:{model_config.model_name_or_path}",
+            store.images,
+            action_bounds=sampled_with[0],
+            proprio_bounds=sampled_with[1],
+        )
+
     tokenizer = load_gem4_tokenizer(context.model_source, revision=revision)
-    _apply_sampled_decoder_precision(trajectories, model)
-    resumed = context.resume_checkpoint is not None
-    _verify_sampling_policy(
-        config,
-        trajectories,
-        None if resumed else gem4_fingerprints(model, tokenizer, *sampled_with),
-        gem4_numerics(model, batch_size=config.per_device_train_batch_size),
+    return _gem4_gaussian_update(
+        args, config, context, trajectories, model, tokenizer, sampled_with, bind, build_gem4_batch
     )
-    rows, bootstrap_rows = _update_rows(args, config, trajectories, policy)
-    collator = Gem4UpdateCollator(
-        tokenizer,
-        model.config.prompt_max_len,
-        batch_size=config.per_device_train_batch_size,
-        scored_dims=sampled_with[0].varying_dims if config.mask_constant_action_dims else None,
-    )
-    return _PolicyUpdate(
-        model, Gem4Rows(rows), bootstrap_rows, collator, Gem4GaussianEvaluator(), processing_class=tokenizer
-    )
+
+
+def _gem4_libero_update(
+    binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
+) -> _PolicyUpdate:
+    """GEM-4-VLA's Gaussian update on native LIBERO: a LIBERO release, or a policy an update of one saved, at the
+    training dtype, on the release's row and statistics its config carries into every save. Raises, before any weight
+    loads, on a ``model_revision``: both load from a local directory as it is."""
+    _reject_flow_settings(args)
+    revision = resolve_gem4_revision(model_config, from_checkpoint=context.policy_from_checkpoint)
+    if revision is not None:
+        raise ValueError(
+            f"model_revision {revision!r} pins a Hub commit, and GEM-4 on native LIBERO loads a release's directory, "
+            "or a policy an update of one saved, as it is: drop model_revision"
+        )
+    model, release = load_native_libero_gem4(context.model_source, device=device, dtype=resolve_training_dtype(config))
+
+    def bind(fingerprints):
+        return Gem4NativeLiberoPolicy(
+            f"gem4:{model_config.model_name_or_path}", store.images, release=release, fingerprints=fingerprints
+        )
+
+    tokenizer = load_gem4_tokenizer(context.model_source, revision=revision)
+    bounds = (release.action_bounds, release.proprio_bounds)
+    build_batch = functools.partial(build_gem4_libero_batch, release=release)
+    return _gem4_gaussian_update(args, config, context, trajectories, model, tokenizer, bounds, bind, build_batch)
 
 
 def _recorded_schedule(trajectories) -> FlowSdeSchedule:
@@ -455,6 +505,7 @@ def _libero_flow_update(
 # One update builder per RL binding, by its (policy, action_expert, environment); the keys are RL_POLICY_BINDINGS'.
 _UPDATE_BUILDERS = {
     ("gem4", "regression_head", "robocasa"): _gem4_update,
+    ("gem4", "regression_head", "libero"): _gem4_libero_update,
     ("smolvla", "native_flow", "libero"): _libero_flow_update,
 }
 
