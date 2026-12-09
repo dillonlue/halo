@@ -12,31 +12,34 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
-import torch.nn.functional as F
-import torchvision.transforms as T
 from PIL import Image
-from torchvision.transforms import InterpolationMode
 
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.frames import orient_frame
+from halo.robotics.libero import libero_gripper_command
 from halo.robotics.policies.gem4.libero import (
     LIBERO_OBJECT_BASE_POSITION,
-    LiberoRelease,
-    libero_gripper_command,
+    Gem4LiberoPolicy,
     libero_instruction,
     libero_proprio,
     libero_to_panda_omron,
 )
-from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import BoundsQ99, denormalize
 from halo.robotics.policies.gem4.processing import build_gem4_batch, preprocess_frames
+from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_ACTION_NORMALIZED, panda_omron_proprio, quat_to_axis_angle
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
-from halo.robotics.rollouts import policy_loading
 from halo.robotics.rollouts.policy_loading import load_gem4_libero_policy, write_gem4_bounds
-from tests.common.gem4_policy import PROMPT_WORDS, build_tiny_robocasa_gem4, libero_tiny_gem4_config
+from tests.common.gem4_libero_evaluation import upstream_eval_pixels, upstream_gripper_command, upstream_pixels
+from tests.common.gem4_policy import (
+    PROMPT_WORDS,
+    build_tiny_robocasa_gem4,
+    libero_tiny_gem4_config,
+    patch_tiny_release_loads,
+    write_release_dir,
+)
 from tests.common.gem4_rollouts import build_rollout_source
 from tests.common.repo import load_script_module
 from tests.common.robot_episodes import build_policy_rollout
@@ -47,6 +50,7 @@ SCRIPT = load_script_module("scripts/robocasa/collect_rollouts.py")
 RELEASE_META = {
     "cfg": {
         "data": {
+            "type": "libero_rlds",
             "dataset_name": "libero_object_no_noops",
             "unnorm_key": "libero_object_no_noops",
             "domain_id": 11,
@@ -146,56 +150,15 @@ def _quat_mul(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     )
 
 
-def _upstream_gripper(gripper: np.ndarray) -> np.ndarray:
-    """vla_project XVLAAdapterPolicy's native gripper command, transcribed."""
-    binary = np.sign(2.0 * gripper - 1.0)
-    return -np.where(binary == 0, -1.0, binary)
-
-
-def _upstream_pixels(frame: np.ndarray) -> torch.Tensor:
-    """vla_project XVLAAdapterPolicy._np_image_to_chw of a frame as given, transcribed."""
-    pixels = torch.from_numpy(frame.copy()).permute(2, 0, 1).float() / 255.0
-    if pixels.shape[1:] != (224, 224):
-        pixels = F.interpolate(pixels[None], size=(224, 224), mode="bicubic", antialias=True)[0].clamp(0.0, 1.0)
-    transform = T.Compose(
-        [
-            T.Resize(248, interpolation=InterpolationMode.BICUBIC, antialias=True),
-            T.CenterCrop(224),
-            T.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
-        ]
-    )
-    return transform(pixels)
-
-
-def _upstream_eval_pixels(rendered: np.ndarray) -> torch.Tensor:
-    """vla_project LIBEROSimRobot's 180-degree rotation of a rendered frame, then XVLAAdapterPolicy._np_image_to_chw."""
-    return _upstream_pixels(rendered[::-1, ::-1])
-
-
 @pytest.fixture
 def release_dir(tmp_path):
-    directory = tmp_path / "release"
-    directory.mkdir()
-    (directory / "meta.json").write_text(json.dumps(RELEASE_META))
-    (directory / "model.pt").write_bytes(b"")
-    return directory
+    return write_release_dir(tmp_path / "release", RELEASE_META)
 
 
 @pytest.fixture
 def release_loads(monkeypatch):
     """Every load of the release's weights, each a tiny model of its shapes; the list of their keyword arguments."""
-    calls = []
-
-    def fake_load_release(path, **kwargs):
-        calls.append(kwargs)
-        torch.manual_seed(0)
-        return Gem4Policy(libero_tiny_gem4_config()).eval(), RELEASE_META
-
-    monkeypatch.setattr(policy_loading, "load_release", fake_load_release)
-    monkeypatch.setattr(
-        policy_loading, "load_gem4_tokenizer", lambda *_args, **_kwargs: word_level_tokenizer(PROMPT_WORDS)
-    )
-    return calls
+    return patch_tiny_release_loads(monkeypatch, RELEASE_META)
 
 
 @pytest.fixture
@@ -242,8 +205,10 @@ def test_the_release_runs_ungrown_on_its_own_domain_and_statistics(loaded, tmp_p
         load_gem4_libero_policy(str(fine_tune), policy.images, device="cpu", scene_orientation="mirror")
     other_suite = json.loads(json.dumps(RELEASE_META))
     other_suite["cfg"]["data"]["dataset_name"] = "libero_spatial_no_noops"
+    spatial = LiberoRelease.from_meta(other_suite)
+    assert spatial.suite == "libero_spatial"
     with pytest.raises(ValueError, match="floor arena"):
-        LiberoRelease.from_meta(other_suite)
+        Gem4LiberoPolicy("gem4:spatial", policy.images, release=spatial, scene_orientation="mirror")
 
 
 def test_the_mean_chunk_denormalizes_with_the_release_statistics(loaded):
@@ -284,11 +249,11 @@ def test_the_chunk_runs_unrotated_with_the_base_held_whatever_the_base_pose(load
 def test_the_gripper_command_is_upstream_s():
     outputs = np.array([1.3, 1.0, 0.9, 0.51, 0.5, 0.49, 0.0, -0.2], dtype=np.float32)
     commands = libero_gripper_command(torch.from_numpy(outputs)).numpy()
-    np.testing.assert_array_equal(commands, _upstream_gripper(outputs))
+    np.testing.assert_array_equal(commands, upstream_gripper_command(outputs))
     np.testing.assert_array_equal(commands[[1, 4, 6]], [-1.0, 1.0, 1.0])
     actions = torch.zeros(len(outputs), 7, dtype=torch.float64)
     actions[:, 6] = torch.from_numpy(outputs.astype(np.float64))
-    np.testing.assert_array_equal(libero_to_panda_omron(actions)[:, 6].numpy(), _upstream_gripper(outputs))
+    np.testing.assert_array_equal(libero_to_panda_omron(actions)[:, 6].numpy(), upstream_gripper_command(outputs))
     with pytest.raises(ValueError, match="7-D"):
         libero_to_panda_omron(torch.zeros(2, 12))
 
@@ -343,9 +308,9 @@ def test_mirroring_a_stored_frame_reproduces_libero_s_rotated_render(tmp_path):
     payload["frame_orientations"] = {"scene_image": "raw", "wrist_image": "mirror"}
     prompt_max_len = libero_tiny_gem4_config().prompt_max_len
     batch = build_gem4_batch(word_level_tokenizer(PROMPT_WORDS), [payload], prompt_max_len)
-    torch.testing.assert_close(batch["wrist_image"][0], _upstream_eval_pixels(rendered), rtol=0, atol=1e-6)
+    torch.testing.assert_close(batch["wrist_image"][0], upstream_eval_pixels(rendered), rtol=0, atol=1e-6)
     torch.testing.assert_close(
-        batch["scene_image"][0], _upstream_eval_pixels(np.ascontiguousarray(rendered[::-1, ::-1])), rtol=0, atol=1e-6
+        batch["scene_image"][0], upstream_eval_pixels(np.ascontiguousarray(rendered[::-1, ::-1])), rtol=0, atol=1e-6
     )
     with pytest.raises(ValueError, match="frame sizes"):
         build_gem4_batch(
@@ -371,9 +336,9 @@ def test_the_adapter_s_payload_turns_and_resizes_its_frames_as_upstream(load_ada
     scene = stored["scene_image"]
     turned = {"mirror": scene[:, ::-1], "none": scene, "raw": scene[::-1]}
     assert not any(np.array_equal(turned[orientation], turned[other]) for other in set(turned) - {orientation})
-    torch.testing.assert_close(decoded["scene_image"][0], _upstream_pixels(turned[orientation]), rtol=0, atol=1e-6)
+    torch.testing.assert_close(decoded["scene_image"][0], upstream_pixels(turned[orientation]), rtol=0, atol=1e-6)
     rendered_wrist = stored["wrist_image"][::-1]
-    torch.testing.assert_close(decoded["wrist_image"][0], _upstream_eval_pixels(rendered_wrist), rtol=0, atol=1e-6)
+    torch.testing.assert_close(decoded["wrist_image"][0], upstream_eval_pixels(rendered_wrist), rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize("size", [256, 224])
@@ -381,7 +346,7 @@ def test_frames_resize_to_224_first_as_upstream_evaluates(size):
     rendered = np.random.default_rng(1).integers(0, 256, size=(size, size, 3), dtype=np.uint8)
     stored = np.ascontiguousarray(rendered[::-1, ::-1])
     pixels = preprocess_frames(torch.from_numpy(stored)[None], frame_size=224)[0]
-    torch.testing.assert_close(pixels, _upstream_eval_pixels(rendered), rtol=0, atol=1e-6)
+    torch.testing.assert_close(pixels, upstream_eval_pixels(rendered), rtol=0, atol=1e-6)
     direct = preprocess_frames(torch.from_numpy(stored)[None])[0]
     if size == 224:
         assert torch.equal(pixels, direct)
@@ -496,9 +461,14 @@ def test_collect_rollouts_refuses_feedback_gem4_does_not_read_before_loading(
             SCRIPT.main(argv)
 
 
+def _policy_class(args):
+    return SCRIPT._resolve_policy_class(args, SCRIPT._resolve_backend(args, None))
+
+
 def _reject(argv):
     args = SCRIPT.parse_args(argv)
-    SCRIPT._reject_gem4_flags(args, SCRIPT._episode_specs(args, None), SCRIPT._rollout_settings(args, None))
+    specs, settings = SCRIPT._episode_specs(args, None), SCRIPT._rollout_settings(args, None)
+    SCRIPT._reject_gem4_flags(args, _policy_class(args), specs, settings)
 
 
 def test_collect_rollouts_accepts_the_release_at_temperature_0_and_refuses_misplaced_flags(release_dir, tmp_path):
@@ -579,8 +549,11 @@ def test_collect_rollouts_records_the_adapter_orientation_and_camera_its_flags_a
     ``embodiment_adapter`` record every rollout's provenance copies, so two runs on different orientations or cameras
     are told apart."""
     args = SCRIPT.parse_args(_gem4_argv(adapter, release_dir, tmp_path, *extra))
-    policy, _ = SCRIPT._policy(args, TrajectoryStore(args.store), SCRIPT._rollout_settings(args, None).sampling)
-    assert type(policy) is SCRIPT._resolve_policy_class(args)
+    policy_class = _policy_class(args)
+    policy, _ = SCRIPT._policy(
+        args, policy_class, TrajectoryStore(args.store), SCRIPT._rollout_settings(args, None).sampling
+    )
+    assert type(policy) is policy_class
     assert policy.embodiment_adapter == recorded
     if adapter == "libero":
         assert policy.scene_orientation == recorded["scene_orientation"]

@@ -1,10 +1,11 @@
 #!/usr/bin/env python
 """Run closed-loop RoboCasa365 or native LIBERO episodes with one policy and store them as policy_rollout trajectories.
 
-Launches ``--sim-workers`` servers of the policy's simulator with ``--sim-python`` (the simulator environment's
-interpreter): halo-robocasa for chat and GEM-4 policies, halo-libero for SmolVLA. Loads the policy on ``--device``,
-runs seeded ``--task`` episodes or a frozen ``--cohort`` on its own simulator and settings, and writes each to
-``--store``. Prints one JSON line per episode and a summary with success and throughput."""
+Runs on the simulator a frozen ``--cohort`` was frozen against, or the one serving ``--scene-split`` for seeded
+``--task`` episodes: halo-robocasa for RoboCasa's splits, halo-libero for LIBERO's suites. Launches ``--sim-workers``
+of its servers with ``--sim-python`` (the simulator environment's interpreter), loads the policy's binding to that
+simulator on ``--device`` (chat and GEM-4 on RoboCasa, SmolVLA and GEM-4's LIBERO releases on LIBERO), and writes each
+episode to ``--store``. Prints one JSON line per episode and a summary with success and throughput."""
 
 import argparse
 import asyncio
@@ -24,22 +25,24 @@ from halo.robotics.feedback.feedback_workers import (
     build_feedback_hook,
 )
 from halo.robotics.frames import FrameOrientation
-from halo.robotics.libero import LIBERO_BACKEND, LIBERO_FRAME_ORIENTATION
+from halo.robotics.libero import LIBERO_FRAME_ORIENTATION, LIBERO_SCENE_CAMERA
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion
 from halo.robotics.policies.gem4.checkpoints import is_gem4_release
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
+from halo.robotics.policies.gem4.native_libero import GEM4_LIBERO_CAMERA_FOR, Gem4NativeLiberoPolicy
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA, Gem4RobotPolicy
 from halo.robotics.policies.policy_base import RobotPolicyBase
 from halo.robotics.policies.smolvla.libero import LIBERO_CAMERA_FOR, SmolVLALiberoPolicy
 from halo.robotics.policies.smolvla.release import get_native_num_steps, resolve_smolvla_checkpoint
-from halo.robotics.robocasa import ROBOCASA_BACKEND, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
+from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, reject_unread_feedback
 from halo.robotics.rollouts.policy_loading import (
     GEM4_BOUNDS_FILE,
     demonstration_arrays,
     load_chat_policy,
     load_gem4_libero_policy,
+    load_gem4_native_libero_policy,
     load_gem4_policy,
     load_smolvla_libero_policy,
     read_gem4_bounds,
@@ -50,7 +53,7 @@ from halo.robotics.rollouts.policy_workers import FLOW_SCHEDULE_SAMPLING, build_
 from halo.robotics.schema import EpisodeSpec
 from halo.robotics.simulation.backend import SimulatorBackend
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool, build_simulator_pool
-from scripts.cli_arguments import add_flow_schedule_args, resolve_flow_schedule_args
+from scripts.cli_arguments import SIMULATOR_BACKENDS, add_flow_schedule_args, resolve_flow_schedule_args
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -85,9 +88,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--gem4-adapter",
-        default="robocasa",
+        default=None,
         choices=["robocasa", "libero"],
-        help="GEM-4: RoboCasa's own domain row (robocasa), or the release run as LIBERO trained it (libero)",
+        help="GEM-4 on RoboCasa: its own domain row (robocasa, the default), or the LIBERO-Object release on PandaOmron "
+        "(libero). On LIBERO a release runs natively and takes no adapter",
     )
     parser.add_argument(
         "--gem4-scene-orientation",
@@ -118,7 +122,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     simulators.add_argument(
         "--sim-python",
         default=None,
-        help="interpreter of the policy's simulator environment to launch (halo-libero for SmolVLA, else halo-robocasa)",
+        help="interpreter of the simulator environment to launch: halo-libero for a LIBERO cohort or suite, else "
+        "halo-robocasa",
     )
     simulators.add_argument(
         "--sim-endpoints", default="", help="comma-separated URLs of running servers, instead of launching"
@@ -136,7 +141,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--scene-split",
         default="target",
-        choices=[*ROBOCASA_BACKEND.scene_splits, *LIBERO_BACKEND.scene_splits],
+        choices=[split for backend in SIMULATOR_BACKENDS.values() for split in backend.scene_splits],
         help="scene split: RoboCasa's (default target), or a LIBERO suite",
     )
     parser.add_argument("--episodes", type=int, default=1, help="episodes to run (default 1)")
@@ -191,24 +196,52 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _resolve_scene_camera(args: argparse.Namespace) -> str:
-    """The scene camera a GEM-4 policy reads: ``--gem4-scene-camera``, else GEM-4's own."""
-    return args.gem4_scene_camera or GEM4_SCENE_CAMERA
+def _resolve_backend(args: argparse.Namespace, cohort: EvaluationCohort | None) -> SimulatorBackend:
+    """The simulator the run acts in: the one whose server a cohort's identity names, else the one serving
+    ``--scene-split``."""
+    if cohort is None:
+        return next(backend for backend in SIMULATOR_BACKENDS.values() if args.scene_split in backend.scene_splits)
+    named = [backend for backend in SIMULATOR_BACKENDS.values() if backend.server_name in cohort.simulator]
+    if len(named) != 1:
+        raise SystemExit(
+            f"cohort {cohort.name!r} was frozen against {sorted(cohort.simulator)}, which names "
+            f"{[backend.server_name for backend in named] or 'none'} of the simulators "
+            f"{[backend.server_name for backend in SIMULATOR_BACKENDS.values()]}; freeze it with build_cohort.py"
+        )
+    return named[0]
 
 
-def _resolve_policy_class(args: argparse.Namespace) -> type[RobotPolicyBase]:
-    """The class of the policy the flags name, known before any model loads; ``_load_policy`` builds that class."""
-    if args.policy == "chat":
-        return ChatPolicy
-    if args.policy == "smolvla":
-        return SmolVLALiberoPolicy
-    return Gem4LiberoPolicy if args.gem4_adapter == "libero" else Gem4RobotPolicy
+def _resolve_policy_class(args: argparse.Namespace, backend: SimulatorBackend) -> type[RobotPolicyBase]:
+    """The class binding the flags' policy to ``backend``, known before any model loads; ``_load_policy`` builds that
+    class. Of the policy's bindings it is the one emitting the action vector ``backend`` executes: chat's on RoboCasa,
+    SmolVLA's on LIBERO, and GEM-4's on either, natively on LIBERO and through ``--gem4-adapter`` on RoboCasa. Exits for
+    a policy with no binding there, and for ``--gem4-adapter`` on LIBERO."""
+    gem4_on_robocasa = Gem4LiberoPolicy if args.gem4_adapter == "libero" else Gem4RobotPolicy
+    bindings = {
+        "chat": (ChatPolicy,),
+        "smolvla": (SmolVLALiberoPolicy,),
+        "gem4": (Gem4NativeLiberoPolicy, gem4_on_robocasa),
+    }[args.policy]
+    bound = [policy_class for policy_class in bindings if policy_class.action_spec == backend.action_spec]
+    if not bound:
+        raise SystemExit(
+            f"--policy {args.policy} has no binding to {backend.server_name}, which executes "
+            f"{backend.action_spec.name}; run it on another cohort or --scene-split"
+        )
+    if bound[0] is Gem4NativeLiberoPolicy and args.gem4_adapter is not None:
+        raise SystemExit(
+            f"--gem4-adapter {args.gem4_adapter} picks how GEM-4 reads RoboCasa's PandaOmron; on LIBERO a LIBERO "
+            "release runs natively, as it was fine-tuned. Drop --gem4-adapter"
+        )
+    return bound[0]
 
 
-def _resolve_backend(args: argparse.Namespace) -> SimulatorBackend:
-    """The simulator the flags' policy acts in: SmolVLA in native LIBERO, every other policy in RoboCasa, the GEM-4
-    LIBERO adapter included."""
-    return LIBERO_BACKEND if args.policy == "smolvla" else ROBOCASA_BACKEND
+def _resolve_gem4_cameras(args: argparse.Namespace, policy_class: type[RobotPolicyBase]) -> tuple[str, str]:
+    """The scene and wrist cameras a GEM-4 binding reads: LIBERO's on LIBERO, else ``--gem4-scene-camera`` or GEM-4's
+    scene camera beside its wrist camera."""
+    if policy_class is Gem4NativeLiberoPolicy:
+        return GEM4_LIBERO_CAMERA_FOR["scene_image"], GEM4_LIBERO_CAMERA_FOR["wrist_image"]
+    return args.gem4_scene_camera or GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA
 
 
 def _reject_store_of_another_adapter(store: TrajectoryStore, policy) -> None:
@@ -235,8 +268,9 @@ def _save_store_bounds(args: argparse.Namespace, policy) -> None:
     write_gem4_bounds(args.store, *bounds)
 
 
-def _load_policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dict):
-    policy_class = _resolve_policy_class(args)
+def _load_policy(
+    args: argparse.Namespace, policy_class: type[RobotPolicyBase], store: TrajectoryStore, sampling: dict
+):
     if policy_class is ChatPolicy:
         prompt = ChatPromptFormat(
             args.action_format,
@@ -257,13 +291,17 @@ def _load_policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dic
             policy_version=args.policy_version,
             seed=args.seed,
         )
+    if policy_class is Gem4NativeLiberoPolicy:
+        return load_gem4_native_libero_policy(
+            args.model, store.images, device=args.device, policy_version=args.policy_version
+        )
     if policy_class is Gem4LiberoPolicy:
         return load_gem4_libero_policy(
             args.model,
             store.images,
             device=args.device,
             scene_orientation=args.gem4_scene_orientation or LIBERO_FRAME_ORIENTATION,
-            scene_camera=_resolve_scene_camera(args),
+            scene_camera=_resolve_gem4_cameras(args, policy_class)[0],
             policy_version=args.policy_version,
         )
     if (args.bounds_store is None) != (args.bounds_manifest is None):
@@ -286,7 +324,7 @@ def _load_policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dic
         action_bounds=action_bounds,
         proprio_bounds=proprio_bounds,
         device=args.device,
-        scene_camera=_resolve_scene_camera(args),
+        scene_camera=_resolve_gem4_cameras(args, policy_class)[0],
         policy_version=args.policy_version,
         fp32_action_decoder=args.gem4_fp32_action_decoder,
         action_std=sampling.get("action_std"),
@@ -294,37 +332,46 @@ def _load_policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dic
     )
 
 
-def _policy(args: argparse.Namespace, store: TrajectoryStore, sampling: dict):
-    """The policy and worker the flags name, sampling at the exploration standard deviation ``sampling`` names, once the
-    store holds no rollouts of another embodiment adapter; a GEM-4 policy's bounds are written into it."""
-    policy, worker = _load_policy(args, store, sampling)
+def _policy(args: argparse.Namespace, policy_class: type[RobotPolicyBase], store: TrajectoryStore, sampling: dict):
+    """The policy of ``policy_class`` and its worker, sampling at the exploration standard deviation ``sampling``
+    names, once the store holds no rollouts of another embodiment adapter; a GEM-4 policy's bounds are written into
+    it."""
+    policy, worker = _load_policy(args, policy_class, store, sampling)
     _reject_store_of_another_adapter(store, policy)
     if args.policy == "gem4":
         _save_store_bounds(args, policy)
     return policy, worker
 
 
-def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], settings: RolloutSettings) -> None:
+def _reject_gem4_flags(
+    args: argparse.Namespace,
+    policy_class: type[RobotPolicyBase],
+    specs: list[EpisodeSpec],
+    settings: RolloutSettings,
+) -> None:
     """Raises, before any model loads, for GEM-4 flags this run cannot honour: adapter, camera and sampling-forward
-    flags off GEM-4, the orientation flag without the LIBERO adapter, that adapter beside bounds, fp32 action decoders,
-    a checkpoint other than the release, a revision or sampling, a temperature other than 0 or 1, an exploration std
-    off temperature 1, and a camera some episode does not render."""
-    libero = args.policy == "gem4" and args.gem4_adapter == "libero"
-    if args.policy != "gem4" and args.gem4_adapter != "robocasa":
+    flags off GEM-4's RoboCasa row, the orientation flag off the LIBERO adapter, a LIBERO release (on LIBERO or through
+    the adapter) beside bounds, a checkpoint other than the release, a revision or sampling, a temperature other than 0
+    or 1, an exploration std off temperature 1, and a camera some episode does not render."""
+    libero_release = policy_class in (Gem4LiberoPolicy, Gem4NativeLiberoPolicy)
+    if args.policy != "gem4" and args.gem4_adapter is not None:
         raise SystemExit("--gem4-adapter chooses how a GEM-4 policy reads the robot; give --policy gem4")
     sampling_flags = args.gem4_batch_size is not None or args.gem4_fp32_action_decoder or args.gem4_action_std
-    if (args.policy != "gem4" or libero) and sampling_flags:
+    if policy_class is not Gem4RobotPolicy and sampling_flags:
         raise SystemExit(
             "--gem4-batch-size, --gem4-fp32-action-decoder and --gem4-action-std set how a GEM-4 policy samples on "
-            "RoboCasa's row; give --policy gem4 with --gem4-adapter robocasa"
+            "RoboCasa's row; give --policy gem4 on RoboCasa with --gem4-adapter robocasa"
         )
-    if args.policy != "gem4" and args.gem4_scene_camera is not None:
-        raise SystemExit("--gem4-scene-camera picks the scene frame a GEM-4 policy reads; give --policy gem4")
-    if args.gem4_scene_orientation is not None and not libero:
+    if policy_class not in (Gem4RobotPolicy, Gem4LiberoPolicy) and args.gem4_scene_camera is not None:
+        raise SystemExit(
+            "--gem4-scene-camera picks the RoboCasa camera a GEM-4 policy reads as its scene; give --policy gem4 on "
+            f"RoboCasa (on LIBERO it reads {LIBERO_SCENE_CAMERA}, the camera its release was trained on)"
+        )
+    if args.gem4_scene_orientation is not None and policy_class is not Gem4LiberoPolicy:
         raise SystemExit("--gem4-scene-orientation turns the LIBERO adapter's scene frame; give --gem4-adapter libero")
     if args.policy != "gem4":
         return
-    if libero:
+    if libero_release:
         given = [
             flag
             for flag, value in (
@@ -336,21 +383,22 @@ def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], setti
         ]
         if given:
             raise SystemExit(
-                f"--gem4-adapter libero normalizes with the release's own LIBERO statistics; drop {', '.join(given)}"
+                f"a LIBERO release normalizes with its own LIBERO statistics ({policy_class.__name__}); drop "
+                f"{', '.join(given)}"
             )
         if not is_gem4_release(args.model):
             raise SystemExit(
-                f"--gem4-adapter libero runs the release as LIBERO trained it; {args.model} is not the release's "
-                "directory (meta.json beside model.pt)"
+                f"{policy_class.__name__} runs a LIBERO release as LIBERO trained it; {args.model} is not the "
+                "release's directory (meta.json beside model.pt)"
             )
         if args.revision is not None:
             raise SystemExit(
-                f"--gem4-adapter libero loads the release directory {args.model} as it is, and --revision names a "
+                f"{policy_class.__name__} loads the release directory {args.model} as it is, and --revision names a "
                 "Hub commit; drop --revision"
             )
         if settings.sampling.get("temperature", 0.0) > 0:
             raise SystemExit(
-                f"--gem4-adapter libero decodes the release's mean chunk; this run samples at {settings.sampling}. "
+                f"{policy_class.__name__} decodes the release's mean chunk; this run samples at {settings.sampling}. "
                 "Give --temperature 0, or a cohort frozen at temperature 0."
             )
     temperature = settings.sampling.get("temperature", 0.0)
@@ -362,7 +410,7 @@ def _reject_gem4_flags(args: argparse.Namespace, specs: list[EpisodeSpec], setti
     action_std = settings.sampling.get("action_std")
     if action_std is not None and (temperature != 1 or not action_std > 0):
         raise SystemExit(f"--gem4-action-std {action_std} needs --temperature 1 and a standard deviation above 0")
-    for camera in (_resolve_scene_camera(args), GEM4_WRIST_CAMERA):
+    for camera in _resolve_gem4_cameras(args, policy_class):
         unseen = [spec.episode_id for spec in specs if camera not in spec.cameras]
         if unseen:
             raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; the GEM-4 policy reads it")
@@ -401,11 +449,10 @@ def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> No
             raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; SmolVLA on LIBERO reads it")
 
 
-def _reject_feedback_flags(args: argparse.Namespace) -> None:
-    """Exits, before any model loads, for a ``--feedback`` mode whose corrections the flags' policy would not read."""
+def _reject_feedback_flags(args: argparse.Namespace, policy_class: type[RobotPolicyBase]) -> None:
+    """Exits, before any model loads, for a ``--feedback`` mode whose corrections ``policy_class`` would not read."""
     if args.feedback == "none":
         return
-    policy_class = _resolve_policy_class(args)
     try:
         reject_unread_feedback(policy_class)
     except ValueError:
@@ -490,7 +537,7 @@ def _simulator_pool(
     """The servers the flags name, held to the simulator a cohort was frozen against."""
     return build_simulator_pool(
         images,
-        backend=_resolve_backend(args),
+        backend=_resolve_backend(args, cohort),
         sim_python=args.sim_python,
         endpoints=[url for url in args.sim_endpoints.split(",") if url],
         num_workers=args.sim_workers,
@@ -501,22 +548,17 @@ def _simulator_pool(
 
 def _episode_specs(args: argparse.Namespace, cohort: EvaluationCohort | None) -> list[EpisodeSpec]:
     """The cohort's episodes or the seeded ``--task`` ones, each repeated ``--group-size`` times."""
-    backend = _resolve_backend(args)
+    backend = _resolve_backend(args, cohort)
     if cohort is not None:
         specs = list(cohort.episodes)
         splits = sorted({spec.scene_split for spec in specs} - set(backend.scene_splits))
         if splits:
             raise SystemExit(
-                f"cohort {cohort.name!r} holds {splits} episodes, which {backend.server_name}, the simulator "
-                f"--policy {args.policy} runs in, does not serve"
+                f"cohort {cohort.name!r} holds {splits} episodes, which {backend.server_name}, the simulator it was "
+                "frozen against, does not serve"
             )
     elif args.task is None or args.horizon is None:
         raise SystemExit("give --cohort, or --task with --horizon")
-    elif args.scene_split not in backend.scene_splits:
-        raise SystemExit(
-            f"--policy {args.policy} runs in {backend.server_name}, whose scene splits are "
-            f"{list(backend.scene_splits)}, not {args.scene_split}"
-        )
     else:
         first_seed = 0 if args.seed is None else args.seed
         specs = [
@@ -569,13 +611,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     cohort = None if args.cohort is None else read_cohort(args.cohort)
     specs = _episode_specs(args, cohort)
+    policy_class = _resolve_policy_class(args, _resolve_backend(args, cohort))
     settings = _rollout_settings(args, cohort)
-    _reject_gem4_flags(args, specs, settings)
+    _reject_gem4_flags(args, policy_class, specs, settings)
     _reject_flow_flags(args, specs)
-    _reject_feedback_flags(args)
+    _reject_feedback_flags(args, policy_class)
     store = TrajectoryStore(args.store)
     args.store.mkdir(parents=True, exist_ok=True)
-    policy, worker = _policy(args, store, settings.sampling)
+    policy, worker = _policy(args, policy_class, store, settings.sampling)
     trajectories, elapsed = asyncio.run(_collect(args, store, policy, worker, cohort, specs, settings))
     steps = decisions = invalid = 0
     for trajectory in trajectories:

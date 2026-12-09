@@ -19,7 +19,7 @@ from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rollouts import policy_loading
 from halo.robotics.rollouts.policy_workers import build_flow_sampling
 from tests.common.repo import load_script_module
-from tests.common.simulator_servers import LIBERO_FAKE, build_fake_cohort
+from tests.common.simulator_servers import LIBERO_FAKE, LIBERO_FAKE_IDENTITY, ROBOCASA_FAKE_IDENTITY, build_fake_cohort
 from tests.common.smolvla_policy import CharacterTokenizer, save_tiny_libero_smolvla
 
 COLLECT = load_script_module("scripts/robocasa/collect_rollouts.py")
@@ -40,16 +40,14 @@ def test_build_cohort_freezes_a_libero_cohort_with_its_flow_schedule(tmp_path, c
     with LIBERO_FAKE.running() as url:
         assert BUILD.main(_cohort_flags(url, out, "--flow-schedule", "sqrt_tau", "--flow-steps", "4")) == 0
         zero = ("--flow-schedule", "zero", "--flow-steps", "10")
+        robocasa = ("--backend", "robocasa", "--scene-split", "target")
         refused = [
-            (("--temperature", "0", *zero), "and no --temperature"),
-            ((), "give --flow-schedule"),
+            (("--temperature", "0", *zero), "and not both"),
+            ((), "give --temperature, or --flow-schedule"),
             (("--flow-schedule", "zero"), "give --flow-steps"),
             ((*zero, "--scene-split", "target"), "not target"),
-            (
-                ("--temperature", "0", *zero, "--backend", "robocasa", "--scene-split", "target"),
-                "and no --flow-schedule",
-            ),
-            (("--backend", "robocasa", "--scene-split", "target"), "give --temperature"),
+            (("--temperature", "0", *zero, *robocasa), "and not both"),
+            ((*zero, *robocasa), "runs no flow-matching policy"),
         ]
         for extra, match in refused:
             with pytest.raises(SystemExit, match=match):
@@ -105,10 +103,12 @@ def test_collect_rollouts_seeds_smolvla_s_noise_with_seed(monkeypatch, tmp_path)
     monkeypatch.setattr(policy_loading, "load_smolvla_tokenizer", CharacterTokenizer)
     checkpoint = save_tiny_libero_smolvla(tmp_path / "smolvla")
     flags = ["--policy", "smolvla", "--model", str(checkpoint), "--device", "cpu", "--sim-endpoints", "http://h:1"]
-    flags += ["--flow-schedule", "zero", "--executed-steps", "1"]
+    flags += ["--flow-schedule", "zero", "--executed-steps", "1", "--scene-split", "libero_object"]
     for seed in (0, 7):
         args = COLLECT.parse_args([*flags, "--seed", str(seed), "--store", str(tmp_path / f"store-{seed}")])
-        _, worker = COLLECT._policy(args, TrajectoryStore(args.store), COLLECT._rollout_settings(args, None).sampling)
+        policy_class = COLLECT._resolve_policy_class(args, COLLECT._resolve_backend(args, None))
+        sampling = COLLECT._rollout_settings(args, None).sampling
+        _, worker = COLLECT._policy(args, policy_class, TrajectoryStore(args.store), sampling)
         assert worker.generator.initial_seed() == seed
 
 
@@ -151,7 +151,7 @@ _SMOLVLA = (
         ((*_SMOLVLA, "--gem4-bounds", "bounds.json"), "drop --gem4-bounds"),
         ((*_SMOLVLA, "--gem4-scene-camera", "agentview"), "give --policy gem4"),
         ((*_SMOLVLA, "--flow-scale", "0.4"), "scale 0.0"),
-        ((*_SMOLVLA, "--scene-split", "target"), "not target"),
+        ((*_SMOLVLA, "--scene-split", "target"), "no binding to halo-robocasa"),
         (("--policy", "smolvla", "--executed-steps", "1", "--seed", "0"), "samples under --flow-schedule; give it"),
         (("--policy", "smolvla", "--executed-steps", "1", "--flow-scale", "0.4"), "give it too"),
         (("--policy", "smolvla", "--flow-schedule", "sqrt_tau", "--flow-steps", "4"), "give them"),
@@ -167,10 +167,12 @@ def test_collect_rollouts_refuses_what_a_smolvla_run_cannot_honour_before_loadin
 
 
 def _libero_cohort(sampling: dict, executed_steps: int | None = 1):
-    """The fake RoboCasa cohort's episode moved onto LIBERO-Object, frozen with ``sampling``."""
+    """The fake RoboCasa cohort's episode moved onto LIBERO-Object and the fake LIBERO server, frozen with
+    ``sampling``."""
     cohort = build_fake_cohort([0], cameras=LIBERO_CAMERAS, side=SIZE)
     return dataclasses.replace(
         cohort,
+        simulator=LIBERO_FAKE_IDENTITY,
         settings=EvaluationSettings(executed_steps=executed_steps, sampling=sampling),
         episodes=tuple(dataclasses.replace(spec, scene_split="libero_object") for spec in cohort.episodes),
     )
@@ -187,8 +189,23 @@ def test_collect_rollouts_refuses_a_cohort_frozen_for_another_sampler_or_simulat
             ("--flow-schedule", "zero", "--flow-steps", "10"),
             "would run it otherwise",
         ),
-        ("smolvla", build_fake_cohort([0], cameras=LIBERO_CAMERAS, side=SIZE), (), "does not serve"),
-        ("gem4", _libero_cohort({"temperature": 0.0}), (), "does not serve"),
+        ("smolvla", build_fake_cohort([0], cameras=LIBERO_CAMERAS, side=SIZE), (), "no binding to halo-robocasa"),
+        ("gem4", _libero_cohort(build_flow_sampling(SDE)), (), "samples otherwise"),
+        (
+            "gem4",
+            dataclasses.replace(_libero_cohort({"temperature": 0.0}), simulator=ROBOCASA_FAKE_IDENTITY),
+            (),
+            "frozen against, does not serve",
+        ),
+        ("gem4", dataclasses.replace(_libero_cohort({"temperature": 0.0}), simulator={"other": {}}), (), "names none"),
+        (
+            "gem4",
+            dataclasses.replace(
+                _libero_cohort({"temperature": 0.0}), simulator={**LIBERO_FAKE_IDENTITY, **ROBOCASA_FAKE_IDENTITY}
+            ),
+            (),
+            "names \\['halo-robocasa', 'halo-libero'\\]",
+        ),
     ]
     for index, (policy, cohort, extra, match) in enumerate(refused):
         path = write_cohort(cohort, tmp_path / f"cohort-{index}.json")

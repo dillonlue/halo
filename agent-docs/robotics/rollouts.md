@@ -80,6 +80,10 @@ cast, and a GEM-4 fine-tune loads through `load_saved_policy`, at the RoPE frequ
 `load_gem4_libero_policy` loads the release ungrown instead, on its own LIBERO-Object domain row and statistics, and
 writes those as the store's bounds ([GEM-4-VLA → LIBERO adapter](README.md#libero-adapter)).
 
+`load_gem4_native_libero_policy` loads a LIBERO release of any suite the same way and binds it to native LIBERO
+([GEM-4-VLA → On native LIBERO](README.md#on-native-libero)). Its `Gem4ModelWorker` builds the forward's inputs from
+the shared LIBERO payload with `build_gem4_libero_batch`, the worker's `build_batch`.
+
 `load_smolvla_libero_policy` loads SmolVLA at its stored dtypes and binds it to native LIBERO
 ([SmolVLA → On native LIBERO](smolvla.md#on-native-libero)); its decisions record their paths in the store's tensors.
 
@@ -109,8 +113,18 @@ python scripts/robocasa/collect_rollouts.py --policy gem4 --gem4-adapter libero 
     --cohort <cohort.json> --sim-endpoints <urls> --store <rollouts>
 ```
 
-`--policy smolvla` runs SmolVLA on [halo-libero](libero-simulator.md) servers; every other policy runs on RoboCasa's.
-It needs a sampler and a replanning period, from its cohort or from `--flow-schedule` (`zero`, the native Euler
+A run acts in the simulator whose server a `--cohort`'s identity names, else in the one serving `--scene-split`
+(RoboCasa's splits or LIBERO's suites), and the policy acts through its binding there: chat on RoboCasa, SmolVLA on
+[halo-libero](libero-simulator.md), and GEM-4 on either, a LIBERO release natively on LIBERO
+([On native LIBERO](README.md#on-native-libero)) and through `--gem4-adapter` on RoboCasa. A policy with no binding
+to the simulator, `--gem4-adapter` on LIBERO, and the binding's refusals stop the run before the model loads:
+
+```bash
+python scripts/robocasa/collect_rollouts.py --policy gem4 --model <libero release dir> \
+    --cohort <libero cohort.json> --sim-endpoints <urls> --store <rollouts>
+```
+
+`--policy smolvla` needs a sampler and a replanning period, from its cohort or from `--flow-schedule` (`zero`, the native Euler
 sampler, `sqrt_tau` or `sqrt_odds`, with `--flow-scale` and `--flow-steps`) and `--executed-steps`; the release
 replans after every action. Without `--flow-steps` the schedule takes the checkpoint's own step count. `--seed`, which
 it requires, seeds its noise: two collections of one cohort under one seed would draw from one noise stream. A

@@ -2,16 +2,15 @@
 domain row and statistics, LIBERO's 8-D proprio rebuilt in LIBERO's frames, LIBERO's instruction form, and its 7-D
 action turned into PandaOmron's 12-D one with the base and torso still, behind :class:`Gem4LiberoPolicy`."""
 
-from dataclasses import dataclass
 from typing import Any
 
 import torch
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.frames import FrameOrientation
-from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_FRAME_ORIENTATION
-from halo.robotics.policies.gem4.normalization import BoundsQ99
-from halo.robotics.policies.gem4.release import release_norm_stats
+from halo.robotics.libero import LIBERO_FRAME_ORIENTATION, libero_actions_from_openvla
+from halo.robotics.policies.gem4.processing import LIBERO_FRAME_SIZE
+from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robocasa import (
     PANDA_OMRON_EEF_POS,
     PANDA_OMRON_EEF_QUAT,
@@ -23,45 +22,9 @@ from halo.robotics.policies.gem4.robocasa import (
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
 
 # The only LIBERO suite the adapter places: its proprio offset is LIBERO-Object's floor arena.
-LIBERO_OBJECT_DATASET = "libero_object_no_noops"
+LIBERO_OBJECT_SUITE = "libero_object"
 # Where that arena puts the arm's base, unrotated: LIBERO's world-frame eef position is the base-frame one shifted by it.
 LIBERO_OBJECT_BASE_POSITION = (-0.6, 0.0, 0.0)
-# Upstream's LIBERO evaluation resizes a rendered frame to the 224x224 of its RLDS training frames before SigLIP's
-# transform.
-LIBERO_FRAME_SIZE = 224
-_GRIPPER = LIBERO_ACTION_SPEC.component("gripper_close").start
-
-
-@dataclass(frozen=True)
-class LiberoRelease:
-    """What a LIBERO-Object release's ``meta.json`` fixes for running it as trained: the domain row it was fine-tuned
-    on and the BOUNDS_Q99 statistics of its training data."""
-
-    domain_id: int
-    action_bounds: BoundsQ99
-    proprio_bounds: BoundsQ99
-
-    @classmethod
-    def from_meta(cls, meta: dict[str, Any]) -> "LiberoRelease":
-        """Raises for a release fine-tuned on another LIBERO suite, whose base the adapter does not place."""
-        data = meta["cfg"]["data"]
-        if data["dataset_name"] != LIBERO_OBJECT_DATASET:
-            raise ValueError(
-                f"the LIBERO adapter rebuilds LIBERO-Object's proprio, whose arm stands in the floor arena; this "
-                f"release was fine-tuned on {data['dataset_name']!r}, whose arena places the base elsewhere"
-            )
-        stats = release_norm_stats(meta)
-        release = cls(
-            domain_id=int(data["domain_id"]),
-            action_bounds=BoundsQ99.from_stats_block(stats["action"]),
-            proprio_bounds=BoundsQ99.from_stats_block(stats["proprio"]),
-        )
-        if len(release.action_bounds.q01) != LIBERO_ACTION_SPEC.dim:
-            raise ValueError(
-                f"a LIBERO action is {LIBERO_ACTION_SPEC.dim}-D; the release's statistics hold "
-                f"{len(release.action_bounds.q01)}"
-            )
-        return release
 
 
 def libero_instruction(instruction: str) -> str:
@@ -83,26 +46,20 @@ def libero_proprio(state: torch.Tensor) -> torch.Tensor:
     return torch.cat([position, quat_to_axis_angle(quat), state[..., PANDA_OMRON_GRIPPER_QPOS]], dim=-1)
 
 
-def libero_gripper_command(gripper: torch.Tensor) -> torch.Tensor:
-    """Upstream's LIBERO gripper command for the release's gripper output (1 open, 0 closed): -1 opens above 0.5 and
-    +1 closes at or below it."""
-    return torch.where(gripper > 0.5, -torch.ones_like(gripper), torch.ones_like(gripper))
-
-
 def libero_to_panda_omron(actions: torch.Tensor) -> torch.Tensor:
     """PandaOmron's actions ``[..., 12]`` for denormalized LIBERO actions ``[..., 7]``. The OSC deltas pass unchanged:
     both controllers scale a unit to 0.05 m and 0.5 rad, and LIBERO's world frame is its unrotated base's, the frame
     PandaOmron's arm takes deltas in. The gripper becomes a command, and the base and torso hold still."""
-    if actions.shape[-1] != LIBERO_ACTION_SPEC.dim:
-        raise ValueError(f"libero_to_panda_omron takes {LIBERO_ACTION_SPEC.dim}-D actions, got {actions.shape[-1]}")
+    libero = libero_actions_from_openvla(actions)
     hold = actions.new_tensor(PANDA_OMRON_HOLD_BASE).expand(*actions.shape[:-1], -1)
-    return torch.cat([actions[..., :_GRIPPER], libero_gripper_command(actions[..., _GRIPPER:]), hold], dim=-1)
+    return torch.cat([libero, hold], dim=-1)
 
 
 class Gem4LiberoPolicy(Gem4RobotPolicy):
     """The LIBERO-Object ``release`` on its own domain row and statistics, shown PandaOmron as LIBERO's fixed arm:
     LIBERO's proprio and instruction, the wrist frame turned as upstream turns it and the scene frame turned to
-    ``scene_orientation``, both resized to LIBERO's frame size, and the 7-D mean chunk mapped onto the 12-D action."""
+    ``scene_orientation``, both resized to LIBERO's frame size, and the 7-D mean chunk mapped onto the 12-D action.
+    Raises for a release of another suite, whose arena places the base elsewhere than the proprio assumes."""
 
     def __init__(
         self,
@@ -113,6 +70,11 @@ class Gem4LiberoPolicy(Gem4RobotPolicy):
         scene_orientation: FrameOrientation,
         scene_camera: str = GEM4_SCENE_CAMERA,
     ):
+        if release.suite != LIBERO_OBJECT_SUITE:
+            raise ValueError(
+                f"the LIBERO adapter rebuilds LIBERO-Object's proprio, whose arm stands in the floor arena; this "
+                f"release was fine-tuned on {release.suite!r}, whose arena places the base elsewhere"
+            )
         super().__init__(
             policy_id,
             images,

@@ -25,6 +25,7 @@ from halo.robotics.libero import (
     LIBERO_CAMERAS,
     LIBERO_FRAME_ORIENTATION,
     LIBERO_SCENE_IDS,
+    openvla_actions_from_libero,
 )
 from halo.robotics.schema import (
     EpisodeSpec,
@@ -385,13 +386,6 @@ def build_manifest_metadata(
     }
 
 
-def _openvla_gripper(actions: np.ndarray) -> np.ndarray:
-    """OpenVLA's LIBERO gripper transform, ``1 - clip(g, 0, 1)`` (1 open, 0 closed), which its statistics follow."""
-    converted = actions.copy()
-    converted[:, -1] = 1.0 - np.clip(converted[:, -1], 0.0, 1.0)
-    return converted
-
-
 def release_statistics_deviation(
     states: np.ndarray, actions: np.ndarray, trajectories: int, norm_stats: Mapping[str, Any]
 ) -> dict[str, float]:
@@ -405,7 +399,10 @@ def release_statistics_deviation(
             f"{counts[0]} rows of {counts[1]} trajectories; the release's statistics cover "
             f"{norm_stats['num_transitions']} of {norm_stats['num_trajectories']}"
         )
-    ours = {"proprio": normalization_statistics(states), "action": normalization_statistics(_openvla_gripper(actions))}
+    ours = {
+        "proprio": normalization_statistics(states),
+        "action": normalization_statistics(openvla_actions_from_libero(actions)),
+    }
     return {
         f"{block}.{stat}": float(np.max(np.abs(np.asarray(ours[block][stat]) - np.asarray(norm_stats[block][stat]))))
         for block in ("proprio", "action")

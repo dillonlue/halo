@@ -199,10 +199,11 @@ building the optimizer.
 (`collect_rollouts.py --gem4-adapter libero`). `Gem4LiberoPolicy` subclasses `Gem4RobotPolicy` and overrides only the
 proprio, the instruction, the frame conversion, the action mapping and what an output keeps of its sample.
 `load_gem4_libero_policy` loads the release ungrown, with 13 domain rows and no extra decoder, on the domain row (11)
-and BOUNDS_Q99 statistics its `meta.json` names. Before any weight loads, it refuses a directory that does not hold
-`meta.json` beside `model.pt`, and `LiberoRelease` refuses a release fine-tuned on another LIBERO suite, whose arena
-places the base elsewhere. Each convention comes from upstream's LIBERO evaluation, LIBERO on robosuite 1.4 and
-RoboCasa 1.0.1 on robosuite 1.5.2:
+and BOUNDS_Q99 statistics its `meta.json` names, which `LiberoRelease` (`release.py`) reads with the suite the
+release was fine-tuned on. Before any weight loads, it refuses a directory that does not hold `meta.json` beside
+`model.pt`, and `Gem4LiberoPolicy` refuses a release of another suite than LIBERO-Object, whose arena places the base
+elsewhere. Each convention comes from upstream's LIBERO evaluation, LIBERO on robosuite 1.4 and RoboCasa 1.0.1 on
+robosuite 1.5.2:
 
 | Convention | LIBERO-Object | PandaOmron in RoboCasa | Adapter |
 |---|---|---|---|
@@ -234,6 +235,56 @@ Gaps the adapter leaves open:
   substep, 0.25 per step.
 
 `scripts/robocasa/check_libero_adapter.py` checks the arm, base and gripper motion on a live simulator.
+
+### On native LIBERO
+
+A LIBERO release runs on [native LIBERO](libero-simulator.md), the robot it was fine-tuned on, with no adapter:
+`collect_rollouts.py --policy gem4` on a LIBERO cohort or `--scene-split`. `Gem4NativeLiberoPolicy`
+(`native_libero.py`) is a `LiberoPolicyBase`, so its payload is the shared LIBERO decision
+([Policies on native LIBERO](libero-simulator.md#policies-on-native-libero)), and adds GEM-4's preprocessing and
+decoding, as upstream's evaluation (`LIBEROSimRobot` and `XVLAAdapterPolicy`) does:
+
+- Frames: the scene input reads `agentview` and the wrist input `robot0_eye_in_hand`, each mirrored from the stored
+  frame, resized to 224 (`LIBERO_FRAME_SIZE`, the release's RLDS training frames) and through SigLIP's transform.
+- State: `lerobot_libero_state`, the served world-frame eef position with no offset, then BOUNDS_Q99 with the release's
+  proprio statistics.
+- Instruction: the benchmark's language as the server reports it.
+- Action: the release's 8-step mean chunk denormalized with its action statistics, the gripper turned into LIBERO's
+  command by `libero_gripper_command`. Upstream runs each chunk whole before it decides again, as a cohort frozen with
+  `--executed-steps 8`, the release's `action_chunk_len`, or none does. Temperature 0 only; a sampled chunk raises.
+
+`LiberoRelease` reads any LIBERO suite's release and refuses one whose `meta.json` names another data layout than one
+suite's `libero_rlds` set (its two cameras, 8-D state and 7-D action). `load_gem4_native_libero_policy` loads the
+release as released, behind a `Gem4ModelWorker` whose batch builder is `build_gem4_libero_batch`, on the domain row
+its `meta.json` names: 11 for LIBERO-Object, 12 for LIBERO-Spatial. A release run on another suite's scenes is a
+transfer test: the `embodiment_adapter` every rollout records names the release's suite (`release_suite`) beside the
+scene the server reports, and the [report](evaluation.md#cohorts) labels the run.
+
+`tests/gpu/models/gem4_libero_upstream_reference.py` runs upstream's evaluation (`LIBEROSimRobot._wrap_obs` and
+`XVLAAdapterPolicy`, a stub forward answering a fixed normalized chunk) in its pinned environment on states native
+LIBERO served, or the release's own forward with `--forward`. With `--synthetic` it wrote the fixture
+`tests/common/gem4_libero_upstream_reference.json`, which `tests/cpu/robotics/test_gem4_native_libero.py` holds the
+binding to: the state to an fp32 ulp, the normalized state, the instruction passed unchanged, the domain row, each
+frame's pixels pooled over a 4x4 grid, and the decoded chunk bit for bit. On LIBERO-Object's release, at four
+LIBERO-Spatial starts and one LIBERO-Object start with their recorded frames, the binding matches upstream's
+evaluation:
+
+| Input or output | Binding against upstream |
+|---|---|
+| Prompt ids and mask (Gemma-4's tokenizer), domain row | equal |
+| State | equal, but for one fp32 ulp (2.4e-7) on 3 of 40 values: lerobot's axis-angle rounds in another order than the robosuite formula upstream copies |
+| Normalized state | within 9.5e-7 |
+| SigLIP pixels of both frames, every value | within 4.8e-7 |
+| A normalized chunk decoded to LIBERO actions | bit for bit |
+
+Upstream's GEM-4 evaluation configs stop an episode at 210 steps on LIBERO-Object, LIBERO-Spatial and LIBERO-Goal (520
+on LIBERO-10). Halo's LIBERO cohorts take the native horizons (280, 220, 300, 520), so a success rate at them is not
+upstream's protocol; `--horizons` freezes 210.
+
+At those starts, native LIBERO's first observation matches the nearest LeRobot demonstration of the same task: the
+stored agent-view frames differ by 5.1 to 5.2 intensity levels on average, against 40 to 51 for one mirrored and 55 to
+74 for the other turns, and the eef pose agrees to 10 mm and 0.005 rad, with the gripper open after the server's settle
+steps. The nearest demonstration is picked by its first frame, and the datasets record no init state.
 
 ### Stochastic head
 

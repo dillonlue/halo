@@ -186,9 +186,15 @@ class ChatModelWorker(PolicyWorkerBase):
         return results
 
 
-def gem4_inputs(model, tokenizer, payloads: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
-    """:func:`build_gem4_batch` on the model's device, its frames in the model's dtype."""
-    batch = build_gem4_batch(tokenizer, payloads, model.config.prompt_max_len)
+def gem4_inputs(
+    model,
+    tokenizer,
+    payloads: list[dict[str, Any]],
+    build_batch: Callable[..., dict[str, torch.Tensor]] = build_gem4_batch,
+) -> dict[str, torch.Tensor]:
+    """``build_batch(tokenizer, payloads, prompt_max_len)``, GEM-4's CPU inputs for the payloads (by default
+    :func:`build_gem4_batch`'s), on the model's device, its frames in the model's dtype."""
+    batch = build_batch(tokenizer, payloads, model.config.prompt_max_len)
     for key in ("scene_image", "wrist_image"):
         batch[key] = batch[key].to(dtype=model.dtype)
     return {key: value.to(model.device) for key, value in batch.items()}
@@ -199,12 +205,21 @@ class Gem4ModelWorker(PolicyWorkerBase):
     draws from its Gaussian at the policy's exploration standard deviation, with per-element log-densities. Any other
     temperature raises, as do sampling settings naming an ``action_std`` the policy does not hold. A sampling forward
     always holds ``max_batch`` rows, the shape an update scores the samples at, its padding repeating the last
-    decision."""
+    decision. ``build_batch`` builds the forward's inputs from the payloads, as :func:`gem4_inputs` takes it."""
 
-    def __init__(self, model, tokenizer, *, policy_version: int, **batching):
+    def __init__(
+        self,
+        model,
+        tokenizer,
+        *,
+        policy_version: int,
+        build_batch: Callable[..., dict[str, torch.Tensor]] = build_gem4_batch,
+        **batching,
+    ):
         super().__init__(policy_version=policy_version, **batching)
         self.model = model.eval()
         self.tokenizer = tokenizer
+        self.build_batch = build_batch
 
     @property
     def numerics(self) -> dict[str, Any]:
@@ -234,7 +249,8 @@ class Gem4ModelWorker(PolicyWorkerBase):
             generator = torch.Generator(device=device).manual_seed(int(sampling["seed"]))
         # The batch shape rounds the bf16 mean, so a recorded density holds only at the shape it was computed at.
         rows = payloads + [payloads[-1]] * (self.max_batch - len(payloads)) if sample else payloads
-        output = self.model(**gem4_inputs(self.model, self.tokenizer, rows), sample=sample, generator=generator)
+        inputs = gem4_inputs(self.model, self.tokenizer, rows, self.build_batch)
+        output = self.model(**inputs, sample=sample, generator=generator)
         actions = output.sampled_actions if output.sampled_actions is not None else output.mean_actions
         log_probs = output.log_probs
         return [

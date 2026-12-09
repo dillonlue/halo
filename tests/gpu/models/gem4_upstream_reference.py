@@ -48,7 +48,9 @@ def _transformed(frames: np.ndarray) -> torch.Tensor:
     return torch.stack([transform(frame) for frame in pixels])
 
 
-def _build_policy(release: Path, gemma: Path, dtype: torch.dtype, device: torch.device) -> tuple[VLAPolicy, dict]:
+def build_upstream_policy(
+    release: Path, gemma: Path, dtype: torch.dtype, device: torch.device
+) -> tuple[VLAPolicy, dict]:
     """``ModelRuntime.from_export``'s build with no download: timm and Gemma start from their configs and every weight
     comes from ``model.pt``, loaded strictly."""
     meta = json.loads((release / "meta.json").read_text())
@@ -126,7 +128,7 @@ def main() -> None:
     device = torch.device("cuda")
     dtype = DTYPES[args.dtype]
     torch.manual_seed(SEED)
-    policy, meta = _build_policy(args.release, args.gemma, dtype, device)
+    policy, meta = build_upstream_policy(args.release, args.gemma, dtype, device)
     stats = meta["norm_stats"][meta["cfg"]["data"]["unnorm_key"]]
 
     rng = np.random.RandomState(SEED)

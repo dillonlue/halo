@@ -18,11 +18,12 @@
 """Native LIBERO's fixed facts on Halo's side: the 7-D OSC_POSE action vector its Panda executes, the cameras and
 state vectors an episode records, the scene entries that name an episode, and the simulator backend that serves
 them; and the conversion every policy trained on LIBERO's datasets reads an observation through: the scene and wrist
-camera roles, the frame turn, and lerobot's 8-D state with its axis-angle. The GEM-4 LIBERO adapter
-(``policies/gem4/libero.py``) runs LIBERO's actions on RoboCasa instead."""
+camera roles, the frame turn, lerobot's 8-D state with its axis-angle, and the gripper conventions of LIBERO's datasets.
+The GEM-4 LIBERO adapter (``policies/gem4/libero.py``) runs LIBERO's actions on RoboCasa instead."""
 
 from collections.abc import Mapping, Sequence
 
+import numpy as np
 import torch
 
 from halo.robotics.frames import FrameOrientation
@@ -64,6 +65,7 @@ LIBERO_ACTION_SPEC = ActionSpec(
     high=(1.0,) * 7,
     control_frequency_hz=20.0,
 )
+_GRIPPER = LIBERO_ACTION_SPEC.component("gripper_close").start
 
 # The state lerobot's LIBERO datasets and environment hand a policy: the world-frame eef position, the axis-angle of the
 # eef quaternion and the two finger joints, each vector and its size, in order.
@@ -117,3 +119,27 @@ def lerobot_libero_state(state: Mapping[str, Sequence[float]]) -> torch.Tensor:
             f"{tuple(fingers.shape)}"
         )
     return torch.cat([position.float(), lerobot_axis_angle(quat)[0], fingers.float()])
+
+
+def libero_gripper_command(gripper: torch.Tensor) -> torch.Tensor:
+    """LIBERO's gripper command for a gripper in OpenVLA's convention (1 open, 0 closed), as OpenVLA's and GEM-4's
+    LIBERO evaluations binarize it: -1 opens above 0.5, and +1 closes at or below it."""
+    return torch.where(gripper > 0.5, -torch.ones_like(gripper), torch.ones_like(gripper))
+
+
+def libero_actions_from_openvla(actions: torch.Tensor) -> torch.Tensor:
+    """LIBERO's actions ``[..., 7]`` for actions in OpenVLA's convention: the arm deltas unchanged and the gripper
+    turned into :func:`libero_gripper_command`."""
+    if actions.shape[-1] != LIBERO_ACTION_SPEC.dim:
+        raise ValueError(
+            f"libero_actions_from_openvla takes {LIBERO_ACTION_SPEC.dim}-D actions, got {actions.shape[-1]}"
+        )
+    return torch.cat([actions[..., :_GRIPPER], libero_gripper_command(actions[..., _GRIPPER:])], dim=-1)
+
+
+def openvla_actions_from_libero(actions: np.ndarray) -> np.ndarray:
+    """LIBERO's actions ``[N, 7]`` with the gripper in OpenVLA's convention, ``1 - clip(g, 0, 1)`` (1 open, 0 closed),
+    the form OpenVLA's LIBERO datasets and the statistics of the releases trained on them hold."""
+    converted = actions.copy()
+    converted[:, _GRIPPER] = 1.0 - np.clip(converted[:, _GRIPPER], 0.0, 1.0)
+    return converted

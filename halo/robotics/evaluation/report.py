@@ -1,6 +1,6 @@
-"""An evaluation report under the cohort's name: its digest, the simulator it was frozen against and its settings,
-each run's policy, settings and embodiment adapter, and the metrics of each run compared, as JSON for machines and a
-Markdown table for people."""
+"""An evaluation report under the cohort's name: its digest, the simulator it was frozen against, its settings and scene
+splits, each run's policy, settings and embodiment adapter, a run whose release was fine-tuned on other scenes labeled
+as a transfer, and the metrics of each run compared, as JSON for machines and a Markdown table for people."""
 
 import dataclasses
 import json
@@ -51,6 +51,17 @@ def _adapter_text(adapter: Mapping[str, Any] | None) -> str:
     return f"{adapter.get('adapter')} ({entries})"
 
 
+def _scenes_text(scene_splits: list[str], adapter: Mapping[str, Any] | None) -> str:
+    """``libero_spatial, release fine-tuned on libero_object (transfer)``: the cohort's scene splits, then the suite a
+    run's release was fine-tuned on where its adapter names one, labeled a transfer unless the cohort holds that suite
+    alone."""
+    suite = None if adapter is None else adapter.get("release_suite")
+    if suite is None:
+        return ", ".join(scene_splits)
+    relation = "its own suite" if scene_splits == [suite] else "transfer"
+    return f"{', '.join(scene_splits)}, release fine-tuned on {suite} ({relation})"
+
+
 def write_report(
     cohort: EvaluationCohort, runs: Mapping[str, tuple[CohortMetrics, dict[str, Any]]], directory: Path
 ) -> tuple[Path, Path]:
@@ -58,9 +69,11 @@ def write_report(
     ``embodiment_adapter`` the table's first row shows. Writes ``report.json`` and ``report.md`` into ``directory``."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    scene_splits = sorted({spec.scene_split for spec in cohort.episodes})
     payload = {
         "cohort": {
             "name": cohort.name,
+            "scene_splits": scene_splits,
             "digest": cohort.digest,
             "episodes": len(cohort.episodes),
             "simulator": cohort.simulator,
@@ -91,6 +104,9 @@ def write_report(
         "|---|" + "---|" * len(names),
         "| embodiment adapter | "
         + " | ".join(_adapter_text(runs[n][1].get("embodiment_adapter")) for n in names)
+        + " |",
+        "| scenes | "
+        + " | ".join(_scenes_text(scene_splits, runs[n][1].get("embodiment_adapter")) for n in names)
         + " |",
     ]
     for label, key in _TABLE_ROWS:

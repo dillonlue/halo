@@ -9,8 +9,12 @@ from halo.checkpoint.format import DEFAULT_MAX_SHARD_SIZE
 from halo.checkpoint.tools.offline_export import TASK_MODEL_CLASSES
 from halo.inference.endpoints import DEFAULT_LOCAL_BASE_URL, resolve_local_api_key
 from halo.model_loading.dtype import DTYPE_BY_NAME
+from halo.robotics.libero import LIBERO_BACKEND
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeKind, FlowSdeSchedule
+from halo.robotics.robocasa import ROBOCASA_BACKEND
 
+# The simulators the robot scripts run, by the name ``--backend`` takes; their scene splits are disjoint.
+SIMULATOR_BACKENDS = {"robocasa": ROBOCASA_BACKEND, "libero": LIBERO_BACKEND}
 # What ``--model_id`` accepts; kept in step with ``resolve_checkpoint_source``.
 HUB_SOURCE_HELP = "Hub repo id or a local checkpoint directory"
 # Each ``--trust_remote_code`` default's rationale and way out, by the source that earns it.

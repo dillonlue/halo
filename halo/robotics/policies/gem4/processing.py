@@ -20,6 +20,9 @@ PROMPT_TEMPLATE = "What action should the robot take to {instruction}?"
 # [0, 1] mapped to [-1, 1].
 RESIZE_SHORTER_SIDE = 248
 CROP_SIZE = 224
+# A LIBERO release trained on RLDS frames resized to 224x224, and upstream's LIBERO evaluation resizes a rendered frame to
+# that size before SigLIP's transform.
+LIBERO_FRAME_SIZE = 224
 
 # Instructions whose cut prompt was already logged, so a run warns once per instruction, not once per decision.
 _cut_instructions: set[str] = set()

@@ -140,7 +140,7 @@ its worker, which waits up to 0.1 s to fill a batch.
 ### Closed loop on LIBERO-Object
 
 The 50 episodes of lerobot's own evaluation of this release (10 tasks at init states 0 to 4), the
-[frozen cohort](evaluation.md#libero-object-smolvla-cohorts) `libero-object-smolvla-ode-10x5`, ran through Halo with the `zero` schedule over 10 steps, one action per decision and a 280-step horizon. The release
+[frozen cohort](evaluation.md#libero-cohorts) `libero-object-smolvla-ode-10x5`, ran through Halo with the `zero` schedule over 10 steps, one action per decision and a 280-step horizon. The release
 solved 45 of 50, 90.0% (Wilson 95% [78.6, 95.7]). lerobot v0.6.0 solved 47 of the same episodes, 94.0% ([83.8,
 97.9]), and each rate lies inside the other's interval:
 

@@ -1,6 +1,6 @@
 """Policy plus inference worker for each supported model, from a Hub id or a checkpoint directory: Qwen3.5 and
-Ministral 3 as chat policies, GEM-4-VLA from its release (grown by RoboCasa's domain, or run as trained through the
-LIBERO adapter) or a fine-tuned checkpoint, and SmolVLA on native LIBERO."""
+Ministral 3 as chat policies, GEM-4-VLA from its release (grown by RoboCasa's domain), a fine-tuned checkpoint, or a
+LIBERO release run as trained on native LIBERO or through the LIBERO adapter, and SmolVLA on native LIBERO."""
 
 import functools
 import json
@@ -23,10 +23,11 @@ from halo.robotics.policies.gem4.checkpoints import (
     load_gem4_tokenizer,
     load_robocasa_gem4,
 )
-from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy, LiberoRelease
+from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
+from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, build_gem4_libero_batch
 from halo.robotics.policies.gem4.normalization import BoundsQ99
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints
-from halo.robotics.policies.gem4.release import load_release, read_release_meta
+from halo.robotics.policies.gem4.release import LiberoRelease, load_release, read_release_meta
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
 from halo.robotics.policies.smolvla.libero import (
     SmolVLALiberoPolicy,
@@ -168,6 +169,24 @@ def load_gem4_policy(
     return policy, Gem4ModelWorker(model, tokenizer, policy_version=policy_version, max_batch=max_batch)
 
 
+def _read_libero_release(release_dir: str) -> LiberoRelease:
+    """What the LIBERO release in ``release_dir`` fixes, read from its ``meta.json`` before any weight loads. Raises
+    for anything but a release's own directory, since a fine-tune no longer is the policy LIBERO trained."""
+    if not is_gem4_release(release_dir):
+        raise ValueError(
+            f"a LIBERO release runs as it was trained; {release_dir} is not a release directory (meta.json beside "
+            "model.pt)"
+        )
+    return LiberoRelease.from_meta(read_release_meta(release_dir))
+
+
+def _load_libero_release_worker(release_dir: str, *, device: str, policy_version: int, **worker) -> Gem4ModelWorker:
+    """The release loaded as released, with its 13 domain rows and no extra decoder, behind a GEM-4 worker built with
+    ``worker``'s batching and batch builder."""
+    model, _ = load_release(release_dir, dtype=torch.bfloat16, device=device)
+    return Gem4ModelWorker(model, load_gem4_tokenizer(release_dir), policy_version=policy_version, **worker)
+
+
 def load_gem4_libero_policy(
     release_dir: str,
     images: ImageStore,
@@ -178,22 +197,33 @@ def load_gem4_libero_policy(
     policy_version: int = 0,
     max_batch: int = 8,
 ) -> tuple[Gem4LiberoPolicy, Gem4ModelWorker]:
-    """The LIBERO-Object release through the LIBERO adapter: loaded as released, with no RoboCasa row and no extra
-    decoder, on the domain row and statistics its ``meta.json`` names. Raises, before any weight loads, for anything
-    but the release's own directory, since a fine-tune no longer is the policy LIBERO trained, and for a release of
-    another LIBERO suite."""
-    if not is_gem4_release(release_dir):
-        raise ValueError(
-            f"the LIBERO adapter runs the release as it was trained; {release_dir} is not a release directory "
-            "(meta.json beside model.pt)"
-        )
-    release = LiberoRelease.from_meta(read_release_meta(release_dir))
-    model, _ = load_release(release_dir, dtype=torch.bfloat16, device=device)
+    """The LIBERO-Object release through the LIBERO adapter, on the domain row and statistics its ``meta.json``
+    names. Raises, before any weight loads, for anything but a release's own directory and for a release of another
+    LIBERO suite."""
+    release = _read_libero_release(release_dir)
     policy = Gem4LiberoPolicy(
         f"gem4:{release_dir}", images, release=release, scene_orientation=scene_orientation, scene_camera=scene_camera
     )
-    worker = Gem4ModelWorker(
-        model, load_gem4_tokenizer(release_dir), policy_version=policy_version, max_batch=max_batch
+    worker = _load_libero_release_worker(
+        release_dir, device=device, policy_version=policy_version, max_batch=max_batch
+    )
+    return policy, worker
+
+
+def load_gem4_native_libero_policy(
+    release_dir: str, images: ImageStore, *, device: str, policy_version: int = 0, max_batch: int = 8
+) -> tuple[Gem4NativeLiberoPolicy, Gem4ModelWorker]:
+    """A LIBERO release of any suite on native LIBERO, on the domain row and statistics its ``meta.json`` names, its
+    worker building the model's inputs from LIBERO's shared payload. Raises, before any weight loads, for anything but
+    a release's own directory and for a release trained on other cameras, state or actions than one LIBERO suite's."""
+    release = _read_libero_release(release_dir)
+    policy = Gem4NativeLiberoPolicy(f"gem4:{release_dir}", images, release=release)
+    worker = _load_libero_release_worker(
+        release_dir,
+        device=device,
+        policy_version=policy_version,
+        max_batch=max_batch,
+        build_batch=functools.partial(build_gem4_libero_batch, release=release),
     )
     return policy, worker
 

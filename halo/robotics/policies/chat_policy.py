@@ -222,6 +222,7 @@ class ChatPolicy(RobotPolicyBase):
 
     # decision_messages writes the latest feedback event into the user turn.
     feedback_shown = 1
+    action_spec = PANDA_OMRON_ACTION_SPEC
 
     def __init__(
         self,
@@ -239,7 +240,6 @@ class ChatPolicy(RobotPolicyBase):
         self.images = images
         self.tool_call_syntax = tool_call_syntax
         self.processor = processor
-        self.action_spec = PANDA_OMRON_ACTION_SPEC
         self.embodiment_adapter = None if prompt.prompt_version == 1 else {"prompt_version": prompt.prompt_version}
         self._tokens = ActionTokenCodec(self.action_spec, bins=prompt.bins, max_actions=prompt.actions_per_decision)
         self._tools = RobotToolCodec()

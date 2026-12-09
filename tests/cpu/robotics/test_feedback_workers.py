@@ -26,8 +26,9 @@ from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_FRAME_ORIENTATION
 from halo.robotics.policies.action_tokens import ActionTokenCodec
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat
 from halo.robotics.policies.demonstrated_decisions import demonstrated_decisions
-from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy, LiberoRelease
+from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
 from halo.robotics.policies.gem4.normalization import BoundsQ99
+from halo.robotics.policies.gem4.release import LiberoRelease
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
 from halo.robotics.rl.recorded_likelihoods import prepare_recorded
@@ -270,7 +271,10 @@ def _unit_bounds(dim: int) -> BoundsQ99:
 def _policies(store, demonstration) -> dict[str, RobotPolicyBase]:
     """One policy of each class, by class name, each able to prepare ``demonstration``'s observations."""
     release = LiberoRelease(
-        domain_id=11, action_bounds=_unit_bounds(LIBERO_ACTION_SPEC.dim), proprio_bounds=_unit_bounds(8)
+        suite="libero_object",
+        domain_id=11,
+        action_bounds=_unit_bounds(LIBERO_ACTION_SPEC.dim),
+        proprio_bounds=_unit_bounds(8),
     )
     policies = (
         StillPolicy(),

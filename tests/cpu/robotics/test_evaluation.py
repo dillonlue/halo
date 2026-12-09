@@ -373,7 +373,30 @@ def test_report_is_titled_with_the_cohort_and_carries_its_simulator(tmp_path):
     assert "Each decision executes 2 actions" in lines[3]
     table = "\n".join(lines)
     assert "| success rate | 0.500 | 0.500 |" in table and "| success after a correction | n/a | 0.000 |" in table
-    assert "| embodiment adapter | none | none |" in table
+    assert "| embodiment adapter | none | none |" in table and "| scenes | target | target |" in table
+    assert report["cohort"]["scene_splits"] == ["target"]
+
+
+@pytest.mark.parametrize(
+    ("release_suite", "scenes"),
+    [
+        ("libero_object", "libero_spatial, release fine-tuned on libero_object (transfer)"),
+        ("libero_spatial", "libero_spatial, release fine-tuned on libero_spatial (its own suite)"),
+    ],
+)
+def test_report_labels_a_release_run_on_another_suite_s_scenes_a_transfer(tmp_path, release_suite, scenes):
+    cohort = _frozen()
+    cohort = dataclasses.replace(
+        cohort, episodes=tuple(dataclasses.replace(spec, scene_split="libero_spatial") for spec in cohort.episodes)
+    )
+    adapter = {"adapter": "native_libero", "release_suite": release_suite}
+    rollouts = [
+        dataclasses.replace(t, episode=spec)
+        for t, spec in zip(_rollouts(tmp_path, _frozen()), cohort.episodes, strict=True)
+    ]
+    runs = {"gem4": (cohort_metrics(cohort, rollouts), {"embodiment_adapter": adapter})}
+    _, markdown_path = write_report(cohort, runs, tmp_path / "report")
+    assert f"| scenes | {scenes} |" in markdown_path.read_text().splitlines()
 
 
 def test_report_evaluation_records_and_shows_each_run_s_adapter_and_refuses_a_mixed_store(tmp_path):

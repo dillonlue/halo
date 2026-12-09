@@ -83,8 +83,9 @@ class FakeServer:
 
 ROBOCASA_FAKE = FakeServer(REPO_ROOT / "packages" / "halo-robocasa")
 LIBERO_FAKE = FakeServer(REPO_ROOT / "packages" / "halo-libero")
-# The identity the fake RoboCasa simulator reports, which a cohort frozen against it records.
+# The identity each fake simulator reports, which a cohort frozen against it records.
 ROBOCASA_FAKE_IDENTITY = json.loads((ROBOCASA_FAKE.wire_fixtures / "server_identity.json").read_text())["identity"]
+LIBERO_FAKE_IDENTITY = json.loads((LIBERO_FAKE.wire_fixtures / "server_identity.json").read_text())["identity"]
 # An environment its entry script registers, as the ``(cls, kwargs)`` spec ``build_environment`` takes: the kwargs
 # are those the script adds before the first build, the fake's identity standing in for the cohort's simulator.
 SCRIPT_ENVIRONMENTS = {

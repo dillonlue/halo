@@ -14,13 +14,9 @@ from pathlib import Path
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.evaluation.cohorts import EvaluationCohort, EvaluationSettings, build_cohort, write_cohort
-from halo.robotics.libero import LIBERO_BACKEND
-from halo.robotics.robocasa import ROBOCASA_BACKEND
 from halo.robotics.rollouts.policy_workers import build_flow_sampling
 from halo.robotics.simulation.worker_pool import build_simulator_pool
-from scripts.cli_arguments import add_flow_schedule_args, resolve_flow_schedule_args
-
-_BACKENDS = {"robocasa": ROBOCASA_BACKEND, "libero": LIBERO_BACKEND}
+from scripts.cli_arguments import SIMULATOR_BACKENDS, add_flow_schedule_args, resolve_flow_schedule_args
 
 
 def _horizons(text: str) -> dict[str, int]:
@@ -32,7 +28,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--name", required=True, help="cohort name, part of every episode id and the report's title")
     parser.add_argument(
-        "--backend", default="robocasa", choices=sorted(_BACKENDS), help="simulator the cohort runs on (robocasa)"
+        "--backend",
+        default="robocasa",
+        choices=sorted(SIMULATOR_BACKENDS),
+        help="simulator the cohort runs on (robocasa)",
     )
     parser.add_argument("--tasks", required=True, help="comma-separated tasks: RoboCasa's, or a LIBERO suite's")
     parser.add_argument(
@@ -41,7 +40,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--scene-split",
         default="target",
-        choices=[split for backend in _BACKENDS.values() for split in backend.scene_splits],
+        choices=[split for backend in SIMULATOR_BACKENDS.values() for split in backend.scene_splits],
         help="scene split: RoboCasa's (default target), or a LIBERO suite",
     )
     parser.add_argument("--episodes-per-task", type=int, default=50, help="episodes per task (default 50)")
@@ -75,27 +74,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _settings(args: argparse.Namespace) -> EvaluationSettings:
-    """The executed steps and the one sampling setting the flags name. Exits, as collect_rollouts.py would before it
-    runs the cohort, unless a RoboCasa cohort samples at a temperature and a LIBERO one under a Flow-SDE schedule of
-    explicit steps that runs a chunk's first --executed-steps actions."""
+    """The executed steps and the one sampling setting the flags name: a temperature, or a Flow-SDE schedule of explicit
+    steps that runs a chunk's first --executed-steps actions. Exits, as collect_rollouts.py would before it runs the
+    cohort, for a flow schedule on RoboCasa, where no flow-matching policy acts."""
     schedule = resolve_flow_schedule_args(args, native_num_steps=None)
-    if args.backend == "libero":
-        if schedule is None or args.temperature is not None:
-            raise SystemExit(
-                "--backend libero freezes a flow-matching policy's sampler: give --flow-schedule, and no --temperature"
-            )
-        if args.executed_steps is None:
-            raise SystemExit("--flow-schedule: give --executed-steps, the actions of a chunk each decision runs")
-        sampling = build_flow_sampling(schedule)
-    else:
-        if args.temperature is None or schedule is not None:
-            raise SystemExit("--backend robocasa freezes a temperature: give --temperature, and no --flow-schedule")
-        sampling = {"temperature": args.temperature}
-    return EvaluationSettings(executed_steps=args.executed_steps, sampling=sampling)
+    if (schedule is None) == (args.temperature is None):
+        raise SystemExit("give --temperature, or --flow-schedule for a flow-matching policy, and not both")
+    if schedule is None:
+        return EvaluationSettings(executed_steps=args.executed_steps, sampling={"temperature": args.temperature})
+    if args.backend != "libero":
+        raise SystemExit(
+            f"--backend {args.backend} runs no flow-matching policy: give --temperature, no --flow-schedule"
+        )
+    if args.executed_steps is None:
+        raise SystemExit("--flow-schedule: give --executed-steps, the actions of a chunk each decision runs")
+    return EvaluationSettings(executed_steps=args.executed_steps, sampling=build_flow_sampling(schedule))
 
 
 async def _freeze(args: argparse.Namespace, images: ImageStore) -> EvaluationCohort:
-    backend = _BACKENDS[args.backend]
+    backend = SIMULATOR_BACKENDS[args.backend]
     if args.scene_split not in backend.scene_splits:
         raise SystemExit(
             f"--backend {args.backend} serves the scene splits {list(backend.scene_splits)}, not {args.scene_split}"

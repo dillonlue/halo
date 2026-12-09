@@ -27,6 +27,8 @@ class Gem4RobotPolicy(RobotPolicyBase):
     subclass reads PandaOmron another way by overriding the proprio, the instruction, the frame conversion, the action
     mapping and what an output keeps of its sample; ``embodiment_adapter`` names the way and the cameras."""
 
+    action_spec = PANDA_OMRON_ACTION_SPEC
+
     def __init__(
         self,
         policy_id: str,
@@ -42,7 +44,6 @@ class Gem4RobotPolicy(RobotPolicyBase):
         self.policy_id = policy_id
         self.fingerprints = fingerprints
         self.images = images
-        self.action_spec = PANDA_OMRON_ACTION_SPEC
         self.action_bounds = action_bounds
         self.proprio_bounds = proprio_bounds
         self.scene_camera, self.wrist_camera = scene_camera, wrist_camera

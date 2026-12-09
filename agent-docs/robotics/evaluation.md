@@ -3,7 +3,7 @@
 An evaluation runs one frozen cohort of episodes through the [rollout loop](rollouts.md) for each policy and
 feedback setting, then scores the stored rollouts. Native task success, the simulator's own check, is the primary
 signal. RoboCasa's benchmark scripts run 50 episodes per task from seed 7. A cohort can also hold native LIBERO
-episodes ([LIBERO-Object SmolVLA cohorts](#libero-object-smolvla-cohorts)).
+episodes ([LIBERO cohorts](#libero-cohorts)).
 
 ## Cohorts
 
@@ -36,6 +36,8 @@ start digest and still reads with its digest unchanged.
 - The run takes the cohort's executed steps and sampling settings, and an `--executed-steps`, `--temperature` or
   `--flow-schedule` that differs stops it. A chat policy adds its `--max-new-tokens` to the sampling settings. A flow
   policy runs only a cohort frozen with a Flow-SDE schedule, and no other policy runs one.
+- The run takes place on the simulator whose server the cohort's identity names, through the policy's binding to it
+  ([Running it](rollouts.md#running-it)).
 
 ## Metrics
 
@@ -66,7 +68,9 @@ python scripts/robocasa/report_evaluation.py --cohort cohort.json --run feedback
 
 `build_cohort.py` takes `--sim-python` and `--sim-workers` in place of `--sim-endpoints` to launch its own
 servers. `report.md` is titled with the cohort's name and names its digest, simulator, settings and overridden
-horizons above the table of runs side by side, whose first row is each run's embodiment adapter. `report.json` holds
+horizons above the table of runs side by side, whose first row is each run's embodiment adapter. The next row names
+the cohort's scene splits and, for a run whose adapter records the suite its release was fine-tuned on
+(`release_suite`), that suite, labeled a transfer when the cohort holds other scenes. `report.json` holds
 the same cohort facts, each run's policies, settings and embodiment adapter, and its metrics. Rollout videos come from
 the simulator server's `--video-dir` ([RoboCasa simulator server](robocasa-simulator.md#run)).
 
@@ -102,16 +106,15 @@ python scripts/robocasa/report_evaluation.py --cohort robocasa-1.0.1-selected-di
     --run libero-none=runs/libero-none --run libero-raw=runs/libero-raw --out report/
 ```
 
-### LIBERO-Object SmolVLA cohorts
+### LIBERO cohorts
 
 `build_cohort.py --backend libero` freezes native LIBERO episodes against [halo-libero](libero-simulator.md) servers:
 LIBERO's cameras and scene ids (`suite`, `task_id`, `init_state_id`), each suite's horizon, and the start digest
 each init state reaches before its settle steps. A seed is an init state's index. `--flow-schedule`, `--flow-scale`
 and `--flow-steps` freeze a flow policy's sampler in place of `--temperature`, so runs on different samplers are
-different cohorts. A LIBERO cohort freezes an explicit `--flow-steps` and `--executed-steps`, since no policy is loaded
-to give them, and `build_cohort.py` refuses a temperature there and a flow schedule on RoboCasa, as
-`collect_rollouts.py` would. Three cohorts hold the episodes of lerobot's own evaluation of SmolVLA's release and a
-grouped subset of them:
+different cohorts. A flow schedule freezes an explicit `--flow-steps` and `--executed-steps`, since no policy is loaded
+to give them, and `build_cohort.py` refuses one on RoboCasa, where no flow policy acts. Three cohorts hold the episodes
+of lerobot's own evaluation of SmolVLA's release and a grouped subset of them:
 
 ```bash
 TASKS=pick_up_the_alphabet_soup_and_place_it_in_the_basket,...,pick_up_the_orange_juice_and_place_it_in_the_basket
@@ -126,3 +129,17 @@ python scripts/robocasa/build_cohort.py --name libero-object-smolvla-sde-5x1 --t
 `libero-object-smolvla-ode-5x1` holds the same five episodes under the `zero` schedule. Every frozen start digest of a
 task and init state is the same in each cohort. SmolVLA's runs on them, beside lerobot's on the same episodes, are on
 its page ([Closed loop on LIBERO-Object](smolvla.md#closed-loop-on-libero-object)).
+
+A [GEM-4 LIBERO release](README.md#on-native-libero) decodes its mean chunk, so its cohorts freeze `--temperature 0`
+and `--executed-steps 8`, the release's chunk. Frozen over the same tasks and init states, they pin the same starts as
+SmolVLA's cohorts, and the same episodes run LIBERO-Object's release on its own suite and, as a transfer, on
+LIBERO-Spatial:
+
+```bash
+SPATIAL_TASKS=pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate,...
+python scripts/robocasa/build_cohort.py --name libero-spatial-gem4-mean-10x5 --backend libero \
+    --scene-split libero_spatial --tasks $SPATIAL_TASKS --episodes-per-task 5 --first-seed 0 --image-size 256 \
+    --executed-steps 8 --temperature 0 --sim-endpoints <urls> --out libero-spatial-gem4-mean-10x5.json
+python scripts/robocasa/collect_rollouts.py --policy gem4 --model <libero-object release dir> \
+    --cohort libero-spatial-gem4-mean-10x5.json --sim-endpoints <urls> --store <rollouts>
+```

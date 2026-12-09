@@ -7,9 +7,10 @@ executes LIBERO's own 7-D actions in LIBERO's scenes. This is a separate backend
 RoboCasa: `--gem4-adapter libero` keeps that meaning.
 
 On Halo's side, `LIBERO_BACKEND` (`halo/robotics/libero.py`) names the server `halo-libero` and its serve module
-`halo_libero.serve`, and holds the action spec, cameras, state keys, suites and scene ids below. SmolVLA acts on it
-through its [LIBERO binding](smolvla.md#on-native-libero), and `build_cohort.py --backend libero` freezes its
-episodes ([Evaluation → LIBERO-Object SmolVLA cohorts](evaluation.md#libero-object-smolvla-cohorts)).
+`halo_libero.serve`, and holds the action spec, cameras, state keys, suites and scene ids below. SmolVLA and GEM-4's
+LIBERO releases act on it through their bindings ([SmolVLA](smolvla.md#on-native-libero),
+[GEM-4](README.md#on-native-libero)), and `build_cohort.py --backend libero` freezes its episodes
+([Evaluation → LIBERO cohorts](evaluation.md#libero-cohorts)).
 
 ## Install
 
@@ -129,6 +130,10 @@ through, and each native binding builds on it:
   `robot0_gripper_qpos`, and names any of them the observation lacks. Its axis-angle, `lerobot_axis_angle`, follows
   lerobot's fp32 arithmetic: `w` clamped to [-1, 1] and an angle of `2·acos(w)`, so a negative `w` reads as an angle
   past π about the flipped axis. GEM-4's robosuite-style `quat_to_axis_angle` rounds differently.
+- Gripper: LIBERO's command opens at -1 and closes at +1. OpenVLA's datasets, and the statistics of releases trained on
+  them, hold 1 open and 0 closed: `openvla_actions_from_libero` turns LIBERO's actions into that form, and
+  `libero_gripper_command` (with `libero_actions_from_openvla` for a whole action) turns an output in it back into a
+  command, opening above 0.5 as OpenVLA's and GEM-4's evaluations do.
 
 `LiberoPolicyBase` (`halo/robotics/policies/libero_policy.py`) is the abstract base of a native binding. Its `prepare`
 names the current frame of each camera by file once the image store re-checks its digest, in `LIBERO_CAMERAS` order,
@@ -136,7 +141,7 @@ with the 8-D state and the instruction, and hashes the frames' digests, the stat
 into the decision's digest. `read_libero_frames` reads a camera's frames back from such payloads, turned.
 `build_libero_embodiment` records the shared conversion and the model's camera pairs, in its order, as every
 rollout's `embodiment_adapter`. A binding implements `interpret`, decoding its model's output into LIBERO's 7-D
-actions. [SmolVLA](smolvla.md#on-native-libero) is the first.
+actions: [SmolVLA](smolvla.md#on-native-libero) and [GEM-4's LIBERO releases](README.md#on-native-libero).
 
 ## State and reproducibility
 

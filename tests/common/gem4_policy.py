@@ -1,8 +1,10 @@
 """A tiny random GEM-4-VLA policy of the release's architecture for CPU tests: four Gemma-4 layers with KV sharing,
 per-layer embeddings and both attention kinds, a three-layer SigLIP tower over 2x2 patches, and inputs for it."""
 
+import json
 from pathlib import Path
 
+import pytest
 import torch
 from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
 from transformers.models.siglip.configuration_siglip import SiglipVisionConfig
@@ -11,6 +13,7 @@ from halo.robotics.policies.gem4.config import Gem4Config
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.processing import CROP_SIZE
 from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_EXTRA_ACTION_DIM, ROBOCASA_NUM_DOMAINS
+from halo.robotics.rollouts import policy_loading
 from tests.common.tiny_models import word_level_tokenizer
 
 TINY_IMAGE_SIZE = 28
@@ -138,3 +141,29 @@ def build_tiny_robocasa_gem4(path: Path, seed: int = 0) -> Path:
     Gem4Policy(robocasa_tiny_gem4_config()).save_pretrained(path)
     word_level_tokenizer(PROMPT_WORDS).save_pretrained(path)
     return Path(path)
+
+
+def write_release_dir(path: Path, meta: dict) -> Path:
+    """A release directory at ``path``: ``meta`` as its meta.json beside an empty model.pt."""
+    path.mkdir(parents=True)
+    (path / "meta.json").write_text(json.dumps(meta))
+    (path / "model.pt").write_bytes(b"")
+    return path
+
+
+def patch_tiny_release_loads(monkeypatch: pytest.MonkeyPatch, meta: dict) -> list[dict]:
+    """Makes every load of a release's weights through policy_loading a seeded tiny model of the LIBERO release's
+    shapes, with ``meta`` and a word-level tokenizer over the prompt template; returns the list of each load's keyword
+    arguments."""
+    calls = []
+
+    def load_release(_path, **kwargs):
+        calls.append(kwargs)
+        torch.manual_seed(0)
+        return Gem4Policy(libero_tiny_gem4_config()).eval(), meta
+
+    monkeypatch.setattr(policy_loading, "load_release", load_release)
+    monkeypatch.setattr(
+        policy_loading, "load_gem4_tokenizer", lambda *_args, **_kwargs: word_level_tokenizer(PROMPT_WORDS)
+    )
+    return calls

@@ -1,10 +1,12 @@
-"""The upstream GEM-4-VLA release read into the port: its pinned sources, the config its ``meta.json`` implies, and its
-``model.pt`` mapped key by key with the LoRA adapters merged, every tensor on both sides accounted for. A policy saved
-from it reloads at the same precision."""
+"""The upstream GEM-4-VLA release read into the port: its pinned sources, the config its ``meta.json`` implies, what a
+LIBERO release's ``meta.json`` fixes for running it as trained, and its ``model.pt`` mapped key by key with the LoRA
+adapters merged, every tensor on both sides accounted for. A policy saved from it reloads at the same precision."""
 
 import json
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import torch
 from transformers import AutoConfig
@@ -12,9 +14,11 @@ from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
 from transformers.models.siglip.configuration_siglip import SiglipVisionConfig
 
 from halo.model_loading.finalization import finalize_loaded_model
+from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_BACKEND
 from halo.robotics.policies.gem4.config import Gem4Config
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.normalization import BoundsQ99
+from halo.robotics.policies.libero_policy import LIBERO_POLICY_STATE_DIM
 
 RELEASE_REPO = "takaki99/GEM-4-FT-libero-object"
 RELEASE_REVISION = "2514a287c0d46bef65b86c6b3559294b7bdde310"
@@ -24,6 +28,10 @@ SIGLIP_REPO = "google/siglip-so400m-patch14-224"
 SIGLIP_REVISION = "d04cf29fca7b6374f74d8bea1969314492266b5e"
 # The release's domain row for LIBERO-Object.
 LIBERO_OBJECT_DOMAIN_ID = 11
+# Upstream's loader of one LIBERO suite's RLDS set (``<suite>_no_noops``): agentview as the scene and the wrist camera,
+# the 8-D state of LEROBOT_LIBERO_STATE_LAYOUT and LIBERO's 7-D action, its gripper 1 open and 0 closed.
+_LIBERO_DATA_TYPE = "libero_rlds"
+_LIBERO_DATASET_SUFFIX = "_no_noops"
 
 # The upstream ``VLAPolicyConfig`` values of the one architecture this port implements; any other is another model.
 _PORTED_ARCHITECTURE = {
@@ -163,6 +171,43 @@ def release_norm_bounds(meta: dict) -> tuple[BoundsQ99, BoundsQ99]:
     """The ``(action, proprio)`` BOUNDS_Q99 statistics the release trained with."""
     stats = release_norm_stats(meta)
     return BoundsQ99.from_stats_block(stats["action"]), BoundsQ99.from_stats_block(stats["proprio"])
+
+
+@dataclass(frozen=True)
+class LiberoRelease:
+    """What a LIBERO release's ``meta.json`` fixes for running it as trained: the suite its data came from, the domain
+    row it was fine-tuned on and the BOUNDS_Q99 statistics of that data."""
+
+    suite: str
+    domain_id: int
+    action_bounds: BoundsQ99
+    proprio_bounds: BoundsQ99
+
+    @classmethod
+    def from_meta(cls, meta: dict[str, Any]) -> "LiberoRelease":
+        """Raises for a release fine-tuned on anything but one LIBERO suite's RLDS set, whose cameras, state and action
+        a LIBERO binding would not rebuild, and for statistics of another width than LIBERO's action and state."""
+        data = meta["cfg"]["data"]
+        dataset = str(data.get("dataset_name"))
+        suite = dataset.removesuffix(_LIBERO_DATASET_SUFFIX)
+        if data.get("type") != _LIBERO_DATA_TYPE or suite == dataset or suite not in LIBERO_BACKEND.scene_splits:
+            raise ValueError(
+                f"a LIBERO release is fine-tuned on one suite's {_LIBERO_DATA_TYPE} set, <suite>{_LIBERO_DATASET_SUFFIX} "
+                f"for a suite of {list(LIBERO_BACKEND.scene_splits)}: agentview and the wrist camera, the 8-D eef "
+                f"state and the 7-D action. This release names data type {data.get('type')!r} and dataset {dataset!r}"
+            )
+        action_bounds, proprio_bounds = release_norm_bounds(meta)
+        release = cls(
+            suite=suite, domain_id=int(data["domain_id"]), action_bounds=action_bounds, proprio_bounds=proprio_bounds
+        )
+        widths = (len(release.action_bounds.q01), len(release.proprio_bounds.q01))
+        expected = (LIBERO_ACTION_SPEC.dim, LIBERO_POLICY_STATE_DIM)
+        if widths != expected:
+            raise ValueError(
+                f"a LIBERO release's statistics cover a {expected[0]}-D action and an {expected[1]}-D state; this "
+                f"release's cover {widths[0]} and {widths[1]}"
+            )
+        return release
 
 
 def merge_lora(base: torch.Tensor, lora_a: torch.Tensor, lora_b: torch.Tensor, scaling: float) -> torch.Tensor:
