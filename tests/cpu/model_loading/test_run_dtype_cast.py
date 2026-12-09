@@ -83,6 +83,10 @@ WHOLE_POLICY_CASTS = frozenset(
     }
 )
 
+# SmolVLA keeps each tensor at the dtype its release stores it (a bf16 trunk and expert; fp32 state, action and time
+# projections), as lerobot runs it, and casts them all only when a dtype is named.
+STORED_DTYPE_LOADERS = frozenset({("halo/robotics/policies/smolvla/release.py", "_materialize")})
+
 # The PEFT adapter load applies to a conversion tool's base, and the head-transform probe's meta shell holds no
 # weights.
 NON_TRAINING_BUILDS = frozenset(
@@ -115,6 +119,7 @@ NON_MODEL_BUILDERS = frozenset(
         ("halo/rewards/terms.py", "from_config"),
         ("halo/rewards/terms.py", "parse_reward_terms"),
         ("halo/entrypoints/data_setup.py", "prepare_script_preference_data"),
+        ("halo/robotics/policies/smolvla/release.py", "load_saved_policy"),
     }
 )
 
@@ -578,6 +583,7 @@ def test_the_eager_load_surface_is_pinned():
         | UNCAST_LOADERS
         | ASSEMBLED_FROM_LOADED
         | WHOLE_POLICY_CASTS
+        | STORED_DTYPE_LOADERS
         | NON_TRAINING_BUILDS
         | TOOL_BUILDS
         | NON_MODEL_BUILDERS
@@ -594,6 +600,13 @@ def test_every_eager_loader_casts_and_finalizes(subtests):
             calls = loaders[loader]
             assert calls & CASTS, f"{loader} builds a model without calling any of {sorted(CASTS)}"
             assert FINALIZE in calls, f"{loader} builds a model without calling {FINALIZE}"
+
+
+def test_every_stored_dtype_load_finalizes(subtests):
+    loaders = _eager_loaders()
+    for loader in sorted(STORED_DTYPE_LOADERS):
+        with subtests.test(loader[1]):
+            assert FINALIZE in loaders[loader], f"{loader} builds a policy without finalizing it"
 
 
 def test_every_whole_policy_load_finalizes_and_casts(subtests):
