@@ -50,8 +50,9 @@ MUJOCO_GL=egl LIBERO_CONFIG_PATH=/path/to/config uv run --frozen halo-libero-ser
 
 The flags, ready line and shutdown are RoboCasa's ([Run](robocasa-simulator.md#run)). A host without a GPU renders
 through Mesa's llvmpipe under `MUJOCO_GL=egl`. Cap its threads with `LP_NUM_THREADS=8`: with all 192 threads of a
-Della login node a two-camera step takes 0.56 s, against 0.08 to 0.16 s with eight. On a GPU node set
-`MUJOCO_EGL_DEVICE_ID`. Building a task's environment takes 1 to 5 s and a reset about 1 s.
+Della login node a two-camera step takes 0.56 s, against 0.08 to 0.16 s with eight. On a GPU node the server
+renders on the GPU CUDA shows it ([Render device](robocasa-simulator.md#render-device)). Building a task's
+environment takes 1 to 5 s and a reset about 1 s.
 
 Each simulator runs on a thread of its own. robosuite 1.4 binds the EGL context to the thread that built the
 simulator and does not rebind it per render, so a frame rendered on any other thread, such as the next request's,
@@ -61,8 +62,12 @@ camera by rendering it, so a failed build is garbage-collected on its own thread
 on another simulator's thread, it would leave that simulator's frames wrong. A lock covers each environment build
 and each seeded reset, since both draw from numpy's global generator.
 
-`replay` is not served (501): a LIBERO demonstration starts from the model file it was recorded in, which this server
-does not load.
+`replay` plays a LIBERO demonstration back as the dataset script in LIBERO's checkout (create_dataset.py) does: it
+loads the model file the demonstration was recorded in, with its asset paths moved to this environment's robosuite and
+LIBERO assets (`localize_model_xml`), sets the first recorded state, steps the recorded actions and compares each
+state reached with the next recorded one. The scene, when given, must name the simulator's suite and task. The
+demonstrations LIBERO publishes (its `_demo.hdf5` files, CC BY 4.0) start five steps into each recording, which their
+processing dropped.
 
 ## Episodes
 
@@ -138,9 +143,11 @@ A seeded start reports two digests:
   taken after the reset and the init state and before any physics runs: items 3 to 7 above, with the phase of every
   observable but the camera frames, then the seed, the settle steps and the settle action. It proves the same scene
   (fixtures included) and the same initial state, whatever cameras and image size the request asks for.
-- `settled_state_digest`, in the scene, is a snapshot's digest at step 0, after the settle steps, frames included.
-  The settle steps' physics can differ in its last bits between CPU types, and pixels between renderers, so it
-  checks a run against itself on one node type only.
+- `settled_state_digest`, in the scene, is a snapshot's digest at step 0, after the settle steps, frames included. The
+  settle steps' physics can differ in its last bits between CPU types, and pixels between renderers, so it checks a
+  run against itself on one node type only. Two starts of one task and init state on one host report the same settled
+  digest, and each start names its host (`simulator_host`, [Client and worker
+  pool](robocasa-simulator.md#client-and-worker-pool)).
 
 Neither digest is compared with a tolerance. Start digests match between a login node (AMD EPYC 9654) and an H200
 node under one identity, and settled digests differ between them. A seeded start gives the same digest and pixels in

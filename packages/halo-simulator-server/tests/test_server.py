@@ -5,6 +5,8 @@ import dataclasses
 import http.client
 import importlib.metadata
 import json
+import platform
+import socket
 import threading
 import time
 import uuid
@@ -14,7 +16,7 @@ import pytest
 from fake_simulator import TEST_BACKEND, FakeSimulator, build_fake_release
 from halo_simulator_server.protocol import ProtocolError, decode_array, decode_frame, encode_array
 from halo_simulator_server.server import SimulatorServer, build_http_server
-from halo_simulator_server.simulation import distribution_source, source_digest
+from halo_simulator_server.simulation import distribution_source, get_simulator_host, source_digest
 
 
 def episode(**overrides):
@@ -58,6 +60,20 @@ def test_session_reports_observation_scene_and_action_space(server):
     assert frame.shape == (4, 5, 3) and frame.dtype == np.uint8
     assert response["action"]["dim"] == 4 and response["action"]["parts"][-1] == "gripper"
     assert len(response["initial_state_digest"]) == 64
+
+
+def test_a_start_reports_the_host_the_server_runs_on_and_none_without_one(server, tmp_path):
+    """The host is additive: a server given none answers as before, so recorded wire fixtures stay valid."""
+    assert "simulator_host" not in server.create_session(episode())
+    host = {"hostname": "node-a", "cpu": "AMD EPYC 9654 96-Core Processor"}
+    hosted = SimulatorServer(
+        lambda request: FakeSimulator(request), build_fake_release(), backend=TEST_BACKEND, host=host
+    )
+    assert hosted.create_session(episode())["simulator_host"] == host
+    cpuinfo = tmp_path / "cpuinfo"
+    cpuinfo.write_text("processor\t: 0\nmodel name\t: AMD EPYC 9654 96-Core Processor\n\nprocessor\t: 1\n")
+    assert get_simulator_host(cpuinfo) == {"hostname": socket.gethostname(), "cpu": host["cpu"]}
+    assert get_simulator_host(tmp_path / "absent") == {"hostname": socket.gethostname(), "cpu": platform.machine()}
 
 
 def test_same_seed_gives_the_same_initial_state(server):

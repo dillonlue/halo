@@ -33,9 +33,11 @@ from halo.robotics.simulation.client import (
 )
 from halo.robotics.simulation.worker_pool import (
     EpisodeFailed,
+    SimulatorLaunch,
     SimulatorWorkerPool,
     _Worker,
     build_simulator_pool,
+    build_worker_env,
 )
 from tests.common.simulator_servers import FAKE_BACKENDS, ROBOCASA, ROBOCASA_FAKE
 
@@ -474,7 +476,7 @@ def test_an_answer_cut_off_mid_body_is_retried_with_the_same_request_id(tmp_path
         try:
             async with aiohttp.ClientSession() as http:
                 client = SimulatorClient(
-                    f"http://127.0.0.1:{port}", http, ImageStore(tmp_path), server_name=ROBOCASA_BACKEND.server_name
+                    f"http://127.0.0.1:{port}", http, ImageStore(tmp_path), backend=ROBOCASA_BACKEND
                 )
                 session = SimpleNamespace(session_id="s", episode=ROBOCASA.episode())
                 return await client.step(session, np.zeros((1, 12)), request_id="r1", policy_version=None)
@@ -580,7 +582,7 @@ def test_a_server_of_another_protocol_or_backend_is_refused(tmp_path, name, prot
         try:
             async with aiohttp.ClientSession() as http:
                 client = SimulatorClient(
-                    f"http://127.0.0.1:{port}", http, ImageStore(tmp_path), server_name=ROBOCASA_BACKEND.server_name
+                    f"http://127.0.0.1:{port}", http, ImageStore(tmp_path), backend=ROBOCASA_BACKEND
                 )
                 with pytest.raises(RuntimeError, match=refusal):
                     await client.verify_identity()
@@ -615,18 +617,60 @@ def test_a_start_from_another_state_than_its_spec_pins_is_closed_and_refused(fak
 
 
 @by_backend
-def test_a_pool_refuses_a_server_that_executes_another_action_space(fake, tmp_path):
-    """Every started session is checked, not only those whose caller asks: an action recorded against the wrong
-    vector would mean something else on replay."""
+def test_every_start_on_a_server_that_executes_another_action_space_is_closed_and_refused(fake, tmp_path):
+    """The client checks every session it starts, through a pool or not (the chat environment opens its own): an
+    action recorded against the wrong vector would mean something else on replay. A refused start stores no frame,
+    so no caller has frames to release."""
     reordered = dataclasses.replace(fake.backend, action_parts=fake.backend.action_parts[::-1])
+    refusal = "executes actions as .* but Halo records them as"
+
+    async def run():
+        async with SimulatorWorkerPool(
+            ImageStore(tmp_path / "frames"), backend=reordered, launch=fake.launch()
+        ) as pool:
+            with pytest.raises(RuntimeError, match=refusal):
+                await pool.run_episode(fake.episode(), _play_to_end)
+            client = pool._workers[0].client
+            with pytest.raises(RuntimeError, match=refusal):
+                await client.start(fake.episode(), session_id="direct")
+            return await client.health()
+
+    assert asyncio.run(run())["sessions"] == 0, "a refused session was left open"
+    assert not [path for path in (tmp_path / "frames").rglob("*") if path.is_file()], "a refused start stored frames"
+
+
+@by_backend
+def test_a_refusal_stays_the_error_when_closing_the_refused_session_fails(fake, tmp_path, monkeypatch):
+    """A close that cannot reach the server is chained to the refusal: raised in its place, it would read as a lost
+    worker, and the pool would start the refused episode again on a restarted one."""
+    reordered = dataclasses.replace(fake.backend, action_parts=fake.backend.action_parts[::-1])
+
+    async def unreachable(self, session_id):
+        raise SessionLost("the server did not answer", code="unreachable", status=0)
+
+    monkeypatch.setattr(SimulatorClient, "close", unreachable)
 
     async def run():
         async with SimulatorWorkerPool(ImageStore(tmp_path), backend=reordered, launch=fake.launch()) as pool:
-            with pytest.raises(RuntimeError, match="executes actions as .* but Halo records them as"):
+            with pytest.raises(RuntimeError, match="executes actions as") as refused:
                 await pool.run_episode(fake.episode(), _play_to_end)
-            return await pool._workers[0].client.health()
+            return refused.value, pool._workers[0].restarts
 
-    assert asyncio.run(run())["sessions"] == 0, "the refused session was left open"
+    refusal, restarts = asyncio.run(run())
+    assert isinstance(refusal.__cause__, SessionLost) and restarts == 0
+
+
+@by_backend
+def test_a_session_carries_the_host_its_server_reports(fake, tmp_path):
+    async def run():
+        async with fake.pool(tmp_path, launch=fake.launch("--hostname", "node-b")) as pool:
+            return await pool.run_episode(fake.episode(), lambda client, session: _host_of(session))
+
+    assert asyncio.run(run()) == {"hostname": "node-b", "cpu": "fake cpu"}
+
+
+async def _host_of(session):
+    return session.simulator_host
 
 
 @by_backend
@@ -661,6 +705,21 @@ def test_a_launched_pool_runs_its_backends_serve_module(tmp_path):
         )
         assert pool._launch.command == ("/envs/sim/bin/python", "-m", module)
         assert pool._launch.env == {} and pool.backend is backend
+
+
+def test_each_launched_worker_sees_only_its_gpu_and_picks_its_own_egl_device():
+    """A pool's GPUs are its process's CUDA devices. An inherited MUJOCO_EGL_DEVICE_ID is an EGL index, which names
+    another GPU on a node whose EGL order differs from CUDA's, so a worker given a GPU drops it."""
+    launch = SimulatorLaunch(command=("sim",), num_workers=3, gpus=(1, 0))
+    job = {"CUDA_VISIBLE_DEVICES": "4,7", "MUJOCO_EGL_DEVICE_ID": "4", "HOME": "/home"}
+    envs = [build_worker_env(launch, index, job) for index in range(3)]
+    assert [env["CUDA_VISIBLE_DEVICES"] for env in envs] == ["7", "4", "7"]
+    assert all("MUJOCO_EGL_DEVICE_ID" not in env and env["HOME"] == "/home" for env in envs)
+    assert build_worker_env(launch, 0, {})["CUDA_VISIBLE_DEVICES"] == "1"
+    shared = SimulatorLaunch(command=("sim",), num_workers=1)
+    assert build_worker_env(shared, 0, job) == job
+    with pytest.raises(ValueError, match="GPU 1 is not one of the CUDA devices CUDA_VISIBLE_DEVICES='4' shows"):
+        build_worker_env(launch, 0, {"CUDA_VISIBLE_DEVICES": "4"})
 
 
 def test_a_pool_holds_one_simulator_across_its_workers(tmp_path):

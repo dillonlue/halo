@@ -16,7 +16,7 @@ import aiohttp
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.schema import EpisodeSpec
-from halo.robotics.simulation.backend import SimulatorBackend, verify_action_space
+from halo.robotics.simulation.backend import SimulatorBackend
 from halo.robotics.simulation.client import SessionLost, SimulatorClient, SimulatorError, SimulatorSession
 
 logger = logging.getLogger(__name__)
@@ -25,15 +25,16 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class SimulatorLaunch:
     """How to start local workers: ``command`` runs one server (``--host``, ``--port 0`` and ``--max-sessions`` are
-    appended) and prints its ``{"event": "ready", ...}`` line on stdout. ``egl_devices`` are spread over the workers
-    as ``MUJOCO_EGL_DEVICE_ID``; each must be visible to the worker."""
+    appended) and prints its ``{"event": "ready", ...}`` line on stdout. ``gpus``, CUDA device ids of this process, are
+    spread over the workers: each worker sees only its own GPU, and its server picks the EGL device on that GPU by
+    PCI bus ID."""
 
     command: tuple[str, ...]
     num_workers: int
     sessions_per_worker: int = 1
     host: str = "127.0.0.1"
     env: Mapping[str, str] = field(default_factory=dict)
-    egl_devices: tuple[int, ...] = ()
+    gpus: tuple[int, ...] = ()
     startup_timeout_s: float = 600.0
 
     def __post_init__(self):
@@ -56,12 +57,31 @@ class EpisodeFailed(RuntimeError):
     """An episode could not finish in ``max_episode_attempts`` attempts because its workers kept dying."""
 
 
+def build_worker_env(launch: SimulatorLaunch, index: int, environ: Mapping[str, str]) -> dict[str, str]:
+    """Worker ``index``'s environment: ``environ`` and ``launch.env``, then, when ``launch.gpus`` is set, only its own
+    GPU in ``CUDA_VISIBLE_DEVICES`` and no ``MUJOCO_EGL_DEVICE_ID``, which is an EGL index, not a CUDA one; the server
+    finds the EGL device on that GPU itself."""
+    env = {**environ, **launch.env}
+    if not launch.gpus:
+        return env
+    gpu = launch.gpus[index % len(launch.gpus)]
+    visible = env.get("CUDA_VISIBLE_DEVICES")
+    if visible is None:
+        env["CUDA_VISIBLE_DEVICES"] = str(gpu)
+    else:
+        entries = [entry for entry in visible.split(",") if entry]
+        if not 0 <= gpu < len(entries):
+            raise ValueError(f"GPU {gpu} is not one of the CUDA devices CUDA_VISIBLE_DEVICES={visible!r} shows")
+        env["CUDA_VISIBLE_DEVICES"] = entries[gpu]
+    env.pop("MUJOCO_EGL_DEVICE_ID", None)
+    return env
+
+
 class SimulatorWorkerPool:
     """Use as ``async with SimulatorWorkerPool(...) as pool``. Give ``endpoints`` for servers someone else runs, or
     ``launch`` for workers the pool starts, restarts and stops. Every worker, a restarted one included, must be a
     ``backend`` server and report one simulator identity, ``simulator_identity`` when given;
-    :meth:`require_server_info` returns what the first reported. Every start asks for ``backend.state_keys``, and every
-    started session must execute ``backend``'s action space."""
+    :meth:`require_server_info` returns what the first reported. Every start asks for ``backend.state_keys``."""
 
     def __init__(
         self,
@@ -149,16 +169,13 @@ class SimulatorWorkerPool:
             base_url,
             self._http,
             self.images,
-            server_name=self.backend.server_name,
+            backend=self.backend,
             request_timeout_s=self._request_timeout_s,
         )
 
     async def _spawn(self, index: int) -> _Worker:
         launch = self._launch
         assert launch is not None
-        env = {**os.environ, **launch.env}
-        if launch.egl_devices:
-            env["MUJOCO_EGL_DEVICE_ID"] = str(launch.egl_devices[index % len(launch.egl_devices)])
         process = await asyncio.create_subprocess_exec(
             *launch.command,
             "--host",
@@ -168,14 +185,21 @@ class SimulatorWorkerPool:
             "--max-sessions",
             str(launch.sessions_per_worker),
             stdout=asyncio.subprocess.PIPE,
-            env=env,
+            env=build_worker_env(launch, index, os.environ),
         )
         try:
             ready = await asyncio.wait_for(self._read_ready(process), launch.startup_timeout_s)
         except BaseException:
             await self._stop_process(process)
             raise
-        logger.info("simulator worker %d ready on %s:%s (pid %s)", index, ready["host"], ready["port"], process.pid)
+        logger.info(
+            "simulator worker %d ready on %s:%s (pid %s), rendering on %s",
+            index,
+            ready["host"],
+            ready["port"],
+            process.pid,
+            ready.get("render_device") or "the device its MUJOCO_GL backend picks",
+        )
         return _Worker(
             index,
             self._client(f"http://{ready['host']}:{ready['port']}"),
@@ -263,7 +287,6 @@ class SimulatorWorkerPool:
                     session = await worker.client.start(
                         spec, session_id=session_id, state_keys=self.backend.state_keys, **start_kwargs
                     )
-                    verify_action_space(self.backend, session.action_space)
                     if first_digest is None:
                         first_digest = session.initial_state_digest
                     elif session.initial_state_digest != first_digest:
@@ -311,7 +334,7 @@ def build_simulator_pool(
     sim_python: str | None,
     endpoints: Sequence[str],
     num_workers: int = 1,
-    egl_devices: tuple[int, ...] = (),
+    gpus: tuple[int, ...] = (),
     simulator_identity: Mapping[str, Any] | None = None,
 ) -> SimulatorWorkerPool:
     """A pool of ``backend`` servers: running ones at ``endpoints``, or ``num_workers`` launched as
@@ -323,9 +346,7 @@ def build_simulator_pool(
         )
     launch = None
     if sim_python is not None:
-        launch = SimulatorLaunch(
-            command=(sim_python, "-m", backend.serve_module), num_workers=num_workers, egl_devices=egl_devices
-        )
+        launch = SimulatorLaunch(command=(sim_python, "-m", backend.serve_module), num_workers=num_workers, gpus=gpus)
     return SimulatorWorkerPool(
         images, backend=backend, endpoints=endpoints, launch=launch, simulator_identity=simulator_identity
     )

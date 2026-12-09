@@ -43,15 +43,40 @@ worktrees imports the checkout its editable installs point at; put that worktree
 MUJOCO_GL=egl uv run --frozen halo-robocasa-server --port 0 --max-sessions 1 --video-dir /path/to/videos
 ```
 
-The server prints one line `{"event": "ready", "host", "port", "pid"}` once it accepts connections, then
-serves until SIGTERM, which closes every simulator. On a host with no GPU, `MUJOCO_GL=egl` with
-`EGL_PLATFORM=surfaceless` renders through Mesa's software rasterizer. On a GPU node, set
-`MUJOCO_EGL_DEVICE_ID` to one of the visible GPUs.
+The server prints one line `{"event": "ready", "host", "port", "pid", "render_device"}` once it accepts
+connections, then serves until SIGTERM, which closes every simulator. On a host with no GPU, `MUJOCO_GL=egl` with
+`EGL_PLATFORM=surfaceless` renders through Mesa's software rasterizer.
+
+### Render device
+
+Under `MUJOCO_GL=egl` a server renders on the GPU CUDA shows it, the first of `CUDA_VISIBLE_DEVICES`, chosen before
+the ready line (`halo_simulator_server.render_device`):
+
+- It reads that GPU's PCI bus ID from the CUDA driver and places each EGL device: on the bus its DRM file leads to
+  (`/sys/class/drm/cardN/device`), or for an NVIDIA device without one (no nvidia-drm module) on the bus of the CUDA
+  device it names; as the software renderer when it says so (`EGL_MESA_device_software`); or nowhere, as a DRM node
+  off PCI (simpledrm) is. It then sets `MUJOCO_EGL_DEVICE_ID` to the first EGL device on CUDA's GPU. EGL lists every
+  GPU on the node, a software renderer and sometimes a duplicate, in an order of its own, so a CUDA index read as an
+  EGL index can name another GPU, on a shared node another job's, and nothing checked it before. On Della's H200
+  nodes EGL has listed the job's GPU first.
+- Without a visible GPU it picks the first software device; it never picks a GPU or an unplaced device then.
+- A `MUJOCO_EGL_DEVICE_ID` set beforehand that names another GPU or an unplaced device stops the server with both bus
+  IDs and the EGL index of CUDA's GPU; a software device is allowed. Leave it unset: robosuite refuses at import a
+  value that is not also in `CUDA_VISIBLE_DEVICES`. A server whose GPU EGL cannot place, or whose device lies past
+  the ten MuJoCo's EGL backend enumerates, stops too, naming the remedy.
+- Then it renders one fixed scene from a context on one thread, from a second on another thread while the first
+  lives, and from the first again, opening and closing each context on its own thread. It stops if a frame is a
+  single color, the frames differ, or a GPU's contexts report a CPU rasterizer as `GL_RENDERER` (another vendor's
+  EGL device on that card): a renderer that fails this returns wrong frames later without an error.
+
+The ready line's `render_device` is the bus ID rendered on, `"software"`, or null under another `MUJOCO_GL`, whose
+backend picks its device itself. A render that stalls holds the server before its ready line, so a pool's
+`startup_timeout_s` stops it.
 
 Measured on a Della login node with Mesa EGL, CloseFridge with three 128×128 cameras: building the
 environment takes 37 s, a reset 61 s and a step about 0.2 s. A reset rebuilds the kitchen, so a server keeps
-up to one idle simulator per session slot for the next episode of the same task and camera set. Without cameras, a CPU node replays a
-429-step demonstration in about 37 s.
+up to one idle simulator per session slot for the next episode of the same task and camera set. Without cameras, a
+CPU node replays a 429-step demonstration in about 37 s.
 
 ## Protocol
 
@@ -62,13 +87,13 @@ route, and Halo's client tests decode those files.
 |---|---|
 | `GET health` | session count, capacity, idle simulators, uptime |
 | `GET server_info` | name `halo-robocasa`, protocol version, Python, the simulator identity (robocasa, robosuite and MuJoCo versions with their revisions, a git commit or an editable checkout's source sha256, and the sha256s of the `halo_robocasa` and `halo_simulator_server` sources) and every task's native horizon from RoboCasa's registry |
-| `POST sessions` | starts an episode under the `session_id` the client names, from task, scene split (`pretrain`, `target`, `all`), seed, horizon, cameras and frame size; a recorded episode gives its scene and `initial_state` with a null seed instead. Returns the first observation, the realized scene (`ep_meta`), the initial-state digest and the action space |
+| `POST sessions` | starts an episode under the `session_id` the client names, from task, scene split (`pretrain`, `target`, `all`), seed, horizon, cameras and frame size; a recorded episode gives its scene and `initial_state` with a null seed instead. Returns the first observation, the realized scene (`ep_meta`), the initial-state digest, the action space and, from a server `serve` starts, `simulator_host`: its hostname and CPU model |
 | `POST sessions/{id}/step` | executes a chunk of actions in env order (12-D on RoboCasa) and stops at native success or the horizon; returns every step's executed action, success, native reward and observation (`return_observations: last` keeps only the final one) |
 | `GET sessions/{id}/state` | MuJoCo's integration state (`mjSTATE_INTEGRATION`) and its digest |
 | `POST sessions/{id}/restore` | loads a state from `state` and sets the step index |
 | `GET sessions/{id}/privileged` | object poses and fixture references the policy cannot observe, marked `"privileged": true` |
 | `DELETE sessions/{id}` | closes the episode and returns its video path, if one was recorded |
-| `POST replay` | checks a recorded episode: the final recorded state against native success, then an open-loop replay of its actions; a backend that serves no replay answers 501 before it builds a simulator |
+| `POST replay` | checks a recorded episode: the final recorded state against native success, then an open-loop replay of its actions from its first recorded state. The report carries a step log (action, end-effector pose, gripper, reward, success, state error) and, from a server started with `--video-dir`, the first camera's video. A backend that serves no replay answers 501 before it builds a simulator |
 
 The server enforces these rules:
 
@@ -101,9 +126,9 @@ knows about a backend before any server answers: the name its server reports, th
 `python -m`, the action spec and controller parts a live server must report, the default cameras, the state keys,
 the scene splits and the scene entries that name a started scene. RoboCasa's is `ROBOCASA_BACKEND`
 (`halo/robotics/robocasa.py`), and every CLI passes it explicitly: the pool and the client have no default backend.
-The pool checks every session it starts with `verify_action_space(backend, live)`, which raises when the server's
-action size, bounds, part order or control frequency differ from the backend's; the pool closes that session and the
-episode fails with the error.
+`SimulatorClient` takes the backend, and its `start` checks every session with `verify_action_space(backend, live)`,
+which raises when the server's action size, bounds, part order or control frequency differ from the backend's; the
+client closes that session first.
 
 `SimulatorClient` checks a server's name against the backend's and its protocol version before use and refuses a
 mismatch, and refuses a server whose identity differs from one the run requires.
@@ -116,23 +141,29 @@ answer within `request_timeout_s`) and `InvalidAction` (422). A `start` or `repl
 after a backoff that doubles from `busy_backoff_s`, up to `busy_attempts` sends, before `SimulatorBusy` reaches the
 caller. A demonstration's `EpisodeSpec` has no seed, so it starts from the `initial_state` passed to `start`.
 
+A session keeps the host its server reports as `simulator_host` (`None` from a server that reports none), and the
+rollout loop records it in each trajectory's provenance beside the simulator identity. The host stays out of the
+release identity, so a cohort frozen on one node serves on another; it tells which rollouts can share a settled
+state, since settle-step physics can differ in its last bits between CPU types.
+
 `SimulatorWorkerPool` runs episodes of one backend over servers it launches (`SimulatorLaunch`: the command, the
-worker count, sessions per worker, and the EGL devices spread over the workers) or over endpoints someone else runs;
-`build_simulator_pool` launches `<sim-python> -m <serve_module>`. Every start asks for the backend's state keys, so
-no episode depends on a server's default. When one
-launched worker fails to start, the pool stops the ones already up before it raises. Every worker, a restarted one
-included, must report the identity the first one reported, or the one the pool was given (`simulator_identity`);
-`require_server_info()` returns the first report. After a worker's ready line the pool keeps reading its stdout into
-the log, so a server that prints never blocks on a full pipe. `run_episode(spec, play)` holds one session slot for
-the episode, so episodes beyond the slots wait. Each attempt names its session before asking for it and closes that
-id however the attempt ends, so a session whose creation answer was lost never keeps the slot; closing an id the
-server does not hold is not an error, and a close that fails is logged without replacing the attempt's own result or
-error. When a worker dies mid-episode, the pool restarts it if it launched it, and the episode runs again from its
-`EpisodeSpec`. A replacement whose identity check fails, or whose episode is cancelled during that check, is
-stopped. A worker still up, a server given as an endpoint included, must answer again with the pool's identity and
-close the lost session before its slot is reused; a launched worker that does not answer in time is stopped and
-restarted like a dead one. The new start must reach the same initial-state digest, or the episode closes that
-session and raises. Only specs, actions and observations cross a process boundary.
+worker count, sessions per worker, and `gpus`, CUDA device ids spread over the workers) or over endpoints someone else
+runs; `build_simulator_pool` launches `<sim-python> -m <serve_module>`. A worker given a GPU sees only that one in
+`CUDA_VISIBLE_DEVICES` and inherits no `MUJOCO_EGL_DEVICE_ID`, so its server picks the EGL device on it ([Render
+device](#render-device)); the scripts take these ids as `--sim-gpus`. Every start asks for the backend's state keys,
+so no episode depends on a server's default. When one launched worker fails to start, the pool stops the ones already
+up before it raises. Every worker, a restarted one included, must report the identity the first one reported, or the
+one the pool was given (`simulator_identity`); `require_server_info()` returns the first report. After a worker's
+ready line the pool keeps reading its stdout into the log, so a server that prints never blocks on a full pipe.
+`run_episode(spec, play)` holds one session slot for the episode, so episodes beyond the slots wait. Each attempt
+names its session before asking for it and closes that id however the attempt ends, so a session whose creation answer
+was lost never keeps the slot; closing an id the server does not hold is not an error, and a close that fails is
+logged without replacing the attempt's own result or error. When a worker dies mid-episode, the pool restarts it if it
+launched it, and the episode runs again from its `EpisodeSpec`. A replacement whose identity check fails, or whose
+episode is cancelled during that check, is stopped. A worker still up, a server given as an endpoint included, must
+answer again with the pool's identity and close the lost session before its slot is reused; a launched worker that
+does not answer in time is stopped and restarted like a dead one. The new start must reach the same initial-state
+digest, or the episode closes that session and raises. Only specs, actions and observations cross a process boundary.
 
 ## Action and observation layout
 

@@ -27,7 +27,7 @@ dependencies = [
     "termcolor>=2.4",
     "pyyaml>=6,<7",
     "pillow>=10,<14",
-    "imageio>=2.35,<3",
+    "imageio[ffmpeg]>=2.35,<3",
     "opencv-python-headless>=4.10,<5",
 ]
 

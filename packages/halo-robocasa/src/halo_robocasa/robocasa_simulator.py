@@ -2,6 +2,7 @@
 the native success check, state snapshots, demonstration replay and video, and the release a server reports."""
 
 import copy
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -199,18 +200,42 @@ class RoboCasaSimulator(SimulatorBase):
         self._set_flat_state(states[0])
         self.env.unset_ep_meta()
         nq = self.env.sim.model.nq
-        errors, qpos_errors, first_success = [], [], None
+        errors, qpos_errors, first_success, step_log, frames = [], [], None, [], []
         for t, action in enumerate(actions):
-            self.env.step(action)
+            raw, reward, _, _ = self.env.step(action)
+            success = bool(self.env._check_success())
+            error = None
             if t + 1 < len(states):
                 # Index 0 is sim time, which the recorded grid can skip ahead of (a 0.1 s first interval is common).
                 difference = self.env.sim.get_state().flatten()[1:] - states[t + 1][1:]
-                errors.append(float(np.linalg.norm(difference)))
+                error = float(np.linalg.norm(difference))
+                errors.append(error)
                 qpos_errors.append(float(np.linalg.norm(difference[:nq])))
-            if first_success is None and self.env._check_success():
+            if first_success is None and success:
                 first_success = t
+            step_log.append(
+                {
+                    "step": t,
+                    "action": action.tolist(),
+                    "base_pos": raw["robot0_base_pos"].tolist(),
+                    "base_to_eef_pos": raw["robot0_base_to_eef_pos"].tolist(),
+                    "base_to_eef_quat": raw["robot0_base_to_eef_quat"].tolist(),
+                    "gripper_qpos": raw["robot0_gripper_qpos"].tolist(),
+                    "reward": float(reward),
+                    "success": success,
+                    "state_error": error,
+                }
+            )
+            if self._video_dir is not None:
+                frames.append(np.ascontiguousarray(raw[f"{self._cameras[0]}_image"][::-1]))
         over = [t for t, error in enumerate(errors) if error > tolerance]
         intervals = np.diff(states[:, 0])
+        video_path = None
+        if frames:
+            self._video_dir.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256(np.ascontiguousarray(actions).tobytes()).hexdigest()[:12]
+            video_path = str(self._video_dir / f"replay-{scene.get('layout_id')}-{scene.get('style_id')}-{digest}.mp4")
+            imageio.mimwrite(video_path, frames, fps=self.control_frequency_hz, macro_block_size=1)
         return {
             "steps": len(actions),
             "compared_states": len(errors),
@@ -224,6 +249,8 @@ class RoboCasaSimulator(SimulatorBase):
             "first_step_over_tolerance": over[0] if over else None,
             "time_step_s": 1.0 / self.control_frequency_hz,
             "irregular_intervals": int(np.sum(~np.isclose(intervals, 1.0 / self.control_frequency_hz))),
+            "step_log": step_log,
+            "video_path": video_path,
         }
 
     def close(self) -> None:

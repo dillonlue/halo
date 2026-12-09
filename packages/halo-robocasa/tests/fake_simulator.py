@@ -91,12 +91,28 @@ class FakeSimulator(SimulatorBase):
         return None
 
     def replay(self, model_xml, scene, states, actions, tolerance) -> dict[str, Any]:
+        """Success from ``success_at`` steps on, as an episode's; the state never drifts."""
+        first_success = None if self.success_at is None or self.success_at > len(actions) else self.success_at - 1
+        step_log = [
+            {
+                "step": t,
+                "action": action.tolist(),
+                "base_pos": [0.0, 0.0, 0.0],
+                "base_to_eef_pos": [0.5, 0.0, 1.0],
+                "base_to_eef_quat": [0.0, 0.0, 0.0, 1.0],
+                "gripper_qpos": [0.04, -0.04],
+                "reward": float(first_success is not None and t >= first_success),
+                "success": first_success is not None and t >= first_success,
+                "state_error": 0.0 if t + 1 < len(states) else None,
+            }
+            for t, action in enumerate(actions)
+        ]
         return {
             "steps": len(actions),
             "compared_states": len(states) - 1,
             "final_state_success": True,
-            "open_loop_success": True,
-            "first_success_step": len(actions) - 1,
+            "open_loop_success": first_success is not None,
+            "first_success_step": first_success,
             "max_state_error": 0.0,
             "median_state_error": 0.0,
             "max_qpos_error": 0.0,
@@ -104,6 +120,8 @@ class FakeSimulator(SimulatorBase):
             "first_step_over_tolerance": None,
             "time_step_s": 0.05,
             "irregular_intervals": 0,
+            "step_log": step_log,
+            "video_path": None,
         }
 
     def close(self) -> None:

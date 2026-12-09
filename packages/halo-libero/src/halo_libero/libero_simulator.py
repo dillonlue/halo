@@ -1,10 +1,12 @@
 """LIBERO behind :class:`SimulatorBase`: a suite's task started from one of its recorded init states and settled as
 LIBERO's evaluations settle it, 7-D OSC_POSE actions, LIBERO's own success check, snapshots that carry the fixture
-poses a reset draws and the observation a step returned, and the release a server reports."""
+poses a reset draws and the observation a step returned, the open-loop replay of a recorded demonstration, and the
+release a server reports."""
 
 import gc
 import hashlib
 import importlib.metadata
+import re
 import threading
 import traceback
 from collections.abc import Callable
@@ -31,6 +33,7 @@ from halo_simulator_server.simulation import (
 )
 from libero.libero import benchmark, get_libero_path
 from libero.libero.envs import OffScreenRenderEnv
+from libero.libero.utils.utils import postprocess_model_xml
 from robosuite.utils.errors import RandomizationError
 
 from halo_libero.backend import LIBERO_SUITES, SUITE_HORIZONS
@@ -57,6 +60,9 @@ _GRIPPER_COMMAND_SIZE = 2
 _RESET_ATTEMPTS = 10
 # A reset draws object and fixture placements from numpy's global generator, which a seed pins only while no other
 # session draws from it between the seed and the reset; building an environment draws from it too.
+# A demonstration's model file names LIBERO's meshes and textures where the recording machine kept them, under a
+# checkout then named chiliocosm.
+_RECORDED_LIBERO_ASSETS = re.compile(r'file="[^"]*?/(?:chiliocosm|libero/libero)/assets/')
 _GLOBAL_RNG_LOCK = threading.Lock()
 
 
@@ -81,6 +87,13 @@ def _layout_digest(observables: list[Any]) -> float:
     into a session that observes the same cameras, image size and objects."""
     layout = repr([(observable.name, np.shape(observable._current_observed_value)) for observable in observables])
     return float(int(hashlib.sha256(layout.encode()).hexdigest()[:13], 16))
+
+
+def localize_model_xml(model_xml: str) -> str:
+    """A recorded demonstration's model file with its asset paths moved to this environment: robosuite's through
+    LIBERO's own ``postprocess_model_xml``, LIBERO's to the assets its config names."""
+    assets = Path(get_libero_path("assets"))
+    return _RECORDED_LIBERO_ASSETS.sub(f'file="{assets}/', postprocess_model_xml(model_xml, {}))
 
 
 def build_libero_release() -> SimulatorRelease:
@@ -128,6 +141,7 @@ class LiberoSimulator(SimulatorBase):
 
     def __init__(self, request: EpisodeRequest, video_dir: Path | None):
         self.simulator_key = request.simulator_key
+        self._cameras = request.cameras
         self.action_dim = 0
         self.action_low = self.action_high = np.zeros(0)
         self.action_parts: tuple[str, ...] = ()
@@ -413,6 +427,97 @@ class LiberoSimulator(SimulatorBase):
         path = self._video_dir / f"{request.episode_id}.mp4"
         imageio.mimwrite(path, frames, fps=self.control_frequency_hz, macro_block_size=1)
         return str(path)
+
+    def replay(
+        self, model_xml: str, scene: dict[str, Any], states: np.ndarray, actions: np.ndarray, tolerance: float
+    ) -> dict[str, Any]:
+        return self._on_thread(self._replay, model_xml, scene, states, actions, tolerance)
+
+    def _replay(
+        self, model_xml: str, scene: dict[str, Any], states: np.ndarray, actions: np.ndarray, tolerance: float
+    ) -> dict[str, Any]:
+        """LIBERO's own playback, as its dataset script create_dataset.py does: load the recorded model, set the first
+        recorded state, step the recorded actions and compare each state reached with the next recorded one.
+        ``scene``, when not empty, must name this simulator's suite and task. A server with a video directory writes
+        the first camera's frames there."""
+        if scene and (scene.get("suite"), scene.get("task_id")) != (self._suite, self._task_id):
+            raise ProtocolError(
+                f"replay.scene: the demonstration names {scene.get('suite')} task {scene.get('task_id')}, not this "
+                f"simulator's {self._suite} task {self._task_id}"
+            )
+        with _GLOBAL_RNG_LOCK:
+            self.env.seed(0)
+            self._reset()
+            self._bind_action_space()
+            if actions.shape[1] != self.action_dim:
+                raise ProtocolError(f"replay.actions: rows of {self.action_dim} values, got {actions.shape[1]}")
+            self.env.reset_from_xml_string(localize_model_xml(model_xml))
+        self.env.sim.reset()
+        size = self.env.sim.get_state().flatten().shape[0]
+        if states.shape[1] != size:
+            raise ProtocolError(
+                f"replay.states: this model's flattened states hold {size} values, got {states.shape[1]}"
+            )
+        self._set_flat_state(states[-1])
+        final_state_success = bool(self.env.check_success())
+        self._set_flat_state(states[0])
+        nq = self.env.sim.model.nq
+        errors, qpos_errors, first_success, step_log, frames = [], [], None, [], []
+        for t, action in enumerate(actions):
+            raw, reward, _, _ = self.env.step(action)
+            success = bool(self.env.check_success())
+            error = None
+            if t + 1 < len(states):
+                # Index 0 is sim time, which the recorded grid can skip ahead of.
+                difference = self.env.sim.get_state().flatten()[1:] - states[t + 1][1:]
+                error = float(np.linalg.norm(difference))
+                errors.append(error)
+                qpos_errors.append(float(np.linalg.norm(difference[:nq])))
+            if first_success is None and success:
+                first_success = t
+            step_log.append(
+                {
+                    "step": t,
+                    "action": action.tolist(),
+                    "eef_pos": raw["robot0_eef_pos"].tolist(),
+                    "eef_quat": raw["robot0_eef_quat"].tolist(),
+                    "gripper_qpos": raw["robot0_gripper_qpos"].tolist(),
+                    "reward": float(reward),
+                    "success": success,
+                    "state_error": error,
+                }
+            )
+            if self._video_dir is not None:
+                frames.append(np.ascontiguousarray(raw[f"{self._cameras[0]}_image"][::-1]))
+        over = [t for t, error in enumerate(errors) if error > tolerance]
+        video_path = None
+        if frames:
+            self._video_dir.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256(np.ascontiguousarray(actions).tobytes()).hexdigest()[:12]
+            video_path = str(self._video_dir / f"replay-{self._suite}-task{self._task_id}-{digest}.mp4")
+            imageio.mimwrite(video_path, frames, fps=self.control_frequency_hz, macro_block_size=1)
+        return {
+            "steps": len(actions),
+            "compared_states": len(errors),
+            "final_state_success": final_state_success,
+            "open_loop_success": bool(self.env.check_success()),
+            "first_success_step": first_success,
+            "max_state_error": max(errors, default=0.0),
+            "median_state_error": float(np.median(errors)) if errors else 0.0,
+            "max_qpos_error": max(qpos_errors, default=0.0),
+            "tolerance": tolerance,
+            "first_step_over_tolerance": over[0] if over else None,
+            "time_step_s": 1.0 / self.control_frequency_hz,
+            "step_log": step_log,
+            "video_path": video_path,
+        }
+
+    def _set_flat_state(self, state: np.ndarray) -> None:
+        """Sets MuJoCo's flattened state (time, qpos, qvel) as LIBERO's datasets record it; the controller reads the
+        pose it sets at the next step."""
+        self.env.sim.set_state_from_flattened(state)
+        self.env.sim.forward()
+        self.env.env.robots[0].controller.new_update = True
 
     def close(self) -> None:
         try:

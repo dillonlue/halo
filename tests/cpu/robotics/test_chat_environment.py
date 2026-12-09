@@ -264,7 +264,7 @@ def test_a_reset_passes_a_busy_server_for_a_free_one_without_waiting(tmp_path, m
 
     async def reset_beside_a_held_session(env, busy):
         async with aiohttp.ClientSession() as http:
-            await SimulatorClient(busy, http, env.policy.images, server_name=ROBOCASA_BACKEND.server_name).start(
+            await SimulatorClient(busy, http, env.policy.images, backend=ROBOCASA_BACKEND).start(
                 build_fake_cohort((5,), cameras=CAMERAS, side=SIDE).episodes[0],
                 session_id="held",
                 state_keys=STATE_KEYS,
@@ -373,7 +373,7 @@ def test_a_start_whose_answer_was_lost_closes_its_session(tmp_path, monkeypatch)
         with pytest.raises(SessionLost, match="answer cut off"):
             await env.reset_async(["CloseFridge"], [_context()])
         async with aiohttp.ClientSession() as http:
-            client = SimulatorClient(url, http, env.policy.images, server_name=ROBOCASA_BACKEND.server_name)
+            client = SimulatorClient(url, http, env.policy.images, backend=ROBOCASA_BACKEND)
             return (await client.health())["sessions"]
 
     monkeypatch.setattr(SimulatorClient, "_call", cut_off_creation)

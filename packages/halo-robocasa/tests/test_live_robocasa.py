@@ -16,8 +16,16 @@ import pyarrow.parquet as pq
 import pytest
 from halo_robocasa.robocasa_simulator import RoboCasaSimulator, build_robocasa_release
 from halo_simulator_server.protocol import EpisodeRequest, decode_frame
+from halo_simulator_server.render_device import (
+    SOFTWARE,
+    MjSimRenderProbe,
+    configure_render_device,
+    get_cuda_bus_ids,
+    verify_render_path,
+)
 from halo_simulator_server.server import state_digest
 from halo_simulator_server.simulation import source_digest
+from robosuite.utils.binding_utils import MjRenderContextOffscreen, MjSim
 
 pytestmark = pytest.mark.live
 logger = logging.getLogger(__name__)
@@ -31,6 +39,20 @@ _ENV_SLICES = {
     "base_motion": (7, 11),
     "control_mode": (11, 12),
 }
+
+
+@pytest.fixture(scope="module", autouse=True)
+def render_device():
+    """Picks the EGL device before this module's first render context, as a server does before its ready line."""
+    return configure_render_device()
+
+
+def test_the_render_device_is_the_gpu_cuda_shows_and_passes_the_render_check(render_device):
+    """On a GPU node, the EGL device on CUDA's first GPU whatever its EGL index; on a CPU node, the software renderer.
+    Then the two-context, two-thread render check of this robosuite."""
+    cuda = get_cuda_bus_ids()
+    assert render_device == (cuda[0] if cuda else SOFTWARE)
+    verify_render_path(lambda: MjSimRenderProbe(MjSim, MjRenderContextOffscreen), render_device)
 
 
 def request(seed=3, scene=None, task="CloseFridge", initial_state=None):

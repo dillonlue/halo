@@ -7,6 +7,7 @@ at the commit the docs name, ``LIBERO_CONFIG_PATH`` and a renderer (``MUJOCO_GL=
 import gc
 import http.client
 import json
+import os
 import threading
 import tomllib
 from pathlib import Path
@@ -18,17 +19,39 @@ import pytest
 import robosuite.macros
 from halo_libero import libero_simulator
 from halo_libero.backend import DEFAULT_STATE_KEYS, LIBERO_SERVER
-from halo_libero.libero_simulator import LiberoSimulator, build_libero_release
+from halo_libero.libero_simulator import LiberoSimulator, build_libero_release, localize_model_xml
 from halo_simulator_server.protocol import EpisodeRequest, ProtocolError, decode_frame
+from halo_simulator_server.render_device import (
+    SOFTWARE,
+    MjSimRenderProbe,
+    configure_render_device,
+    get_cuda_bus_ids,
+    verify_render_path,
+)
 from halo_simulator_server.server import SimulatorServer, build_http_server, state_digest
 from halo_simulator_server.simulation import source_digest
-from libero.libero import benchmark
+from libero.libero import benchmark, get_libero_path
+from robosuite.utils.binding_utils import MjRenderContextOffscreen, MjSim
 from robosuite.utils.errors import RandomizationError
 
 pytestmark = pytest.mark.live
 
 CAMERAS = ("agentview", "robot0_eye_in_hand")
 SPATIAL = benchmark.get_benchmark("libero_spatial")().get_task_names()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def render_device():
+    """Picks the EGL device before this module's first render context, as a server does before its ready line."""
+    return configure_render_device()
+
+
+def test_the_render_device_is_the_gpu_cuda_shows_and_passes_the_render_check(render_device):
+    """On a GPU node, the EGL device on CUDA's first GPU whatever its EGL index; on a CPU node, the software renderer.
+    Then the two-context, two-thread render check of this robosuite."""
+    cuda = get_cuda_bus_ids()
+    assert render_device == (cuda[0] if cuda else SOFTWARE)
+    verify_render_path(lambda: MjSimRenderProbe(MjSim, MjRenderContextOffscreen), render_device)
 
 
 def request(task=SPATIAL[0], seed=3, suite="libero_spatial", size=64, **overrides):
@@ -262,6 +285,37 @@ def _http(port: int, method: str, path: str, body=None) -> dict:
     return payload
 
 
+def test_two_starts_of_one_task_and_init_state_settle_to_one_digest_reported_beside_the_pin():
+    """On one host the settle steps are deterministic: every session of a task and init state, on a reused simulator
+    or a fresh server's, reports the same settled digest in its scene, beside the pre-settle pin it reports as
+    initial_state_digest."""
+    body = {
+        "episode_id": "live",
+        "task": SPATIAL[0],
+        "scene_split": "libero_spatial",
+        "seed": 3,
+        "horizon": 300,
+        "cameras": list(CAMERAS),
+        "image_height": 64,
+        "image_width": 64,
+        "scene": None,
+        "state_keys": list(DEFAULT_STATE_KEYS),
+    }
+    release, sessions = build_libero_release(), []
+    for _ in range(2):
+        server = SimulatorServer(lambda r: LiberoSimulator(r, None), release, backend=LIBERO_SERVER, max_sessions=1)
+        try:
+            for session_id in ("first", "again"):
+                sessions.append(server.create_session({**body, "session_id": session_id}))
+                server.close_session(session_id)
+        finally:
+            server.shutdown()
+    pins = {(session["initial_state_digest"], session["scene"]["settled_state_digest"]) for session in sessions}
+    assert len(pins) == 1, pins
+    ((pin, settled),) = pins
+    assert pin != settled and sessions[0]["scene"]["init_state_id"] == 3
+
+
 def test_concurrent_sessions_over_http_step_as_one_thread_does(simulator):
     """The HTTP server answers each request on a thread of its own, which ends with the request. robosuite 1.4 binds
     the EGL context to the thread that built the simulator and renders wrong frames, with no error, on any other; and
@@ -404,3 +458,32 @@ def test_the_spatial_bowl_on_the_ramekin_stays_on_it_under_the_pinned_mujoco():
         bowl_task.close()
     offset = np.subtract(objects["akita_black_bowl_1_pos"], objects["glazed_rim_porcelain_ramekin_1_pos"])
     assert np.hypot(*offset[:2]) < 0.025 and offset[2] < 0.04, offset
+
+
+def test_a_recorded_model_file_names_this_environment_s_assets():
+    recorded = (
+        '<mujoco><asset><mesh name="soup" file="/Users/someone/libero-dev/chiliocosm/assets/soup/visual.msh"/>'
+        '<texture name="floor" file="/home/someone/robosuite-master/robosuite/models/assets/textures/floor.png"/>'
+        "</asset><worldbody><camera name='agentview' pos='0 0 1'/></worldbody></mujoco>"
+    )
+    localized = localize_model_xml(recorded)
+    assert f'file="{Path(get_libero_path("assets"))}/soup/visual.msh"' in localized
+    assert f'file="{Path(robosuite.macros.__file__).parent}/models/assets/textures/floor.png"' in localized
+
+
+def test_a_recorded_demonstration_replays_to_its_success():
+    """``HALO_LIBERO_REPLAY_BUNDLE`` names a replay bundle (scripts/robocasa/replay_demonstration.py) of a LIBERO
+    demonstration; its recorded actions, from its first recorded state, must reach the task's success."""
+    path = os.environ.get("HALO_LIBERO_REPLAY_BUNDLE")
+    if not path:
+        pytest.skip("HALO_LIBERO_REPLAY_BUNDLE names no LIBERO demonstration to replay")
+    with np.load(path) as bundle:
+        task, suite = str(bundle["task"]), str(bundle["scene_split"])
+        states, actions, model_xml = bundle["states"], bundle["actions"], str(bundle["model_xml"])
+    replayer = LiberoSimulator(request(task=task, suite=suite, seed=0), None)
+    try:
+        report = replayer.replay(model_xml, {}, states, actions, 0.01)
+    finally:
+        replayer.close()
+    assert report["final_state_success"] and report["first_success_step"] is not None, report["first_success_step"]
+    assert [step["step"] for step in report["step_log"]] == list(range(len(actions)))

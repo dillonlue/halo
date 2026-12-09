@@ -213,7 +213,7 @@ def test_a_run_refuses_another_simulator_and_another_kitchen(tmp_path):
 
     async def start_elsewhere(url):
         async with aiohttp.ClientSession() as http:
-            client = SimulatorClient(url, http, ImageStore(tmp_path), server_name=ROBOCASA_BACKEND.server_name)
+            client = SimulatorClient(url, http, ImageStore(tmp_path), backend=ROBOCASA_BACKEND)
             with pytest.raises(RuntimeError, match="resolved the scene \\{'layout_id': 19, 'style_id': 30\\}"):
                 await client.start(cohort.episodes[0], session_id="refused")
             return await client.health()

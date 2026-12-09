@@ -94,5 +94,5 @@ python scripts/robocasa/collect_rollouts.py --policy gem4 --gem4-adapter libero 
     --cohort <cohort.json> --sim-endpoints <urls> --store <rollouts>
 ```
 
-On a GPU node, MuJoCo renders through NVIDIA EGL when the server runs with `MUJOCO_GL=egl` and
-`MUJOCO_EGL_DEVICE_ID` set to a visible GPU.
+On a GPU node, MuJoCo renders through NVIDIA EGL when the server runs with `MUJOCO_GL=egl`, on the GPU CUDA shows
+it ([Render device](robocasa-simulator.md#render-device)).

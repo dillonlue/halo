@@ -1,10 +1,13 @@
 """The simulator interface the server drives and the release it reports, independent of any one simulator so the
-server's session logic is testable alone, and the source digests a release names its code by."""
+server's session logic is testable alone, the source digests a release names its code by, and the host a server
+runs on."""
 
 import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import platform
+import socket
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +55,19 @@ def distribution_source(name: str) -> dict[str, str]:
 def server_identity() -> dict[str, dict[str, str]]:
     """This package's entry in a backend's release identity: the :func:`source_digest` of the server code it runs."""
     return {"halo-simulator-server": {"source_sha256": source_digest(Path(__file__).parent)}}
+
+
+def get_simulator_host(cpuinfo: Path = Path("/proc/cpuinfo")) -> dict[str, str]:
+    """The host a server runs on: its hostname and CPU model (``model name`` in ``cpuinfo``, else the machine
+    architecture). Settle-step physics can differ in its last bits between CPU types, so a start's settled state is
+    comparable only between sessions on one host; the release identity leaves the host out, so a cohort stays
+    portable across hosts."""
+    models = [
+        line.split(":", 1)[1].strip()
+        for line in (cpuinfo.read_text().splitlines() if cpuinfo.exists() else [])
+        if line.startswith("model name")
+    ]
+    return {"hostname": socket.gethostname(), "cpu": models[0] if models else platform.machine()}
 
 
 @dataclass(frozen=True)

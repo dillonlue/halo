@@ -19,11 +19,12 @@ yes y | uv run --frozen python -m robocasa.scripts.setup_macros
 yes y | uv run --frozen python -m robocasa.scripts.download_kitchen_assets
 ```
 
-Start a server on a GPU node. Pick the GPU MuJoCo renders on with `MUJOCO_EGL_DEVICE_ID`. Without a GPU, use Mesa's
-software EGL (`EGL_PLATFORM=surfaceless`), which is about ten times slower:
+Start a server on a GPU node. It renders on the GPU CUDA shows it, so pick that GPU with `CUDA_VISIBLE_DEVICES` and
+leave `MUJOCO_EGL_DEVICE_ID` unset. Without a GPU, use Mesa's software EGL (`EGL_PLATFORM=surfaceless`), which is
+about ten times slower:
 
 ```bash
-MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=0 uv run --frozen halo-robocasa-server --port 8100 --max-sessions 1
+MUJOCO_GL=egl CUDA_VISIBLE_DEVICES=0 uv run --frozen halo-robocasa-server --port 8100 --max-sessions 1
 ```
 
 The server prints a `ready` line with its port. A compute node without internet needs the assets and datasets
@@ -87,7 +88,7 @@ halo run robocasa/collect-rollouts --policy chat --model <output_dir>/checkpoint
 ```
 
 Instead of `--sim-endpoints`, the script can start its own servers: pass the simulator environment's interpreter
-with `--sim-python`, plus `--sim-workers` and `--egl-devices`. `halo run --list` shows every tool.
+with `--sim-python`, plus `--sim-workers` and `--sim-gpus`. `halo run --list` shows every tool.
 
 For the GEM-4 release, pass `--policy gem4 --model <release dir>` and the demonstrations its action bounds come from:
 `--bounds-store store --bounds-manifest manifests/train.json`. A fine-tuned GEM-4 checkpoint needs only `--model`.

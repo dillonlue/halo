@@ -11,7 +11,7 @@ import logging
 import platform
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -74,8 +74,10 @@ class SimulatorServer:
         max_sessions: int = 1,
         idle_timeout_s: float = 600.0,
         max_idle_simulators: int | None = None,
+        host: Mapping[str, str] | None = None,
     ):
-        """``max_idle_simulators`` defaults to ``max_sessions``, so each slot's simulator waits for its next episode."""
+        """``max_idle_simulators`` defaults to ``max_sessions``, so each slot's simulator waits for its next episode.
+        A start's answer carries ``host`` (``get_simulator_host()``) as ``simulator_host``, and none without it."""
         if max_sessions < 1:
             raise ValueError("max_sessions must be at least 1")
         self._factory = simulator_factory
@@ -84,6 +86,7 @@ class SimulatorServer:
         self.max_sessions = max_sessions
         self.idle_timeout_s = idle_timeout_s
         self.max_idle_simulators = max_sessions if max_idle_simulators is None else max_idle_simulators
+        self.host = None if host is None else dict(host)
         self._lock = threading.Lock()
         self._sessions: dict[str, _Session] = {}
         # Session id -> when a close for it arrived while it was not open; forgotten after idle_timeout_s.
@@ -210,6 +213,7 @@ class SimulatorServer:
                 "parts": list(simulator.action_parts),
                 "control_frequency_hz": simulator.control_frequency_hz,
             },
+            **({} if self.host is None else {"simulator_host": self.host}),
         }
 
     def _session(self, session_id: str) -> _Session:

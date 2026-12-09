@@ -212,6 +212,7 @@ async def run_policy_episode(
             "scene": session.scene,
             "settings": _settings_record(settings),
             "simulator": simulator_identity,
+            "simulator_host": session.simulator_host,
             "embodiment_adapter": policy.embodiment_adapter,
             **({} if worker.numerics is None else {"inference": worker.numerics}),
         },

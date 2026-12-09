@@ -78,7 +78,7 @@ python scripts/robocasa/build_cohort.py --name robocasa-1.0.1-selected-diagnosti
     --tasks PickPlaceCounterToCabinet,PickPlaceCounterToSink,PickPlaceCounterToMicrowave,OpenCabinet,CloseCabinet,OpenDrawer,CloseDrawer,TurnOnSinkFaucet,TurnOnStove,StartCoffeeMachine \
     --scene-split target --episodes-per-task 1 --first-seed 0 --image-size 256 \
     --executed-steps 8 --temperature 0 \
-    --sim-python <halo-robocasa env>/bin/python --sim-workers 5 --egl-devices 0 \
+    --sim-python <halo-robocasa env>/bin/python --sim-workers 5 --sim-gpus 0 \
     --out robocasa-1.0.1-selected-diagnostic-10x1.json
 ```
 

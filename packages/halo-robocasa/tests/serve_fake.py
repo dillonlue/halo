@@ -3,7 +3,8 @@ process to kill. ``--success-at 0`` never succeeds; ``--hang-once PATH`` hangs t
 PATH; ``--fail-start-once PATH`` fails the start of the first server to create PATH; ``--stdout-bytes-per-step N``
 prints N bytes on stdout at every step; ``--robocasa-commit`` and ``--layout-shift`` make it another simulator, or one
 whose seeds draw other kitchens; ``--robocasa-state`` reports the RoboCasa state vectors a session asks for, the end
-effector's position among them, which a chat policy's robot tools expand from."""
+effector's position among them, which a chat policy's robot tools expand from; every start reports ``--hostname``
+(``fake-host``) and the CPU ``fake cpu`` as its host."""
 
 import argparse
 import json
@@ -77,6 +78,7 @@ def main() -> int:
     parser.add_argument("--robocasa-commit", default="0" * 40, help="RoboCasa commit the release reports")
     parser.add_argument("--layout-shift", type=int, default=0, help="added to every seed's layout draw")
     parser.add_argument("--robocasa-state", action="store_true", help="report the RoboCasa state vectors asked for")
+    parser.add_argument("--hostname", default="fake-host", help="the host name every start reports")
     args = parser.parse_args()
     success_at = args.success_at or None
     server = SimulatorServer(
@@ -92,6 +94,7 @@ def main() -> int:
         build_fake_release(args.robocasa_commit),
         backend=ROBOCASA_SERVER,
         max_sessions=args.max_sessions,
+        host={"hostname": args.hostname, "cpu": "fake cpu"},
     )
     http_server = build_http_server(server, args.host, args.port)
     host, port = http_server.server_address[:2]

@@ -47,7 +47,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     simulators = parser.add_mutually_exclusive_group(required=True)
     simulators.add_argument("--sim-python", default=None, help="interpreter of the halo-robocasa environment")
     simulators.add_argument("--sim-endpoints", default="", help="comma-separated URLs of running servers")
-    parser.add_argument("--egl-devices", default="", help="comma-separated GPU ids for MuJoCo's EGL rendering")
+    parser.add_argument(
+        "--sim-gpus",
+        default="",
+        help="comma-separated CUDA device ids the launched simulator servers render on, one per worker in turn",
+    )
     parser.add_argument("--task", default="CloseCabinet", help="RoboCasa task whose kitchen the arm moves in")
     parser.add_argument("--scene-split", default="target", choices=ROBOCASA_BACKEND.scene_splits, help="scene split")
     parser.add_argument("--seed", type=int, default=0, help="episode seed (default 0)")
@@ -151,7 +155,7 @@ async def _check(args: argparse.Namespace, images: ImageStore) -> dict:
         backend=ROBOCASA_BACKEND,
         sim_python=args.sim_python,
         endpoints=[url for url in args.sim_endpoints.split(",") if url],
-        egl_devices=tuple(int(d) for d in args.egl_devices.split(",") if d),
+        gpus=tuple(int(d) for d in args.sim_gpus.split(",") if d),
     )
     async with pool:
         return await pool.run_episode(spec, play)

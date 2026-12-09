@@ -49,7 +49,6 @@ from halo.robotics.schema import (
     from_json_dict,
     to_json_dict,
 )
-from halo.robotics.simulation.backend import verify_action_space
 from halo.robotics.simulation.client import SimulatorBusy, SimulatorClient, SimulatorSession
 
 logger = logging.getLogger(__name__)
@@ -228,14 +227,6 @@ class RoboCasaChatEnvironment(AsyncEnvironmentBase):
         frames: set[ImageRef] = set()
         self._hold_frames(frames, [session.observation])
         try:
-            pinned = spec.expected_initial_state_digest
-            if pinned is not None and session.initial_state_digest != pinned:
-                raise ValueError(
-                    f"episode {spec.episode_id} started from the state {session.initial_state_digest}, not the "
-                    f"{pinned} its cohort pins: these servers reset its seed to another state than the cohort was "
-                    "frozen from. Freeze the cohort again against them with scripts/robocasa/build_cohort.py"
-                )
-            verify_action_space(ROBOCASA_BACKEND, session.action_space)
             prepared = self._prepare(session.observation.instruction, [session.observation], [], [])
         except BaseException:
             self._release_frames(frames)
@@ -352,7 +343,7 @@ class RoboCasaChatEnvironment(AsyncEnvironmentBase):
             url,
             http,
             self.policy.images,
-            server_name=ROBOCASA_BACKEND.server_name,
+            backend=ROBOCASA_BACKEND,
             request_timeout_s=self.request_timeout_s,
             busy_attempts=1,
         )

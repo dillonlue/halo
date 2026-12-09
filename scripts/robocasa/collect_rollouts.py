@@ -112,7 +112,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--sim-endpoints", default="", help="comma-separated URLs of running servers, instead of launching"
     )
     parser.add_argument("--sim-workers", type=int, default=1, help="simulator servers to launch (default 1)")
-    parser.add_argument("--egl-devices", default="", help="comma-separated GPU ids for MuJoCo's EGL rendering")
+    parser.add_argument(
+        "--sim-gpus",
+        default="",
+        help="comma-separated CUDA device ids the launched simulator servers render on, one per worker in turn",
+    )
     parser.add_argument(
         "--cohort", type=Path, default=None, help="frozen evaluation cohort to run instead of --task episodes"
     )
@@ -373,7 +377,7 @@ def _simulator_pool(
         sim_python=args.sim_python,
         endpoints=[url for url in args.sim_endpoints.split(",") if url],
         num_workers=args.sim_workers,
-        egl_devices=tuple(int(d) for d in args.egl_devices.split(",") if d),
+        gpus=tuple(int(d) for d in args.sim_gpus.split(",") if d),
         simulator_identity=None if cohort is None else cohort.simulator,
     )
 

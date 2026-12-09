@@ -9,7 +9,6 @@ DEFAULT_STATE_KEYS = ("robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos"
 # demonstration (193, 254, 270 and 505 steps) plus a margin. LIBERO itself records no per-task budget.
 SUITE_HORIZONS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300, "libero_10": 520}
 LIBERO_SUITES = tuple(SUITE_HORIZONS)
-# A LIBERO demonstration starts from the model file it was recorded in, which the server does not load.
 LIBERO_SERVER = ServerBackend(
-    name="halo-libero", scene_splits=LIBERO_SUITES, default_state_keys=DEFAULT_STATE_KEYS, serves_replay=False
+    name="halo-libero", scene_splits=LIBERO_SUITES, default_state_keys=DEFAULT_STATE_KEYS, serves_replay=True
 )

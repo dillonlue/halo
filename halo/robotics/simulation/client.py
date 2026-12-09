@@ -18,7 +18,7 @@ from PIL import Image
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.schema import EpisodeSpec, RobotObservation, Termination
-from halo.robotics.simulation.backend import SimulatorActionSpace
+from halo.robotics.simulation.backend import SimulatorActionSpace, SimulatorBackend, verify_action_space
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,8 @@ _ERRORS_BY_STATUS: dict[int, type[SimulatorError]] = {503: SimulatorBusy, 404: S
 @dataclass(frozen=True)
 class SimulatorSession:
     """An open episode: its id on the server, the observation before step 0, the realized scene (RoboCasa's
-    ``ep_meta``, LIBERO's suite, task and init state) and the digest of the state it started from."""
+    ``ep_meta``, LIBERO's suite, task and init state), the digest of the state it started from, and the host the server
+    runs on (hostname and CPU model), ``None`` from a server that reports none."""
 
     session_id: str
     episode: EpisodeSpec
@@ -61,6 +62,7 @@ class SimulatorSession:
     scene: dict[str, Any]
     initial_state_digest: str
     action_space: SimulatorActionSpace
+    simulator_host: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -152,8 +154,9 @@ def episode_request_body(
 
 
 class SimulatorClient:
-    """One server at ``base_url`` that must report ``server_name``. Every call raises a :class:`SimulatorError`
-    subclass on an error answer, and :class:`SessionLost` when the server cannot be reached."""
+    """One ``backend`` server at ``base_url``: it must report the backend's name, and every session it starts must
+    execute the backend's action space. Every call raises a :class:`SimulatorError` subclass on an error answer, and
+    :class:`SessionLost` when the server cannot be reached."""
 
     def __init__(
         self,
@@ -161,7 +164,7 @@ class SimulatorClient:
         http: aiohttp.ClientSession,
         images: ImageStore,
         *,
-        server_name: str,
+        backend: SimulatorBackend,
         request_timeout_s: float = 300.0,
         step_attempts: int = 3,
         busy_attempts: int = 6,
@@ -172,7 +175,7 @@ class SimulatorClient:
         if step_attempts < 1 or busy_attempts < 1:
             raise ValueError("step_attempts and busy_attempts must be at least 1")
         self.base_url = base_url.rstrip("/")
-        self.server_name = server_name
+        self.backend = backend
         self._http = http
         self.images = images
         self.request_timeout_s = request_timeout_s
@@ -219,15 +222,16 @@ class SimulatorClient:
         return await self._call("GET", "server_info")
 
     async def verify_identity(self, simulator_identity: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        """Raises unless the server is :attr:`server_name` speaking this client's protocol version and, when
+        """Raises unless the server is the backend's speaking this client's protocol version and, when
         ``simulator_identity`` is given, runs exactly that simulator (packages, versions and revisions); returns its
         info."""
         info = await self.server_info()
-        if info.get("name") != self.server_name or info.get("protocol_version") != SIMULATOR_PROTOCOL_VERSION:
+        name = self.backend.server_name
+        if info.get("name") != name or info.get("protocol_version") != SIMULATOR_PROTOCOL_VERSION:
             raise RuntimeError(
                 f"{self.base_url} is {info.get('name')!r} speaking protocol {info.get('protocol_version')!r}; this "
-                f"client needs {self.server_name!r} protocol {SIMULATOR_PROTOCOL_VERSION}. Install the "
-                f"{self.server_name} package from the same Halo commit as the trainer."
+                f"client needs {name!r} protocol {SIMULATOR_PROTOCOL_VERSION}. Install the {name} package from the "
+                "same Halo commit as the trainer."
             )
         if simulator_identity is not None and info["identity"] != simulator_identity:
             raise RuntimeError(
@@ -251,8 +255,10 @@ class SimulatorClient:
     ) -> SimulatorSession:
         """Starts ``spec`` as ``session_id``, a fresh id the caller picks so it can close the session even when this
         answer never arrives; a busy server is asked again with backoff before :class:`SimulatorBusy` is raised. Closes
-        the session and raises when the start resolves another scene than ``spec.expected_scene`` pins, or reports
-        another initial-state digest than ``spec.expected_initial_state_digest``."""
+        the session and raises when the server executes another action space than the backend's, the start resolves
+        another scene than ``spec.expected_scene`` pins, or it reports another initial-state digest than
+        ``spec.expected_initial_state_digest``; a close that fails then is chained to that error, not raised in its
+        place."""
         body = episode_request_body(
             spec, state_keys=state_keys, record_video=record_video, initial_state=initial_state
         )
@@ -264,37 +270,51 @@ class SimulatorClient:
                 status=200,
             )
         action = payload["action"]
-        session = SimulatorSession(
+        action_space = SimulatorActionSpace(
+            dim=action["dim"],
+            low=tuple(action["low"]),
+            high=tuple(action["high"]),
+            parts=tuple(action["parts"]),
+            control_frequency_hz=float(action["control_frequency_hz"]),
+        )
+        try:
+            self._verify_start(spec, action_space, payload["scene"], payload["initial_state_digest"])
+        except RuntimeError as refusal:
+            # The refusal is the error: a close that fails behind it must not turn it into a lost worker.
+            try:
+                await self.close(session_id)
+            except SimulatorError as close_error:
+                raise refusal from close_error
+            raise
+        # Frames are stored only for a start that passed, so a refused one leaves none for its caller to release.
+        return SimulatorSession(
             session_id=session_id,
             episode=spec,
             observation=decode_wire_observation(payload["observation"], spec.cameras, self.images),
             scene=payload["scene"],
             initial_state_digest=payload["initial_state_digest"],
-            action_space=SimulatorActionSpace(
-                dim=action["dim"],
-                low=tuple(action["low"]),
-                high=tuple(action["high"]),
-                parts=tuple(action["parts"]),
-                control_frequency_hz=float(action["control_frequency_hz"]),
-            ),
+            action_space=action_space,
+            simulator_host=payload.get("simulator_host"),
         )
+
+    def _verify_start(
+        self, spec: EpisodeSpec, action_space: SimulatorActionSpace, scene: dict[str, Any], initial_state_digest: str
+    ) -> None:
+        verify_action_space(self.backend, action_space)
         expected = spec.expected_scene or {}
-        resolved = {key: session.scene.get(key) for key in expected}
+        resolved = {key: scene.get(key) for key in expected}
         if resolved != expected:
-            await self.close(session_id)
             raise RuntimeError(
                 f"episode {spec.episode_id} resolved the scene {resolved}, not the {expected} its spec expects: the "
                 "seed draws another scene on this simulator than on the one the spec was frozen against"
             )
         pinned = spec.expected_initial_state_digest
-        if pinned is not None and session.initial_state_digest != pinned:
-            await self.close(session_id)
+        if pinned is not None and initial_state_digest != pinned:
             raise RuntimeError(
-                f"episode {spec.episode_id} started from state {session.initial_state_digest}, not the {pinned} its "
+                f"episode {spec.episode_id} started from state {initial_state_digest}, not the {pinned} its "
                 "spec pins: the simulator or its init-state data changed since the spec was frozen. Serve the "
                 "simulator the cohort was frozen against, or freeze the cohort again against this one (build_cohort)"
             )
-        return session
 
     async def step(
         self,
