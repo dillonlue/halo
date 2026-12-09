@@ -265,7 +265,11 @@ decoding, as upstream's evaluation (`LIBEROSimRobot` and `XVLAAdapterPolicy`) do
 `LiberoRelease` reads any LIBERO suite's release and refuses one whose `meta.json` names another data layout than one
 suite's `libero_rlds` set (its two cameras, 8-D state and 7-D action). `load_gem4_native_libero_policy` loads the
 release as released, behind a `Gem4ModelWorker` whose batch builder is `build_gem4_libero_batch`, on the domain row
-its `meta.json` names: 11 for LIBERO-Object, 12 for LIBERO-Spatial. A release run on another suite's scenes is a
+its `meta.json` names: 11 for LIBERO-Object, 12 for LIBERO-Spatial. Loading gives the release's config
+`Gem4Config.libero_release`, its suite, row and statistics blocks, so a policy saved after an update carries them,
+and the loader reloads it on the same row and statistics (`load_native_libero_gem4` in `checkpoints.py`). A saved
+policy whose config carries none is refused by name, and a directory that is neither a release nor a saved policy,
+before any weight loads. A release run on another suite's scenes is a
 transfer test: the `embodiment_adapter` every rollout records names the release's suite (`release_suite`) beside the
 scene the server reports, and the [report](evaluation.md#cohorts) labels the run.
 

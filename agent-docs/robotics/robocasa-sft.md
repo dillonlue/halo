@@ -66,7 +66,8 @@ halo launch robocasa-gem4-sft <copy of examples/sft/robocasa/gem4-robocasa.yaml>
   text-SFT knobs it has no stage for, PEFT included. It clears the toolkit's Liger default, since there is no token
   loss to fuse, and names `actions` as the evaluation label.
 
-`halo/robotics/policies/gem4/checkpoints.py` loads either kind of checkpoint. A fine-tune saves its tokenizer
+`halo/robotics/policies/gem4/checkpoints.py` loads either kind of checkpoint, and on native LIBERO a release or a
+policy saved from one ([On native LIBERO](README.md#on-native-libero)). A fine-tune saves its tokenizer
 beside its weights, and `load_gem4_tokenizer` reads it; the release ships none and reads Gemma-4's. A `model_revision`
 off its default pins a Hub fine-tune and its tokenizer to that commit. A local directory, the release's included,
 refuses one, which it would load past, and a resume that loads its checkpoint takes none.

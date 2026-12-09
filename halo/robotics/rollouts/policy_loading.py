@@ -21,6 +21,7 @@ from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_from_blocks,
     is_gem4_release,
     load_gem4_tokenizer,
+    load_native_libero_gem4,
     load_robocasa_gem4,
 )
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
@@ -180,13 +181,6 @@ def _read_libero_release(release_dir: str) -> LiberoRelease:
     return LiberoRelease.from_meta(read_release_meta(release_dir))
 
 
-def _load_libero_release_worker(release_dir: str, *, device: str, policy_version: int, **worker) -> Gem4ModelWorker:
-    """The release loaded as released, with its 13 domain rows and no extra decoder, behind a GEM-4 worker built with
-    ``worker``'s batching and batch builder."""
-    model, _ = load_release(release_dir, dtype=torch.bfloat16, device=device)
-    return Gem4ModelWorker(model, load_gem4_tokenizer(release_dir), policy_version=policy_version, **worker)
-
-
 def load_gem4_libero_policy(
     release_dir: str,
     images: ImageStore,
@@ -204,14 +198,16 @@ def load_gem4_libero_policy(
     policy = Gem4LiberoPolicy(
         f"gem4:{release_dir}", images, release=release, scene_orientation=scene_orientation, scene_camera=scene_camera
     )
-    worker = _load_libero_release_worker(
-        release_dir, device=device, policy_version=policy_version, max_batch=max_batch
+    # The release as released, with its 13 domain rows and no extra decoder.
+    model, _ = load_release(release_dir, dtype=torch.bfloat16, device=device)
+    worker = Gem4ModelWorker(
+        model, load_gem4_tokenizer(release_dir), policy_version=policy_version, max_batch=max_batch
     )
     return policy, worker
 
 
 def load_gem4_native_libero_policy(
-    release_dir: str,
+    checkpoint: str,
     images: ImageStore,
     *,
     device: str,
@@ -220,16 +216,17 @@ def load_gem4_native_libero_policy(
     fp32_action_decoder: bool = False,
     action_std: float | None = None,
 ) -> tuple[Gem4NativeLiberoPolicy, Gem4ModelWorker]:
-    """A LIBERO release of any suite on native LIBERO, on the domain row and statistics its ``meta.json`` names, its
+    """A LIBERO release of any suite on native LIBERO, or a policy saved after an update of one, on the domain row and
+    statistics the release's ``meta.json`` names or the saved config carries (:func:`load_native_libero_gem4`), its
     worker building the model's inputs from LIBERO's shared payload, every sampling forward at ``max_batch`` rows.
     ``fp32_action_decoder`` turns the fp32 action decoders on, and ``action_std`` sets the standard deviation every
-    action dimension samples at, None keeping the release's; the policy records the fingerprints of what it loaded on
-    every sampled output. Raises, before any weight loads, for anything but a release's own directory and for a release
-    trained on other cameras, state or actions than one LIBERO suite's."""
-    release = _read_libero_release(release_dir)
-    worker = _load_libero_release_worker(
-        release_dir,
-        device=device,
+    action dimension samples at, None keeping the checkpoint's; the policy records the fingerprints of what it loaded
+    on every sampled output. Raises, before any weight loads, for a saved policy that carries no LIBERO release and for
+    a release trained on other cameras, state or actions than one LIBERO suite's."""
+    model, release = load_native_libero_gem4(checkpoint, device=device)
+    worker = Gem4ModelWorker(
+        model,
+        load_gem4_tokenizer(checkpoint),
         policy_version=policy_version,
         max_batch=max_batch,
         build_batch=functools.partial(build_gem4_libero_batch, release=release),
@@ -239,7 +236,7 @@ def load_gem4_native_libero_policy(
     if fp32_action_decoder:
         worker.model.config.fp32_action_decoder = True
     fingerprints = gem4_fingerprints(worker.model, worker.tokenizer, release.action_bounds, release.proprio_bounds)
-    return Gem4NativeLiberoPolicy(f"gem4:{release_dir}", images, release=release, fingerprints=fingerprints), worker
+    return Gem4NativeLiberoPolicy(f"gem4:{checkpoint}", images, release=release, fingerprints=fingerprints), worker
 
 
 def load_smolvla_libero_policy(

@@ -80,7 +80,8 @@ cast, and a GEM-4 fine-tune loads through `load_saved_policy`, at the RoPE frequ
 `load_gem4_libero_policy` loads the release ungrown instead, on its own LIBERO-Object domain row and statistics, and
 writes those as the store's bounds ([GEM-4-VLA → LIBERO adapter](README.md#libero-adapter)).
 
-`load_gem4_native_libero_policy` loads a LIBERO release of any suite the same way and binds it to native LIBERO
+`load_gem4_native_libero_policy` loads a LIBERO release of any suite, or a policy saved from one, the same way and
+binds it to native LIBERO
 ([GEM-4-VLA → On native LIBERO](README.md#on-native-libero)). Its `Gem4ModelWorker` builds the forward's inputs from
 the shared LIBERO payload with `build_gem4_libero_batch`, the worker's `build_batch`.
 

@@ -27,7 +27,7 @@ from halo.robotics.feedback.feedback_workers import (
 from halo.robotics.frames import FrameOrientation
 from halo.robotics.libero import LIBERO_FRAME_ORIENTATION, LIBERO_SCENE_CAMERA
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion
-from halo.robotics.policies.gem4.checkpoints import is_gem4_release
+from halo.robotics.policies.gem4.checkpoints import is_gem4_release, resolve_native_libero_release
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
 from halo.robotics.policies.gem4.native_libero import GEM4_LIBERO_CAMERA_FOR, Gem4NativeLiberoPolicy
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
@@ -357,7 +357,8 @@ def _reject_gem4_flags(
 ) -> None:
     """Raises, before any model loads, for GEM-4 flags this run cannot honour: adapter and camera flags off GEM-4,
     sampling-forward flags off GEM-4's RoboCasa row and native LIBERO, the orientation flag off the LIBERO adapter, a
-    LIBERO release (on LIBERO or through the adapter) beside bounds, a checkpoint other than the release or a revision,
+    LIBERO release (on LIBERO or through the adapter) beside bounds, a checkpoint other than the release (or on LIBERO
+    a policy saved from one) or a revision,
     sampling through the adapter, a temperature other than 0 or 1, an exploration std off temperature 1, and a camera
     some episode does not render."""
     libero_release = policy_class in (Gem4LiberoPolicy, Gem4NativeLiberoPolicy)
@@ -393,15 +394,20 @@ def _reject_gem4_flags(
                 f"a LIBERO release normalizes with its own LIBERO statistics ({policy_class.__name__}); drop "
                 f"{', '.join(given)}"
             )
-        if not is_gem4_release(args.model):
+        if policy_class is Gem4NativeLiberoPolicy:
+            try:
+                resolve_native_libero_release(args.model)
+            except ValueError as error:
+                raise SystemExit(str(error)) from error
+        elif not is_gem4_release(args.model):
             raise SystemExit(
                 f"{policy_class.__name__} runs a LIBERO release as LIBERO trained it; {args.model} is not the "
                 "release's directory (meta.json beside model.pt)"
             )
         if args.revision is not None:
             raise SystemExit(
-                f"{policy_class.__name__} loads the release directory {args.model} as it is, and --revision names a "
-                "Hub commit; drop --revision"
+                f"{policy_class.__name__} loads the directory {args.model} as it is, and --revision names a Hub "
+                "commit; drop --revision"
             )
         if policy_class is Gem4LiberoPolicy and settings.sampling.get("temperature", 0.0) > 0:
             raise SystemExit(

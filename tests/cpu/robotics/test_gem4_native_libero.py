@@ -19,6 +19,8 @@ from halo.distributed.parallelism_config import ParallelismConfig
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.evaluation.cohorts import read_cohort
 from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_CAMERAS, LIBERO_SCENE_CAMERA, LIBERO_WRIST_CAMERA
+from halo.robotics.policies.gem4 import checkpoints as gem4_checkpoints
+from halo.robotics.policies.gem4.checkpoints import libero_release_block
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, build_gem4_libero_batch
@@ -360,6 +362,47 @@ def test_a_sampled_native_decision_rescores_at_ratio_one_through_the_update_rows
     assert logged["ratio"] == pytest.approx(1.0, abs=1e-6) and logged["rollout_gap"] == pytest.approx(0.0, abs=1e-6)
 
 
+def test_a_policy_saved_after_an_update_reloads_on_its_release_s_row_and_statistics(monkeypatch, store, tmp_path):
+    """Loading a release gives its config the release's suite, row and statistics, so a policy saved after an update,
+    as the trainer's save_pretrained writes it beside its tokenizer, reloads through the native loader: the binding
+    and the forward's inputs are the release's, and the updated weights act bit for bit. A saved policy whose config
+    carries no release is refused by name before its weights load."""
+    patch_tiny_release_loads(monkeypatch, SPATIAL_META)
+    policy, worker = load_gem4_native_libero_policy(
+        str(write_release_dir(tmp_path / "spatial", SPATIAL_META)), store.images, device="cpu"
+    )
+    release = LiberoRelease.from_meta(SPATIAL_META)
+    assert worker.model.config.libero_release == libero_release_block(release)
+    model = worker.model.to(torch.bfloat16)
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.add_(0.01 * torch.randn(parameter.shape, generator=torch.Generator().manual_seed(3)).bfloat16())
+    saved = tmp_path / "round-1"
+    model.save_pretrained(saved)
+    worker.tokenizer.save_pretrained(saved)
+    reloaded, reloaded_worker = load_gem4_native_libero_policy(str(saved), store.images, device="cpu")
+    assert (reloaded.action_bounds, reloaded.proprio_bounds) == (release.action_bounds, release.proprio_bounds)
+    assert reloaded.embodiment_adapter == policy.embodiment_adapter
+    observation, _ = _observation(store)
+    payload = _prepare(reloaded, observation).payload
+    assert payload == _prepare(policy, observation).payload
+    inputs = [
+        each.build_batch(each.tokenizer, [payload], each.model.config.prompt_max_len)
+        for each in (worker, reloaded_worker)
+    ]
+    assert inputs[0].keys() == inputs[1].keys()
+    assert all(torch.equal(inputs[0][name], inputs[1][name]) for name in inputs[0])
+    sampling = {"temperature": 0.0}
+    assert reloaded_worker.act_batch([payload], sampling) == worker.act_batch([payload], sampling)
+    loads = []
+    monkeypatch.setattr(gem4_checkpoints, "load_saved_policy", lambda *a, **k: loads.append(a))
+    config = json.loads((saved / "config.json").read_text())
+    (saved / "config.json").write_text(json.dumps({**config, "libero_release": None}))
+    with pytest.raises(ValueError, match="carries no libero_release"):
+        load_gem4_native_libero_policy(str(saved), store.images, device="cpu")
+    assert loads == [], "a refused policy loaded its weights"
+
+
 def _cohort_flags(url, out, *extra):
     flags = ["--name", "gem4-spatial", "--backend", "libero", "--tasks", FAKE_TASK, "--scene-split", "libero_spatial"]
     flags += ["--episodes-per-task", "2", "--first-seed", "0", "--image-size", str(SIZE), "--temperature", "0"]
@@ -403,7 +446,7 @@ def test_load_refuses_a_directory_that_is_not_a_release_before_weights_load(monk
     weights_only = tmp_path / "weights-only"
     weights_only.mkdir()
     (weights_only / "model.pt").write_bytes(b"")
-    with pytest.raises(ValueError, match="not a release directory"):
+    with pytest.raises(ValueError, match="neither a LIBERO release directory"):
         load_gem4_native_libero_policy(str(weights_only), store.images, device="cpu")
     multidomain = write_release_dir(tmp_path / "multidomain", _meta(type="libero_rlds_multidomain"))
     with pytest.raises(ValueError, match="one suite's libero_rlds set"):
@@ -463,7 +506,7 @@ _NATIVE = ("--policy", "gem4", "--scene-split", "libero_spatial", "--temperature
             "without --gem4-adapter libero",
         ),
         ((*_NATIVE, "--revision", "f98b2d62"), "drop --revision"),
-        ((*_NATIVE, "--model", "unloaded"), "not the release's directory"),
+        ((*_NATIVE, "--model", "unloaded"), "neither a LIBERO release directory"),
     ],
 )
 def test_collect_rollouts_refuses_what_the_native_binding_cannot_run_before_loading(

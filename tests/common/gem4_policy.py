@@ -9,6 +9,7 @@ import torch
 from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
 from transformers.models.siglip.configuration_siglip import SiglipVisionConfig
 
+from halo.robotics.policies.gem4 import checkpoints as gem4_checkpoints
 from halo.robotics.policies.gem4.config import Gem4Config
 from halo.robotics.policies.gem4.model import Gem4Policy
 from halo.robotics.policies.gem4.processing import CROP_SIZE
@@ -152,9 +153,9 @@ def write_release_dir(path: Path, meta: dict) -> Path:
 
 
 def patch_tiny_release_loads(monkeypatch: pytest.MonkeyPatch, meta: dict) -> list[dict]:
-    """Makes every load of a release's weights through policy_loading a seeded tiny model of the LIBERO release's
-    shapes, with ``meta`` and a word-level tokenizer over the prompt template; returns the list of each load's keyword
-    arguments."""
+    """Makes every load of a release's weights through policy_loading, the native-LIBERO loader's included, a seeded
+    tiny model of the LIBERO release's shapes, with ``meta`` and a word-level tokenizer over the prompt template;
+    returns the list of each load's keyword arguments."""
     calls = []
 
     def load_release(_path, **kwargs):
@@ -163,6 +164,7 @@ def patch_tiny_release_loads(monkeypatch: pytest.MonkeyPatch, meta: dict) -> lis
         return Gem4Policy(libero_tiny_gem4_config()).eval(), meta
 
     monkeypatch.setattr(policy_loading, "load_release", load_release)
+    monkeypatch.setattr(gem4_checkpoints, "load_release", load_release)
     monkeypatch.setattr(
         policy_loading, "load_gem4_tokenizer", lambda *_args, **_kwargs: word_level_tokenizer(PROMPT_WORDS)
     )

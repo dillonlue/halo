@@ -183,6 +183,16 @@ class LiberoRelease:
     action_bounds: BoundsQ99
     proprio_bounds: BoundsQ99
 
+    def __post_init__(self):
+        widths = (len(self.action_bounds.q01), len(self.proprio_bounds.q01))
+        expected = (LIBERO_ACTION_SPEC.dim, LIBERO_POLICY_STATE_DIM)
+        if self.suite not in LIBERO_BACKEND.scene_splits or widths != expected:
+            raise ValueError(
+                f"a LIBERO release runs one suite of {list(LIBERO_BACKEND.scene_splits)} with statistics of a "
+                f"{expected[0]}-D action and an {expected[1]}-D state; got suite {self.suite!r} with statistics of "
+                f"{widths[0]} and {widths[1]}"
+            )
+
     @classmethod
     def from_meta(cls, meta: dict[str, Any]) -> "LiberoRelease":
         """Raises for a release fine-tuned on anything but one LIBERO suite's RLDS set, whose cameras, state and action
@@ -197,17 +207,9 @@ class LiberoRelease:
                 f"state and the 7-D action. This release names data type {data.get('type')!r} and dataset {dataset!r}"
             )
         action_bounds, proprio_bounds = release_norm_bounds(meta)
-        release = cls(
+        return cls(
             suite=suite, domain_id=int(data["domain_id"]), action_bounds=action_bounds, proprio_bounds=proprio_bounds
         )
-        widths = (len(release.action_bounds.q01), len(release.proprio_bounds.q01))
-        expected = (LIBERO_ACTION_SPEC.dim, LIBERO_POLICY_STATE_DIM)
-        if widths != expected:
-            raise ValueError(
-                f"a LIBERO release's statistics cover a {expected[0]}-D action and an {expected[1]}-D state; this "
-                f"release's cover {widths[0]} and {widths[1]}"
-            )
-        return release
 
 
 def merge_lora(base: torch.Tensor, lora_a: torch.Tensor, lora_b: torch.Tensor, scaling: float) -> torch.Tensor:

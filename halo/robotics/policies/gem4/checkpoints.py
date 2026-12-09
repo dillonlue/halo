@@ -9,8 +9,16 @@ import torch
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
 from halo.config_validation import differs_from_default
+from halo.robotics.policies.gem4.config import Gem4Config
 from halo.robotics.policies.gem4.model import Gem4Policy
-from halo.robotics.policies.gem4.release import GEMMA_REPO, GEMMA_REVISION, load_release, load_saved_policy
+from halo.robotics.policies.gem4.release import (
+    GEMMA_REPO,
+    GEMMA_REVISION,
+    LiberoRelease,
+    load_release,
+    load_saved_policy,
+    read_release_meta,
+)
 from halo.robotics.policies.gem4.robocasa import PANDA_OMRON_EXTRA_ACTION_DIM, ROBOCASA_NUM_DOMAINS
 from halo.robotics.policies.normalization import BoundsQ99
 
@@ -82,6 +90,55 @@ def load_robocasa_gem4(
             f"{checkpoint} has {model.config.num_domains} domains; RoboCasa's row needs {ROBOCASA_NUM_DOMAINS}"
         )
     return model
+
+
+def libero_release_block(release: LiberoRelease) -> dict:
+    """``release`` as ``Gem4Config.libero_release`` holds it: its suite, domain row and statistics blocks."""
+    return {
+        "suite": release.suite,
+        "domain_id": release.domain_id,
+        **gem4_bounds_blocks(release.action_bounds, release.proprio_bounds),
+    }
+
+
+def resolve_native_libero_release(checkpoint: str) -> LiberoRelease:
+    """The LIBERO release a native-LIBERO GEM-4 ``checkpoint`` runs as, read before any weight loads: a release
+    directory's ``meta.json``, or the ``libero_release`` a saved policy's config carries. Raises for a directory that
+    is neither, and for a saved policy whose config carries none, which no longer says which row and statistics it runs
+    on."""
+    if is_gem4_release(checkpoint):
+        return LiberoRelease.from_meta(read_release_meta(checkpoint))
+    if not (Path(checkpoint) / "config.json").is_file():
+        raise ValueError(
+            f"{checkpoint} is neither a LIBERO release directory (meta.json beside model.pt) nor a saved GEM-4 policy "
+            "(config.json beside its weights)"
+        )
+    block = Gem4Config.from_pretrained(checkpoint).libero_release
+    if block is None:
+        raise ValueError(
+            f"{checkpoint} is a saved GEM-4 policy whose config carries no libero_release, so nothing names the LIBERO "
+            "release, row and statistics it runs on: give a LIBERO release directory, or a policy saved after "
+            "load_native_libero_gem4 loaded it"
+        )
+    action_bounds, proprio_bounds = gem4_bounds_from_blocks(block)
+    return LiberoRelease(
+        suite=block["suite"], domain_id=block["domain_id"], action_bounds=action_bounds, proprio_bounds=proprio_bounds
+    )
+
+
+def load_native_libero_gem4(
+    checkpoint: str, *, device: str, dtype: torch.dtype = torch.bfloat16
+) -> tuple[Gem4Policy, LiberoRelease]:
+    """A LIBERO release as released, or a policy saved after an update of one, cast whole to ``dtype``, and the release
+    it runs as (:func:`resolve_native_libero_release`, checked before any weight loads). A release's config is given
+    its ``libero_release``, so every save of the policy carries it."""
+    release = resolve_native_libero_release(checkpoint)
+    if is_gem4_release(checkpoint):
+        model, _ = load_release(checkpoint, dtype=dtype, device=device)
+        model.config.libero_release = libero_release_block(release)
+    else:
+        model = load_saved_policy(checkpoint, dtype=dtype, device=device)
+    return model, release
 
 
 def load_gem4_tokenizer(checkpoint: str, revision: str | None = None) -> PreTrainedTokenizerBase:

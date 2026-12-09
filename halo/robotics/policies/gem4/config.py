@@ -12,7 +12,9 @@ class Gem4Config(PreTrainedConfig):
     (PandaOmron's base motion, torso and control mode). ``head_layer_indices`` names the Gemma hidden state each head
     block reads, by hidden-state index (0 is the embedding output). Placeholder ids are Gemma-4 ``<unused>`` tokens:
     the per-layer embeddings read them even where a projected embedding replaces the token. ``robocasa_bounds`` holds
-    the ``action`` and ``proprio`` q01/q99 blocks a RoboCasa fine-tune normalized with, so its checkpoints carry them.
+    the ``action`` and ``proprio`` q01/q99 blocks a RoboCasa fine-tune normalized with, so its checkpoints carry them;
+    ``libero_release`` holds the LIBERO release a native-LIBERO policy runs as (its suite, domain row and the release's
+    ``action`` and ``proprio`` blocks), so a policy saved after an update reloads on that row and statistics.
     ``value_head`` adds the state-value head a value-baseline policy update trains beside the policy,
     ``action_std_bounds`` holds the Gaussian's standard deviation inside ``[low, high]``, and ``fp32_action_decoder``
     runs the action decoders in fp32 on fp32 copies of their weights."""
@@ -43,6 +45,7 @@ class Gem4Config(PreTrainedConfig):
     soft_prompt_token_start: int = 259462
     wrist_token_start: int = 259494
     robocasa_bounds: dict | None = None
+    libero_release: dict | None = None
     value_head: bool = False
     action_std_bounds: tuple[float, float] | list[float] | None = None
     fp32_action_decoder: bool = False
