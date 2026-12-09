@@ -140,7 +140,8 @@ def test_the_head_pools_the_kept_tokens_alone_and_appends_the_proprio():
     features.requires_grad_(True)
     values = head(features, mask, proprio)
     assert values.dtype == torch.float32 and values.shape == (3,) and values.abs().min() > 0.2
-    torch.testing.assert_close(values.double(), _reference_values(head, features.detach(), mask, proprio))
+    reference = _reference_values(head, features.detach(), mask, proprio)
+    torch.testing.assert_close(values, reference.to(values.dtype))
     values.sum().backward()
     assert torch.isfinite(features.grad).all() and not features.grad[~mask].any()
     assert features.grad[mask].abs().sum(dim=-1).gt(0).all()
@@ -286,7 +287,8 @@ def test_smolvlas_value_pools_the_last_text_layers_output():
     assert torch.equal(conditioning.prefix_hidden, captured["hidden"])
     head = policy.value_head
     reference = _reference_values(head, conditioning.prefix_hidden, conditioning.pad_mask, None)
-    torch.testing.assert_close(_values(policy, inputs).double(), reference)
+    values = _values(policy, inputs)
+    torch.testing.assert_close(values, reference.to(values.dtype))
 
 
 def test_the_experts_value_reads_its_unmasked_features_and_its_proprio():
@@ -307,7 +309,7 @@ def test_the_experts_value_reads_its_unmasked_features_and_its_proprio():
     reference = _reference_values(
         policy.value_head, conditioning.features, conditioning.feature_mask, conditioning.proprio
     )
-    torch.testing.assert_close(base.double(), reference)
+    torch.testing.assert_close(base, reference.to(base.dtype))
 
 
 @pytest.mark.parametrize("name", POLICIES)
