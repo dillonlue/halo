@@ -24,13 +24,14 @@ from halo.distributed.parallelism_config import ParallelismConfig
 from halo.robotics.artifacts import TensorStore
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.rl.flow_evaluation import FlowSdeEvaluator, evaluate_flow_rows
-from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_update_rows
+from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_bootstrap_row, flow_update_rows
 from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator
 from halo.robotics.rl.outer_targets import attach_gae_inputs, attach_group_advantages
 from halo.robotics.rl.recorded_likelihoods import verify_behavior_policy
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.trainers.continuous_policy.behavior_snapshot import SNAPSHOT_FILE
 from halo.trainers.continuous_policy.trainer import ContinuousPolicyTrainer
+from halo.trainers.continuous_policy.value_targets import attach_value_targets
 from halo.trainers.grpo.objective.advantages import group_relative_advantages
 from tests.common.gloo import run_gloo_ranks
 from tests.common.parallelism import make_parallelism_config
@@ -74,11 +75,11 @@ def _grpo_rows(tensors, trajectories, *, version=0, sign=1.0) -> list[dict]:
     return attach_group_advantages(rows, advantages)
 
 
-def _ppo_rows(tensors, trajectories, *, version=0) -> list[dict]:
-    """The toy's episode ends at its horizon, where its reward is paid, so every rollout ends for good."""
+def _ppo_rows(tensors, trajectories, *, version=0, terminated=None) -> list[dict]:
+    """The rows of every rollout, each ended for good unless ``terminated`` says otherwise."""
     rewards = torch.tensor([recorded_reaching_reward(trajectory) for trajectory in trajectories])
     rows = [flow_update_rows(t, tensors, ReachingRobotPolicy(), policy_version=version) for t in trajectories]
-    return attach_gae_inputs(rows, rewards, [True] * len(trajectories))
+    return attach_gae_inputs(rows, rewards, terminated or [True] * len(trajectories))
 
 
 def _config(root: Path, **overrides) -> ContinuousPolicyConfig:
@@ -100,7 +101,9 @@ def _config(root: Path, **overrides) -> ContinuousPolicyConfig:
     return ContinuousPolicyConfig(**(settings | overrides))
 
 
-def _trainer(policy, rows, config, *, fingerprints=None, reference=None, parallelism=None) -> ContinuousPolicyTrainer:
+def _trainer(
+    policy, rows, config, *, fingerprints=None, reference=None, parallelism=None, bootstrap_rows=()
+) -> ContinuousPolicyTrainer:
     return ContinuousPolicyTrainer(
         model=policy,
         args=config,
@@ -111,6 +114,7 @@ def _trainer(policy, rows, config, *, fingerprints=None, reference=None, paralle
         parallelism_config=parallelism or ParallelismConfig(),
         evaluator=FlowSdeEvaluator(SCHEDULE, fingerprints or reaching_fingerprints(policy)),
         reference_model=reference,
+        value_bootstrap_rows=bootstrap_rows,
     )
 
 
@@ -419,6 +423,106 @@ def test_a_resumed_kl_update_logs_the_uninterrupted_one(tmp_path):
     logged = _losses(whole.state.log_history)
     assert len(logged) == 3 and all(entry["reference_kl"] > 0 for entry in logged)
     assert _losses(resumed.state.log_history) == logged
+
+
+def test_ppo_continues_a_horizon_cut_rollout_from_the_critics_value_at_its_last_observation(tmp_path):
+    """Under truncation: bootstrap a rollout its horizon cut continues from the critic's value at the observation it
+    stopped on, read from a value-only row through the trainer's own forward; the returns are frozen with it, and a cut
+    rollout with no such row raises."""
+    policy = ReachingFlowPolicy(seed=0)
+    tensors, trajectories = _rollouts(policy, tmp_path)
+    terminated = [trajectory.termination.reason == "success" for trajectory in trajectories]
+    assert not all(terminated)
+    rows = _ppo_rows(tensors, trajectories, terminated=terminated)
+    bootstrap = [
+        {**flow_bootstrap_row(trajectory, ReachingRobotPolicy()), "trajectory_index": index}
+        for index, trajectory in enumerate(trajectories)
+        if not terminated[index]
+    ]
+    final = [
+        trajectory.final_observation.state for trajectory in trajectories if trajectory.termination.reason != "success"
+    ]
+    assert [row["state"] for row in bootstrap] == [[*state["position"], *state["target"]] for state in final]
+    collated = FlowUpdateCollator(reaching_observations, decisions_per_batch=BATCH)(bootstrap[:2])
+    assert set(collated) == {"observations", "decision_mask"} and collated["decision_mask"].tolist() == [
+        True,
+        True,
+    ] + [False] * (BATCH - 2)
+    with pytest.raises(ValueError, match="decision rows and value-only rows in one batch"):
+        FlowUpdateCollator(reaching_observations)([rows[0], bootstrap[0]])
+    config = _config(tmp_path, advantage_estimator="value", max_steps=2)
+    with pytest.raises(ValueError, match="ran out its horizon and has no bootstrap value"):
+        _trainer(policy, _ppo_rows(tensors, trajectories, terminated=terminated), config).train()
+    trainer = _trainer(policy, rows, config, bootstrap_rows=bootstrap)
+    by_trainer = trainer._bootstrap_values()
+    with torch.no_grad():
+        direct = policy.state_values(policy.encode_observation(reaching_observations(bootstrap)))
+    torch.testing.assert_close(
+        torch.tensor([by_trainer[row["trajectory_index"]] for row in bootstrap]), direct, rtol=0, atol=1e-6
+    )
+    trainer.train()
+    frozen = json.loads((tmp_path / "run" / SNAPSHOT_FILE).read_text())["rows"]
+    expected = [dict(row) for row in _ppo_rows(tensors, trajectories, terminated=terminated)]
+    attach_value_targets(
+        expected,
+        [record["old_values"] for record in frozen],
+        by_trainer,
+        discount=config.discount,
+        gae_lambda=config.gae_lambda,
+        discount_unit=config.discount_unit,
+        truncation="bootstrap",
+    )
+    assert [record["returns"] for record in frozen] == [row["returns"] for row in expected]
+
+
+def _float64_returns(rows, values, bootstrap, *, discount, gae_lambda) -> list[float]:
+    """PPO's returns written out here: per rollout, from its last decision back, a decision of ``m`` executed steps
+    earns its steps' rewards discounted within it and discounts the next value by ``discount**m``; a terminated
+    rollout ends at 0 and a cut one at its bootstrap value."""
+    returns = [0.0] * len(rows)
+    for rollout in {row["trajectory_index"] for row in rows}:
+        order = sorted(
+            (index for index, row in enumerate(rows) if row["trajectory_index"] == rollout),
+            key=lambda index: rows[index]["decisions_to_end"],
+        )
+        terminated = rows[order[0]]["terminated"]
+        next_value, running = (0.0 if terminated else bootstrap[rollout]), 0.0
+        for index in order:
+            steps = rows[index]["step_rewards"]
+            earned = sum(reward * discount**step for step, reward in enumerate(steps))
+            delta = earned + discount ** len(steps) * next_value - values[index]
+            running = delta + discount ** len(steps) * gae_lambda * running
+            returns[index] = running + values[index]
+            next_value = values[index]
+    return returns
+
+
+def test_ppo_targets_follow_each_decisions_executed_steps_and_how_its_rollout_ended(tmp_path):
+    """One rollout ends for good on a short last chunk, one runs out its horizon and continues from the critic's value
+    where it stopped, the rest end for good at the horizon: the snapshot's returns are GAE's over each decision's
+    executed steps, in float64 here."""
+    policy = ReachingFlowPolicy(seed=0)
+    tensors, trajectories = _rollouts(policy, tmp_path)
+    rows = [flow_update_rows(t, tensors, ReachingRobotPolicy(), policy_version=0) for t in trajectories]
+    rows[0][-1]["executed_steps"] = 1
+    terminated = [True, False, *([True] * (len(trajectories) - 2))]
+    rewards = torch.tensor([recorded_reaching_reward(trajectory) for trajectory in trajectories])
+    rows = attach_gae_inputs(rows, rewards, terminated)
+    assert [len(row["step_rewards"]) for row in rows[:2]] == [2, 1]
+    bootstrap = [{**flow_bootstrap_row(trajectories[1], ReachingRobotPolicy()), "trajectory_index": 1}]
+    config = _config(tmp_path, advantage_estimator="value", max_steps=1, discount=0.9, gae_lambda=0.8)
+    trainer = _trainer(policy, rows, config, bootstrap_rows=bootstrap)
+    values_at_end = trainer._bootstrap_values()
+    trainer.train()
+    frozen = json.loads((tmp_path / "run" / SNAPSHOT_FILE).read_text())["rows"]
+    values = [record["old_values"] for record in frozen]
+    expected = _float64_returns(rows, values, values_at_end, discount=0.9, gae_lambda=0.8)
+    torch.testing.assert_close(
+        torch.tensor([record["returns"] for record in frozen], dtype=torch.float64),
+        torch.tensor(expected, dtype=torch.float64),
+        rtol=1e-6,
+        atol=1e-6,
+    )
 
 
 def _resume_refusal(tmp_path, rows, policy, reference=None, **overrides) -> None:

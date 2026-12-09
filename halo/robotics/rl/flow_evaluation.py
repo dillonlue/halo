@@ -95,6 +95,16 @@ def _require_one_forward(
     return calls[-1]
 
 
+def _critic_values(policy: nn.Module, observations: Mapping[str, Any]) -> torch.Tensor:
+    """The critic's fp32 ``[N]`` value of each observation's state, encoded and valued as one watched call each."""
+    with _watched_forwards(policy) as calls:
+        conditioning = policy.encode_observation(observations)
+        _require_one_forward(calls, 0, policy, "encode_observation")
+        values = policy.state_values(conditioning)
+        _require_one_forward(calls, 1, policy, "state_values")
+    return values
+
+
 def _rescored(
     policy: nn.Module, batch: Mapping[str, Any], schedule: FlowSdeSchedule, with_values: bool
 ) -> tuple[RescoredTrace, torch.Tensor | None]:
@@ -235,7 +245,10 @@ class FlowSdeEvaluator(PolicyEvaluatorBase):
         return evaluation, [{"old_log_probs": log_probs.tolist()} for log_probs in scored]
 
     def state_values(self, model: nn.Module, batch: Mapping[str, Any]) -> torch.Tensor:
-        return model.state_values(model.encode_observation(batch["observations"]))
+        """From the conditioning alone, as :func:`evaluate_flow_rows` values a decision's pre-action state: a batch of
+        :func:`~halo.robotics.rl.flow_update_rows.flow_bootstrap_row` rows values the observation each rollout stopped
+        on."""
+        return _critic_values(model, batch["observations"])
 
     def term_mask(self, batch: Mapping[str, Any], level: str) -> torch.Tensor:
         return _flow_term_mask(batch, level)

@@ -1,6 +1,7 @@
 """Recorded Flow-SDE decisions as policy-update rows: the input the policy acted on, rebuilt and checked against its
 recorded digest, the denoising path it sampled with the behavior log-density of each transition, read back from the
-trajectory store, and the fingerprints of the schedule and files it sampled with."""
+trajectory store, and the fingerprints of the schedule and files it sampled with; and the value-only row of the
+observation a rollout stopped on."""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -12,7 +13,7 @@ from halo.robotics.artifacts import TensorStore
 from halo.robotics.policies.distributions.flow_sde import FlowSdeTrace
 from halo.robotics.policies.policy_base import RobotPolicyBase
 from halo.robotics.rl.gem4_update_rows import UPDATE_TARGETS
-from halo.robotics.rl.recorded_likelihoods import prepare_recorded
+from halo.robotics.rl.recorded_likelihoods import prepare_after_last_step, prepare_recorded
 from halo.robotics.schema import FlowSdeTraceRecord, RobotTrajectory
 
 
@@ -73,6 +74,12 @@ def flow_update_rows(
     return rows
 
 
+def flow_bootstrap_row(trajectory: RobotTrajectory, policy: RobotPolicyBase) -> dict[str, Any]:
+    """The policy's input at the observation the rollout stopped on, after its last executed step: a value-only row the
+    critic values that state from, holding no path and taking no ratio."""
+    return dict(prepare_after_last_step(policy, trajectory).payload)
+
+
 @dataclass(frozen=True)
 class FlowUpdateCollator:
     """Stacks flow update rows into what :func:`~halo.robotics.rl.flow_evaluation.evaluate_flow_rows` reads: the
@@ -81,7 +88,8 @@ class FlowUpdateCollator:
     and ``policy_fingerprints``; ``decision_mask``; the targets the trainer attached; and the frozen reference's
     ``reference_means`` when the rows carry them. ``decisions_per_batch`` pads
     a shorter batch with copies of its last row that ``decision_mask`` marks False, so every batch has one shape and
-    padding counts for nothing."""
+    padding counts for nothing. A batch of :func:`flow_bootstrap_row` rows collates to its ``observations`` and
+    ``decision_mask`` alone; a batch mixing them with decision rows raises."""
 
     build_observations: Callable[[list[dict[str, Any]]], Mapping[str, torch.Tensor]]
     decisions_per_batch: int | None = None
@@ -94,6 +102,16 @@ class FlowUpdateCollator:
                     f"FlowUpdateCollator got {real} rows, over its decisions_per_batch of {self.decisions_per_batch}"
                 )
             rows = rows + [rows[-1]] * (self.decisions_per_batch - real)
+        sampled = {"flow_states" in row for row in rows}
+        if len(sampled) > 1:
+            raise ValueError(
+                "FlowUpdateCollator got decision rows and value-only rows in one batch; collate each apart"
+            )
+        if sampled == {False}:
+            return {
+                "observations": dict(self.build_observations(rows)),
+                "decision_mask": torch.arange(len(rows)) < real,
+            }
         batch = {
             "observations": dict(self.build_observations(rows)),
             **{

@@ -324,7 +324,11 @@ stochastic flow path, and on a changed input.
 `decision_mask` marks False. `outer_targets.py` attaches the outer targets for the whole decision, which every
 transition of the decision takes: `attach_group_advantages` gives every row its rollout's group-relative advantage and
 `trajectory_index`, and `attach_gae_inputs` gives the `trajectory_index`, `step_rewards` and `terminated` that
-[PPO targets](#ppo-targets) read, the rollout's reward on its last executed step.
+[PPO targets](#ppo-targets) read, the rollout's reward on its last executed step. Under `truncation: bootstrap` each
+rollout its horizon cut also needs `flow_bootstrap_row`, the policy's input at the observation it stopped on, passed
+under its `trajectory_index` in the trainer's `value_bootstrap_rows`. `FlowUpdateCollator` collates such rows to
+their observations alone, and the critic values the state from the conditioning there, before the first step; the
+returns it enters are frozen in the snapshot, so a resume reads none of it again.
 
 `evaluate_flow_rows(policy, batch, *, schedule, fingerprints, with_values=False, level="transition")`
 (`flow_evaluation.py`) rescores the recorded transitions with `rescore_flow_trace`, never on a resampled path. It
