@@ -24,18 +24,28 @@ _SHORT_ROW_COMPLETION = 1
 _ROWS = [[14, 15], [1, 2, 3, 4], [5, 6, 7], [8, 9, 10], [11, 12, 13]]
 _GATE_WEIGHT = "gate.weight"
 _GATE_BIAS = "gate.expert_bias"
+_ATTENTION_WEIGHT = "model.layers.0.attention.query_key_value.weight"
 
 
 class _Engine:
     """Holds a tensor per name and takes a push as the named engine's loader does: vLLM rebuilds a gate that received
-    its weight alone, SGLang copies what it is sent. Its score moves with every tensor it holds."""
+    its weight alone, SGLang copies what it is sent. Its score moves with every tensor it holds. ``reversed_on_push``
+    lands that tensor's rows reversed, as a loader that skips a layout permutation does: its sum, which the text rows
+    read, stays put, and only the image row, which reads where each value sits, sees it."""
 
     DROPPED_BALANCING_BIAS_MODEL_TYPES: frozenset[str] = frozenset()
 
-    def __init__(self, held: dict[str, torch.Tensor], backend: str, drop_from_push: str | None = None):
+    def __init__(
+        self,
+        held: dict[str, torch.Tensor],
+        backend: str,
+        drop_from_push: str | None = None,
+        reversed_on_push: str | None = None,
+    ):
         self.held = {name: tensor.clone() for name, tensor in held.items()}
         self._backend = backend
         self._drop = drop_from_push
+        self._reversed = reversed_on_push
         self._incoming: dict[str, torch.Tensor] = {}
 
     def __call__(self, **_client_args) -> _Engine:
@@ -61,6 +71,8 @@ class _Engine:
             self._incoming[name] = weights.detach().clone()
 
     def finish_weight_update(self) -> None:
+        if self._reversed in self._incoming:
+            self._incoming[self._reversed] = self._incoming[self._reversed].flip(0)
         for name, tensor in self._incoming.items():
             self.held[name] = tensor
         if self._backend == "vllm":
@@ -73,6 +85,10 @@ class _Engine:
     def score_completion_logprobs(self, prompt_ids: list[int], completion_ids: list[int]) -> list[float]:
         total = sum(tensor.double().sum().item() for tensor in self.held.values())
         return [total + token for token in completion_ids]
+
+    def image_row_score(self) -> list[float]:
+        values = self.held[self._reversed].double().flatten()
+        return [(values * torch.arange(values.numel(), dtype=torch.float64)).sum().item()]
 
 
 def _tiny_ep_ling():
@@ -112,9 +128,13 @@ def _row_runner(monkeypatch):
     monkeypatch.setattr(weight_push_exact, "_server_answers", lambda backend: True)
 
     def run(
-        backend: str, drop_from_push: str | None = None, reach: bool = False, reach_leave_out: str | None = None
+        backend: str,
+        drop_from_push: str | None = None,
+        reach: bool = False,
+        reach_leave_out: str | None = None,
+        reversed_on_push: str | None = None,
     ) -> dict[str, bool]:
-        engine = _Engine(as_served, backend, drop_from_push)
+        engine = _Engine(as_served, backend, drop_from_push, reversed_on_push)
         monkeypatch.setattr(weight_push_exact, "resolve_weight_sync_client", lambda name: engine)
         row = argparse.Namespace(
             family="bailing_moe", backend=backend, ep_size=1, tp_size=1, reach=reach, reach_leave_out=reach_leave_out
@@ -257,6 +277,16 @@ def test_leaving_a_pattern_out_of_its_own_round_fails_it(run_row):
     assert not checks["every_forwarded_name_reaches_the_served_model"]
 
 
+def test_a_push_only_the_image_row_reads_wrong_fails_the_unchanged_round(run_row, monkeypatch):
+    """A tensor landed in another row order, as vLLM's Mistral-native class lands a Pixtral tower's q_proj, leaves every
+    text row where it was: the unchanged round fails only once the image row is scored."""
+    monkeypatch.setattr(weight_push_exact, "_score_image_row", lambda client, messages: client.image_row_score())
+    assert run_row("vllm", reversed_on_push=_ATTENTION_WEIGHT)["unchanged_push_leaves_the_served_log_probs"]
+
+    monkeypatch.setattr(weight_push_exact, "_image_row", lambda model, backend: [{"role": "user", "content": "frame"}])
+    assert not run_row("vllm", reversed_on_push=_ATTENTION_WEIGHT)["unchanged_push_leaves_the_served_log_probs"]
+
+
 def test_a_zero_tensor_and_a_declared_drop_are_no_reach_rounds():
     """Scaling zeros moves nothing, as on a release Laguna's bias, and an engine that declares the drop owes no move."""
     client = SimpleNamespace(DROPPED_BALANCING_BIAS_MODEL_TYPES=frozenset({"laguna"}))
@@ -266,12 +296,17 @@ def test_a_zero_tensor_and_a_declared_drop_are_no_reach_rounds():
         "model.layers.N.mlp.experts.e_score_correction_bias": True,
         "model.vision_tower.layers.N.attn.weight": True,
     }
-    assert weight_push_exact._reach_patterns(forwarded, client, {"laguna"}) == [
+    assert weight_push_exact._reach_patterns(forwarded, client, {"laguna"}, False) == [
         "model.layers.N.self_attn.q_proj.weight"
     ]
     assert "model.layers.N.mlp.experts.e_score_correction_bias" in weight_push_exact._reach_patterns(
-        forwarded, client, {"bailing_moe"}
+        forwarded, client, {"bailing_moe"}, False
     )
+    # The image row reaches the vision tower, so its names owe a move once that row is scored.
+    assert weight_push_exact._reach_patterns(forwarded, client, {"laguna"}, True) == [
+        "model.layers.N.self_attn.q_proj.weight",
+        "model.vision_tower.layers.N.attn.weight",
+    ]
 
 
 def test_the_control_never_lands_in_a_tower_no_text_row_reaches():

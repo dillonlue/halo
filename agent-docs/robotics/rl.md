@@ -504,9 +504,10 @@ batch holding no image raises where its reduces could not pair with a peer's
 - `--limit-mm-per-prompt '{"image": 3}'` admits three cameras; raise it with `history`.
 - Qwen3.5 takes 64 tokens for a 256x256 frame, 504 for a three-camera prompt. Ministral 3 resizes each frame to
   280x280: 110 tokens a frame, 631 a prompt.
-- Serve Ministral 3 with its HF config and tokenizer at `--max-model-len 16384`, the most that config serves.
-  `--config-format mistral` lifts the cap but renders prompts through mistral_common, where token identity can
-  break first.
+- Serve Ministral 3 with its HF config and tokenizer at `--max-model-len 16384`, the most that config serves. A
+  Hub release needs `--config-format hf --load-format safetensors --tokenizer-mode hf`: vLLM's default route for it
+  is the native class, which no weight push lands in as sent
+  ([Dense mistral3 towers](../infrastructure/rollout-servers.md#dense-mistral3-towers)).
 - The trainer relies on vLLM returning the expanded image placeholders in `prompt_token_ids`; the id check fails the
   first step where it does not.
 - Robot tools need the family's tool parser: `--enable-auto-tool-choice --tool-call-parser qwen3_xml` on Qwen3.5

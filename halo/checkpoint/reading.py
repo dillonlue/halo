@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 import torch
 from huggingface_hub import get_safetensors_metadata, try_to_load_from_cache
-from huggingface_hub.errors import HfHubHTTPError, NotASafetensorsRepoError, OfflineModeIsEnabled
+from huggingface_hub.errors import HfHubHTTPError, HFValidationError, NotASafetensorsRepoError, OfflineModeIsEnabled
 from safetensors import SafetensorError, safe_open
 from safetensors.torch import load_file as _safetensors_load_file
 from transformers.utils import CONFIG_NAME
@@ -254,14 +254,42 @@ def find_hub_snapshot(path: str) -> tuple[str, str] | None:
     return None if found is None else (found["repo"].replace("--", "/"), found["commit"])
 
 
+def _find_cached_snapshot(repo: str, revision: str | None) -> str | None:
+    """This host's cached snapshot directory of ``repo`` at ``revision`` (its ``main`` ref for ``None``), found by its
+    config; ``None`` where the cache holds none."""
+    cached = try_to_load_from_cache(repo, CONFIG_NAME, revision=revision)
+    return os.path.dirname(cached) if isinstance(cached, str) else None
+
+
 def find_checkpoint_config(path: str) -> dict | None:
     """The JSON config of the checkpoint another host names by ``path``, as this host reads it: the directory's own,
     else the same hub snapshot from this host's cache; ``None`` where neither is here."""
     if (config := read_checkpoint_config(path, missing_ok=True)) is not None:
         return config
     snapshot = find_hub_snapshot(path)
-    cached = None if snapshot is None else try_to_load_from_cache(snapshot[0], CONFIG_NAME, revision=snapshot[1])
-    return read_checkpoint_config(os.path.dirname(cached)) if isinstance(cached, str) else None
+    directory = None if snapshot is None else _find_cached_snapshot(*snapshot)
+    return None if directory is None else read_checkpoint_config(directory)
+
+
+def _is_mistral_release_dir(directory: str) -> bool:
+    return os.path.isfile(os.path.join(directory, "params.json")) and bool(
+        glob.glob(os.path.join(directory, "consolidated*.safetensors"))
+    )
+
+
+def find_mistral_format_release(path: str, revision: str | None = None) -> bool | None:
+    """Whether the checkpoint another host names by ``path`` (a directory, a hub snapshot, or a hub repo id at
+    ``revision``) is a Mistral-format release, ``params.json`` beside ``consolidated*.safetensors``: read from the
+    directory where this host sees it, else from the same snapshot in this host's cache, which holds only the files
+    this host fetched, so a copy without both reads as ``None``, as does a checkpoint not here at all."""
+    if os.path.isdir(path):
+        return _is_mistral_release_dir(path)
+    snapshot = find_hub_snapshot(path)
+    try:
+        directory = _find_cached_snapshot(*snapshot) if snapshot is not None else _find_cached_snapshot(path, revision)
+    except HFValidationError:  # another host's local path, which spells no repo id
+        return None
+    return True if directory is not None and _is_mistral_release_dir(directory) else None
 
 
 def load_full_state_dict(checkpoint_dir: str, device: str = "cpu") -> dict[str, torch.Tensor] | None:

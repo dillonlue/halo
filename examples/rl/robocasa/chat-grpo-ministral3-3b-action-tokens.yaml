@@ -8,8 +8,8 @@
 #   --horizons '{"CloseFridge": 300}' --episodes-per-task 50 --first-seed 1000 --executed-steps 8 --temperature 1.0
 #   --sim-endpoints http://127.0.0.1:8100 --out <cohort.json>
 # vLLM (halo:vllm-0.32.0, GPU 1), the SFT checkpoint by the same path the trainer loads, with its HF config and
-# tokenizer (no --config-format or --tokenizer-mode mistral, which render prompts through mistral_common; the HF config
-# serves at most a 16384-token context):
+# tokenizer, which serve at most a 16384-token context. A Hub release instead needs --config-format hf --load-format
+# safetensors --tokenizer-mode hf, as its default route is a class no weight push lands in:
 #   VLLM_CUDA_DEVICES=1 VLLM_MODEL=<checkpoint> VLLM_TOOL_CALLING_FLAGS= VLLM_GPU_MEM=0.6
 #   VLLM_EXTRA_ARGS="--limit-mm-per-prompt '{\"image\": 3}' --max-model-len 16384"
 #   docker compose -f docker-compose.vllm.yml up vllm-server

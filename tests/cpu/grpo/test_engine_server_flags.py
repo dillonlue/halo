@@ -149,22 +149,123 @@ _SCALE_START = 16384
 def test_a_vllm_server_not_known_to_scale_queries_is_held_to_the_scale_start(config_format, window, refused):
     """vLLM applies the llama-4 query scale only off a params.json config, and names its launch flag, not what ``auto``
     resolved to: only ``--config-format mistral`` is known scaled. A window that ends at the start serves no scaled
-    position, and one more does."""
+    position, and one more does. The remedy is the window alone, as the scaled route is the native class no push lands
+    in; these rows push no base, so that route's own refusal (tested below) stays out of them."""
     server = FakeVLLMServer()
     try:
         server.config_format, server.max_model_len = config_format, window
-        _verify(server, VLLMWeightSyncClient, is_moe=False)
+        _verify(server, VLLMWeightSyncClient, is_moe=False, pushes_base=False)
         if refused:
             reach = "it reports no window" if window is None else f"its window of {window} reaches it"
-            with pytest.raises(
-                ValueError, match=f"--max-model-len {_SCALE_START}, or with --config-format mistral"
-            ) as e:
-                _verify(server, VLLMWeightSyncClient, is_moe=False, llama_4_scale_start=_SCALE_START)
+            with pytest.raises(ValueError, match=f"Serve with --max-model-len {_SCALE_START}:") as e:
+                _verify(
+                    server, VLLMWeightSyncClient, is_moe=False, pushes_base=False, llama_4_scale_start=_SCALE_START
+                )
             assert "not the route --config-format auto took" in str(e.value) and reach in str(e.value), str(e.value)
+            assert "or with --config-format mistral" not in str(e.value), str(e.value)
         else:
-            _verify(server, VLLMWeightSyncClient, is_moe=False, llama_4_scale_start=_SCALE_START)
+            _verify(server, VLLMWeightSyncClient, is_moe=False, pushes_base=False, llama_4_scale_start=_SCALE_START)
     finally:
         server.close()
+
+
+def _mistral_release(directory) -> str:
+    """A Mistral-format release as vLLM's ``auto`` formats detect one: ``params.json`` beside
+    ``consolidated.safetensors``, with the ``config.json`` the release also ships."""
+    _checkpoint(directory, model_type="mistral3")
+    (directory / "params.json").write_text("{}")
+    (directory / "consolidated.safetensors").write_bytes(b"")
+    return str(directory)
+
+
+_HF_ROUTE_FLAGS = "--config-format hf --load-format safetensors --tokenizer-mode hf"
+
+
+@pytest.mark.parametrize(
+    ("config_format", "load_format", "checkpoint", "refused"),
+    [
+        ("auto", "auto", "release", True),
+        ("mistral", "mistral", "release", True),
+        ("hf", "auto", "release", True),
+        ("auto", "safetensors", "release", True),
+        ("hf", "safetensors", "release", False),
+        ("hf", "hf", "release", False),
+        ("auto", "auto", "export", False),
+        ("auto", "auto", "params-only", False),
+    ],
+    ids=["release-auto", "release-mistral", "release-hf-config", "release-hf-weights", "release-hf", "release-hf-hf"]
+    + ["export-auto", "params-only-auto"],
+)
+def test_a_mistral_release_takes_a_push_only_through_its_hf_config(
+    tmp_path, config_format, load_format, checkpoint, refused
+):
+    """vLLM's ``auto`` formats serve a release holding ``params.json`` and ``consolidated*.safetensors`` through its
+    native class, whose loader takes the vision q/k a push sends in another row order and drops the projector's names,
+    so on a release only the ``hf`` config and weights take a push. A Halo export ships neither file, and
+    ``params.json`` without the native weights is no release to vLLM. A run whose base no push carries is not held to
+    the route."""
+    server = FakeVLLMServer()
+    try:
+        server.model_path = _mistral_release(tmp_path) if checkpoint == "release" else _checkpoint(tmp_path)
+        if checkpoint == "params-only":
+            (tmp_path / "params.json").write_text("{}")
+        server.config_format, server.load_format = config_format, load_format
+        if refused:
+            with pytest.raises(ValueError, match=f"Mistral-native class.*HF config with {_HF_ROUTE_FLAGS}"):
+                _verify(server, VLLMWeightSyncClient, is_moe=False)
+            _verify(server, VLLMWeightSyncClient, is_moe=False, pushes_base=False)
+        else:
+            _verify(server, VLLMWeightSyncClient, is_moe=False)
+    finally:
+        server.close()
+
+
+@pytest.mark.parametrize("named_by", ["snapshot", "hub-id"])
+def test_a_mistral_release_the_server_names_is_read_from_this_hosts_hub_cache(tmp_path, monkeypatch, named_by):
+    """The server's cache sits elsewhere, or its launch names the release by hub id: the same repo and commit are read
+    from this host's."""
+    commit = "b" * 40
+    repo = tmp_path / "models--org--release"
+    _mistral_release(repo / "snapshots" / commit)
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text(commit)
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+    server = FakeVLLMServer()
+    server.model_path = (
+        f"/server/hf/hub/models--org--release/snapshots/{commit}" if named_by == "snapshot" else "org/release"
+    )
+    try:
+        with pytest.raises(ValueError, match="Mistral-native class"):
+            _verify(server, VLLMWeightSyncClient, is_moe=False)
+    finally:
+        server.close()
+
+
+def test_a_served_checkpoint_this_host_cannot_read_passes_unless_its_launch_names_the_native_route():
+    """``auto`` on a checkpoint this host cannot see could take either route, so it reads as unread; an explicit
+    ``mistral`` format is the native route wherever the checkpoint sits."""
+    server = FakeVLLMServer()
+    try:
+        _verify(server, VLLMWeightSyncClient, is_moe=False)
+        server.load_format = "mistral"
+        with pytest.raises(ValueError, match="Mistral-native class"):
+            _verify(server, VLLMWeightSyncClient, is_moe=False)
+    finally:
+        server.close()
+
+
+def test_vllm_servers_serving_one_release_through_two_routes_do_not_share_a_group(tmp_path):
+    """One broadcast would land in two layouts."""
+    servers = [FakeVLLMServer(), FakeVLLMServer()]
+    try:
+        for server in servers:
+            server.model_path = _mistral_release(tmp_path)
+        servers[0].config_format, servers[0].load_format = "hf", "safetensors"
+        with pytest.raises(ValueError, match="disagree on their serves_hub_layout"):
+            verify_group_servers([s.url for s in servers], backend="vllm", connection_timeout=5.0)
+    finally:
+        for server in servers:
+            server.close()
 
 
 # Devstral Small 2's start, which SGLang 0.5.22 does not read: it scales every ministral3 tower from 16,384.
@@ -201,14 +302,13 @@ def test_sglang_is_held_only_to_a_scale_start_it_does_not_read(start, window, re
 @pytest.mark.parametrize("engine_cls", [FakeVLLMServer, FakeSGLangServer], ids=["vllm", "sglang"])
 def test_servers_that_differ_in_window_or_query_scale_share_one_group(engine_cls, tmp_path):
     """Each server's own preflight holds its window and its query scale to the trained tower, and neither changes how a
-    broadcast loads, so a fleet that differs in them forms one group, explicit or ``auto``."""
+    broadcast loads, so a fleet that differs in them forms one group. On vLLM the launch that scales is also the native
+    route, which does change it (the two-route test above)."""
     servers = [engine_cls(), engine_cls()]
     try:
         for server, window in zip(servers, (32768, 65536), strict=True):
             server.model_path = _checkpoint(tmp_path)
             server.max_model_len = window
-        if engine_cls is FakeVLLMServer:
-            servers[1].config_format = "mistral"
         verify_group_servers(
             [s.url for s in servers], backend=engine_cls.CLIENT_CLASS.BACKEND_KEY, connection_timeout=5.0
         )

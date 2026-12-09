@@ -167,8 +167,8 @@ def _llama_4_scale_refusal(
             f"params.json and none off a config.json, while the trainer scales every query from position {start}"
         )
         remedy = (
-            f"Serve with {client_cls.CONTEXT_WINDOW_FLAG} {start}, or with --config-format mistral on a checkpoint "
-            f"that ships the release's params.json, which applies the scale."
+            f"Serve with {client_cls.CONTEXT_WINDOW_FLAG} {start}: --config-format mistral applies the scale, but "
+            f"serves the release through its native class, which a weight push does not land in as sent."
         )
     else:
         return None
@@ -203,6 +203,14 @@ def _server_flag_refusals(
         refusals.append(f"its image lacks the {patch} patch, which the served model's updates need: {effect}")
     if needs.pushes_base:
         refusals.extend(_quantization_refusals(flags, needs))
+    if needs.pushes_base and flags.serves_hub_layout is False:
+        refusals.append(
+            f"it serves a Mistral-format release (params.json beside consolidated*.safetensors) through "
+            f"{client_cls.ENGINE_RELEASE}'s Mistral-native class, whose loader expects the release's own names and "
+            f"layout: it takes the Pixtral tower's q_proj and k_proj a push sends in another row order and drops the "
+            f"multi_modal_projector tensors, behind a 200, so even a push of unchanged weights changes every image "
+            f"turn. Serve it through its HF config with {client_cls.HUB_LAYOUT_FLAGS}."
+        )
     if needs.pushes_base and needs.is_moe and flags.moe_backend not in (None, "triton"):
         refusals.append(
             f"its MoE backend is {flags.moe_backend!r}, which repacks expert weights, so every push would corrupt "

@@ -42,9 +42,11 @@ the compose file mounts under `/jinja-templates/`.
 Every variable and its default:
 [Rollout Servers → vLLM](../agent-docs/infrastructure/rollout-servers.md#vllm) ↗.
 
-To serve a Ministral 3 Hub release, add `--config-format mistral` through
-`VLLM_EXTRA_ARGS`, which applies the tower's llama-4 query scale. Without it the
-trainer refuses a window past position 16,384, so cap it with `--max-model-len 16384`
+To serve a Ministral 3 Hub release, add `--config-format hf --load-format safetensors
+--tokenizer-mode hf --max-model-len 16384` through `VLLM_EXTRA_ARGS`. By default vLLM
+serves a release through its native class, which a weight push does not land in as
+sent, and the trainer refuses it. The HF config applies no llama-4 query scale, so
+the window stops at position 16,384
 ([Dense mistral3 towers](../agent-docs/infrastructure/rollout-servers.md#dense-mistral3-towers) ↗).
 
 ### Tool parsers
