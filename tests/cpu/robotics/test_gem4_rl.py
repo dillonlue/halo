@@ -919,6 +919,27 @@ def test_the_update_ends_at_the_first_step_whose_approx_kl_passes_target_kl(reco
     assert steps[0]["analytic_kl"] == 0.0 < steps[1]["analytic_kl"]
 
 
+def test_an_update_ends_at_target_kl_on_a_step_that_also_holds_a_unit_past_max_log_ratio(recorded, tmp_path):
+    """One row's unit sits 120 nats past its recorded density and the others 0.5 nats: the step is skipped for the
+    first, and the others' approx KL passes target_kl, which ends the update there instead of skipping every step."""
+    store, policy, model, tokenizer = recorded
+    rows = _rows(store, policy, _config(tmp_path))
+    for index, row in enumerate(rows):
+        log_ratio = 120.0 if index == 0 else 0.5
+        elements = sum(row["action_mask"]) * len(row["policy_actions"][0])
+        row["rollout_log_probs"] = [
+            [value - log_ratio / elements for value in step] for step in row["rollout_log_probs"]
+        ]
+    config = _config(
+        tmp_path, per_device_train_batch_size=len(rows), max_steps=3, target_kl=1e-6, behavior_gap_tolerance=1e9
+    )
+    trainer = _trainer(model, tokenizer, rows, config)
+    trainer.train()
+    steps = [entry for entry in trainer.state.log_history if "loss" in entry]
+    assert [(entry["step"], entry["skipped_step"], entry["refused_units"]) for entry in steps] == [(1, 1.0, 1.0)]
+    assert steps[0]["approx_kl"] > 1e-6 and trainer.state.global_step == 1
+
+
 def test_constant_action_dims_leave_every_log_density(recorded, tmp_path):
     """Dimensions 9 and 10 have q01 == q99, as PandaOmron's base yaw and torso do in CloseFridge: whatever a sample
     holds there executes as one action, so neither the gate nor the loss reads them."""

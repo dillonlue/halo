@@ -347,15 +347,15 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         whose log-ratio is non-finite or past ``max_log_ratio``, one in which no unit carries a gradient (every
         advantage 0, or every ratio clipped where its advantage pushes), or one whose approx KL is past ``target_kl``
         does not reach the optimizer (:meth:`create_optimizer`); its logged loss counts as computed. Past
-        ``target_kl`` the update ends, and past ``max_consecutive_skipped_steps`` skipped steps in a row it raises on
-        every rank."""
+        ``target_kl`` the update ends, whatever else skips the step, and past ``max_consecutive_skipped_steps``
+        skipped steps in a row it raises on every rank."""
         grad_norm = super()._get_grad_norm(model, grad_norm=grad_norm)
         args = self.args
         window = torch.zeros(4, dtype=torch.float64) if self._window_counts is None else self._window_counts
         refused, carrying, kl_sum, units = _sum_across_ranks(window)
         self._window_counts = None
         kl = kl_sum / units if units else 0.0
-        reason, ends_update = None, False
+        reason = None
         if refused:
             reason = (
                 f"{int(refused)} ratio unit(s) had a non-finite log-ratio or one past "
@@ -363,11 +363,11 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
             )
         elif not carrying:
             reason = "no ratio unit carried a gradient: every advantage was 0, or every ratio was clipped"
-        elif args.target_kl is not None and kl > args.target_kl:
-            reason, ends_update = (
-                f"its approx KL {kl:.4g} is past target_kl={args.target_kl}, which ends the update",
-                True,
-            )
+        # The approx KL reads only the usable units, so it measures the policy's move even on a step that refuses some.
+        ends_update = args.target_kl is not None and kl > args.target_kl
+        if ends_update:
+            past = f"its approx KL {kl:.4g} is past target_kl={args.target_kl}, which ends the update"
+            reason = past if reason is None else f"{reason}; {past}"
             self.control.should_training_stop = True
             if args.save_strategy == SaveStrategy.STEPS:
                 self.control.should_save = True

@@ -81,14 +81,14 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
         default=5,
         metadata={
             "help": "Raise once more steps in a row than this applied nothing (a refused unit, no unit carrying a "
-            "gradient): a skipped step leaves the policy where it was."
+            "gradient) without passing target_kl: a skipped step leaves the policy where it was."
         },
     )
     target_kl: float | None = field(
         default=None,
         metadata={
-            "help": "End the update at the first step whose approx KL, over its units on every rank, exceeds it; that "
-            "step applies nothing. Unset never ends it early."
+            "help": "End the update at the first step whose approx KL, over its usable units on every rank, exceeds it, "
+            "even if the step is skipped for another reason; that step applies nothing. Unset never ends it early."
         },
     )
     mask_constant_action_dims: bool = field(

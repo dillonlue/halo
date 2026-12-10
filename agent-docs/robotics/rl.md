@@ -126,8 +126,8 @@ schedule still advance. A skipped step leaves the policy where it was, so more t
 them in a row raise on every rank. A step whose gradient norm is non-finite stays [the non-finite step
 guard](../reference/trainer-architecture.md#non-finite-steps)'s to skip, count and report.
 
-`target_kl` ends the update at the first step whose approx KL, over its units on every rank, exceeds it; that
-step applies nothing, and a run saving by steps saves there.
+`target_kl` ends the update at the first step whose approx KL, over its usable units on every rank, exceeds it,
+a step skipped for another reason included; that step applies nothing, and a run saving by steps saves there.
 
 `loss_reduction` states how units weigh. A step's policy loss is the sum over its units of each unit's weight times
 its clipped surrogate, divided by the step's number of units on every rank; the value loss is the sum over its real
