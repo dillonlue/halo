@@ -1,8 +1,9 @@
 """The joint update of a command flow expert on native LIBERO, on tiny Ministral 3 and Neso-4B towers whose spans are
 forced: robot_policy_rl.py updates their rollouts at ratio 1 and rollout gap 0 per branch and moves every part of the
-policy, each decision counts the units its kind sampled, the joint gradient is the sum of its branches', the update
-refuses what it cannot train before any weight loads, and check_joint_gradients.py passes and fails a detached
-branch."""
+policy, each decision counts the units its kind sampled of the branches scored, the joint gradient is the sum of its
+branches', a token-only, an expert-only flow and a backbone-only update train what their scope and branches reach, the
+update refuses what it cannot train before any weight loads, and check_joint_gradients.py passes and fails a detached
+branch. Joint GRPO raises the commanded-reaching toy's reward and command accuracy, and negated advantages lower them."""
 
 import asyncio
 import contextlib
@@ -12,13 +13,16 @@ import json
 import shutil
 import sys
 from pathlib import Path
+from typing import get_args
 from unittest import mock
 
 import pytest
 import torch
 
 from halo.configs.continuous_policy import ContinuousPolicyConfig
-from halo.robotics.artifacts import TrajectoryStore
+from halo.configs.robotics import RobotPolicyRLScriptArguments, RobotScoredBranch
+from halo.distributed.parallelism_config import ParallelismConfig
+from halo.robotics.artifacts import TensorStore, TrajectoryStore
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.flow_expert.conditioning import CommandFlowConditioning
 from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
@@ -28,13 +32,31 @@ from halo.robotics.rl.command_flow_evaluation import CommandFlowSdeEvaluator
 from halo.robotics.rl.command_flow_update_rows import CommandFlowUpdateCollator, command_flow_update_rows
 from halo.robotics.rl.outer_targets import attach_group_advantages
 from halo.robotics.rl.recorded_likelihoods import recorded_sampling
+from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rl.trainable_scope import apply_trainable_scope
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_loading import load_libero_command_flow_expert
-from halo.robotics.rollouts.policy_workers import build_command_flow_sampling, resolve_command_flow_sampling
+from halo.robotics.rollouts.policy_workers import (
+    CommandFlowSampling,
+    build_command_flow_sampling,
+    resolve_command_flow_sampling,
+)
 from halo.trainers.continuous_policy.objective import clipped_policy_objective
+from halo.trainers.continuous_policy.trainer import ContinuousPolicyTrainer
+from halo.trainers.grpo.objective.advantages import group_relative_advantages
+from tests.common.commanded_reaching import (
+    SPAN_TOKENS,
+    CommandedReachingPolicy,
+    CommandedReachingRobotPolicy,
+    collect_commanded_rollouts,
+    commanded_observations,
+    commanded_returns,
+    recorded_commanded_reward,
+    warm_start_commanded_motor,
+)
 from tests.common.repo import load_script_module
 from tests.common.simulator_servers import LIBERO
+from tests.common.target_reaching import reaching_fingerprints
 from tests.common.tiny_vlm_backbones import (
     force_command_span,
     save_tiny_command_flow_expert,
@@ -199,9 +221,18 @@ def _update(argv: list[str], *patches) -> dict:
     return history
 
 
-def _argv(tmp_path: Path, model_type: str, expert: Path, store: Path, *overrides: str) -> list[str]:
+def _argv(
+    tmp_path: Path,
+    model_type: str,
+    expert: Path,
+    store: Path,
+    *overrides: str,
+    scored_branches: list[str] | None = None,
+) -> list[str]:
+    """The update's arguments on the recipe, with ``scored_branches``, a YAML-only field, written into it when given."""
     recipe = tmp_path / "joint-grpo.yaml"
-    recipe.write_text(f"policy: {POLICIES[model_type]}\n{RECIPE}")
+    branches = "" if scored_branches is None else f"scored_branches: {scored_branches}\n"
+    recipe.write_text(f"policy: {POLICIES[model_type]}\n{RECIPE}{branches}")
     paths = [f"--model_name_or_path={expert}", f"--rollout_store={store}", f"--output_dir={tmp_path / 'update'}"]
     return [str(recipe), *paths, *overrides]
 
@@ -293,6 +324,35 @@ def test_each_decision_counts_the_units_its_kind_sampled(collected):
         dataclasses.replace(trajectory, decisions=tuple(dropped))
 
 
+def test_scored_branches_leave_the_other_branch_s_units_out(collected):
+    """An evaluator scoring one branch counts that branch's units as the joint one does and none of the other's, in
+    its evaluation, its term mask and its row units; one naming no branch, a branch twice or another branch is
+    refused. A recipe's branches are the evaluator's, and its parse refuses the same."""
+    policy = _loaded(collected.expert)
+    rows = list(_one_of_each(collected, policy))
+    batch = CommandFlowUpdateCollator(FAMILY.observations(policy, device="cpu"), decisions_per_batch=4)(rows)
+    joint = _evaluator(collected.store, collected.expert, policy)
+    slots, steps = policy.adapter.max_span_tokens, SDE.num_steps
+    units = {"command": slice(None, slots), "flow": slice(slots, None)}
+    counted = {"command": [len(rows[0]["span_ids"]), 0, 1], "flow": [steps, steps, 0]}
+    for scored, other in (("command", "flow"), ("flow", "command")):
+        evaluator = CommandFlowSdeEvaluator(joint.sampling, joint.fingerprints, (scored,))
+        mask = evaluator.term_mask(batch, "factor")
+        assert torch.equal(mask[:, units[scored]], joint.term_mask(batch, "factor")[:, units[scored]])
+        assert not mask[:, units[other]].any()
+        with torch.no_grad():
+            assert torch.equal(evaluator.evaluate(policy, batch, level="factor", with_values=False).term_mask, mask)
+        assert [evaluator.row_units(row, "factor") for row in rows] == counted[scored]
+        assert evaluator.snapshot_settings()["scored_branches"] == [scored]
+    assert get_args(RobotScoredBranch) == CommandFlowSdeEvaluator.BRANCHES
+    assert RobotPolicyRLScriptArguments().scored_branches == list(CommandFlowSdeEvaluator.BRANCHES)
+    for named in ((), ("flow", "flow"), ("tokens",)):
+        with pytest.raises(ValueError, match="scores some of its BRANCHES"):
+            CommandFlowSdeEvaluator(joint.sampling, joint.fingerprints, named)
+        with pytest.raises(ValueError, match="scored_branches"):
+            RobotPolicyRLScriptArguments(scored_branches=list(named))
+
+
 def test_a_drawn_span_scores_at_its_recorded_log_probabilities_bit_for_bit(collected):
     """Spans drawn from the policy's own softmax at the sampling temperature score, at the worker's batch shape, at
     exactly the log-probabilities the worker recorded, far from 0; scoring them at another temperature is refused."""
@@ -367,9 +427,69 @@ def test_the_joint_gradient_is_the_sum_of_its_branches_and_a_motor_row_reaches_i
 
 
 @pytest.mark.parametrize(
+    ("scope", "branches", "moved"),
+    [
+        ("full", ["command"], set(CHECK.REACHED["command"])),
+        ("action_expert", ["flow"], {"expert"}),
+        ("backbone", ["command", "flow"], set(CHECK.GROUPS) - {"expert"}),
+    ],
+    ids=["token-only", "flow-only-expert", "backbone"],
+)
+def test_an_ablation_trains_what_its_scope_and_branches_reach(collected, tmp_path, scope, branches, moved):
+    """A token-only update of the whole policy leaves the expert as it was, a flow-only update of the expert scores no
+    token unit and leaves the backbone, and a backbone update of both branches trains the VLM alone. The trainer gets
+    the decisions holding a scored unit alone, each first step scores its branches at ratio 1 and rollout gap 0, and no
+    step logs a branch it does not score."""
+    argv = _argv(
+        tmp_path,
+        collected.model_type,
+        collected.expert,
+        collected.store,
+        f"--trainable_scope={scope}",
+        scored_branches=branches,
+    )
+    handed, trainer_init = [], UPDATE.ContinuousPolicyTrainer.__init__
+
+    def recording_init(self, *args, **kwargs):
+        handed.extend(kwargs["train_dataset"])
+        trainer_init(self, *args, **kwargs)
+
+    history = _update(
+        argv,
+        mock.patch.object(FAMILY, "load", _forcing_load(MOVE_TO)),
+        mock.patch.object(UPDATE.ContinuousPolicyTrainer, "__init__", recording_init),
+    )
+    decisions = [d.output for t in TrajectoryStore(collected.store) for d in t.decisions]
+    holding = [("command" in branches and o.token_ids) or ("flow" in branches and o.flow_trace) for o in decisions]
+    assert len(handed) == sum(map(bool, holding))
+    logged = {key.removeprefix("ratio/") for entry in history["log"] for key in entry if key.startswith("ratio/")}
+    assert logged == set(branches)
+    first = history["log"][0]
+    for branch in branches:
+        assert first[f"ratio/{branch}"] == 1.0 and first[f"rollout_gap/{branch}"] == 0.0, (branch, first)
+    start, _ = FAMILY.load(collected.expert, device="cpu")
+    updated, _ = FAMILY.load(tmp_path / "update" / "checkpoint-1", device="cpu")
+    assert _moved_groups(start, updated) == moved
+
+
+@pytest.mark.parametrize("branches", [["command", "flow"], ["command"]], ids=["joint", "token-only"])
+def test_the_update_refuses_span_tokens_scored_over_a_frozen_backbone_before_loading(collected, tmp_path, branches):
+    unloaded = mock.patch.object(FAMILY, "load", side_effect=AssertionError("the policy was loaded"))
+    argv = _argv(
+        tmp_path,
+        collected.model_type,
+        collected.expert,
+        collected.store,
+        "--trainable_scope=action_expert",
+        scored_branches=branches,
+    )
+    with pytest.raises(ValueError, match=r"freezes the backbone, .* Set scored_branches: \[flow\] under it"):
+        _update(argv, unloaded)
+
+
+@pytest.mark.parametrize(
     ("overrides", "match"),
     [
-        (("--trainable_scope=action_expert",), "trainable_scope='action_expert' freezes the backbone"),
         (("--advantage_estimator=value",), "a critic that pools every feature position"),
         (("--kl_coef=0.1", "--reference_model_name_or_path=reference"), "no closed-form KL to a reference"),
         (("--bf16=true",), "Set bf16: false and bf16_optimizer: false"),
@@ -379,7 +499,7 @@ def test_the_joint_gradient_is_the_sum_of_its_branches_and_a_motor_row_reaches_i
             "holds a 'vlm_command' flow expert, and action_expert 'flow_expert' trains the 'vlm' family's",
         ),
     ],
-    ids=["expert-scope", "ppo", "kl", "bf16", "bf16-optimizer", "command-expert-as-plain"],
+    ids=["ppo", "kl", "bf16", "bf16-optimizer", "command-expert-as-plain"],
 )
 def test_the_update_refuses_what_it_cannot_train_before_loading(collected, tmp_path, overrides, match):
     unloaded = [
@@ -459,6 +579,78 @@ def test_check_joint_gradients_passes_and_fails_what_breaks_the_update(collected
     monkeypatch.setattr(CHECK, "command_flow_update_rows", _without_carried_spans(CHECK.command_flow_update_rows))
     code, receipt = _checked(flags)
     assert code == 1 and "1 motor decision(s) send no flow gradient" in " ".join(receipt["failures"])
+
+
+def _toy_trainer(policy: CommandedReachingPolicy, root: Path, version: int, *, sign: float = 1.0, groups: int = 8):
+    """One joint GRPO round of the commanded-reaching toy at the policy's current weights: ``groups`` groups of 8
+    rollouts from the round's own seeds, each rollout's rows at its group-relative advantage times ``sign``, scored by
+    CommandFlowSdeEvaluator through ContinuousPolicyTrainer for two epochs of 32 decisions a step under loss_reduction:
+    fixed."""
+    tensors = TensorStore(root / "tensors")
+    seeds, generator = list(range(8 * version, 8 * version + groups)), torch.Generator().manual_seed(version)
+    rollouts = collect_commanded_rollouts(policy, seeds, 8, SDE, tensors, policy_version=version, generator=generator)
+    grouped = [trajectory for members in group_rollouts(rollouts) for trajectory in members]
+    rewards = torch.tensor([recorded_commanded_reward(trajectory) for trajectory in grouped])
+    advantages = sign * group_relative_advantages(rewards, 8, "group", already_gathered=True)
+    binding = CommandedReachingRobotPolicy()
+    rows = [command_flow_update_rows(t, tensors, binding, policy_version=version) for t in grouped]
+    config = ContinuousPolicyConfig(
+        output_dir=str(root / "run"),
+        use_cpu=True,
+        bf16=False,
+        per_device_train_batch_size=32,
+        num_train_epochs=2,
+        learning_rate=3e-4,
+        lr_scheduler_type="constant",
+        loss_reduction="fixed",
+        save_strategy="no",
+        logging_steps=1,
+        dataloader_num_workers=0,
+        report_to="none",
+        disable_tqdm=True,
+        seed=0,
+    )
+    return ContinuousPolicyTrainer(
+        model=policy,
+        args=config,
+        train_dataset=attach_group_advantages(rows, advantages),
+        data_collator=CommandFlowUpdateCollator(commanded_observations, decisions_per_batch=32),
+        parallelism_config=ParallelismConfig(),
+        evaluator=CommandFlowSdeEvaluator(CommandFlowSampling(SDE, 1.0, SPAN_TOKENS), reaching_fingerprints(policy)),
+    )
+
+
+def test_the_commanded_toy_carries_its_command_and_scores_both_branches_at_ratio_1(tmp_path):
+    """A toy rollout's second decision re-encodes the token its first one drew and counts its transitions alone, and
+    the first step, at the 32 rows the rollouts were sampled at, scores every token and transition at exactly its
+    recorded log-density."""
+    trainer = _toy_trainer(CommandedReachingPolicy(seed=0), tmp_path, 0, groups=4)
+    planning, motor = trainer.train_dataset[:2]
+    assert planning["span_sampled"] and not motor["span_sampled"]
+    assert motor["span_ids"] == planning["span_ids"] and len(planning["span_ids"]) == SPAN_TOKENS
+    units = [trainer.evaluator.row_units(row, "factor") for row in (planning, motor)]
+    assert units == [SPAN_TOKENS + SDE.num_steps, SDE.num_steps]
+    trainer.train()
+    first = trainer.state.log_history[0]
+    for branch in CommandFlowSdeEvaluator.BRANCHES:
+        assert first[f"ratio/{branch}"] == 1.0 and first[f"rollout_gap/{branch}"] == 0.0, (branch, first)
+
+
+@pytest.mark.parametrize(("sign", "rounds"), [(1.0, 40), (-1.0, 15)], ids=["advantages", "negated"])
+def test_joint_grpo_raises_the_commanded_toy_s_reward_and_command_accuracy(tmp_path, sign, rounds):
+    """From a warm start whose motor follows its command and whose command head names either target alike, following
+    the advantages for 40 rounds must raise the expected reward on held-out episodes by 0.25 and the probability that
+    the command names the bit's target by 0.15; 15 rounds of negated advantages must lower them by 0.2 and 0.05."""
+    policy, held_out = CommandedReachingPolicy(seed=0), list(range(10_000, 10_016))
+    warm_start_commanded_motor(policy, 200, seed=0)
+    reward, accuracy = commanded_returns(policy, held_out, 64, SDE, seed=123)
+    for version in range(rounds):
+        _toy_trainer(policy, tmp_path / f"round-{version}", version, sign=sign).train()
+    after = commanded_returns(policy, held_out, 64, SDE, seed=123)
+    if sign > 0:
+        assert after[0] > reward + 0.25 and after[1] > accuracy + 0.15, (reward, accuracy, after)
+    else:
+        assert after[0] < reward - 0.2 and after[1] < accuracy - 0.05, (reward, accuracy, after)
 
 
 if __name__ == "__main__":

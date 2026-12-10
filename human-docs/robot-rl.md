@@ -14,7 +14,8 @@ synchronous round at a time. The reference is [RL on robot rollouts ↗](../agen
 | Action distribution | recipe `distribution` | `flow_sde` for a flow expert, per denoising transition; `command_flow_sde` for a command flow expert, per span token and transition; `gaussian` for GEM-4's regression head |
 | GRPO or PPO | recipe `advantage_estimator` | `group` (GRPO) or `value` (PPO) |
 | Starting checkpoint | `rl_rounds.py --model` | a Hub id or a saved checkpoint; a flow policy's from `prepare-flow-rl` |
-| What trains | recipe `trainable_scope` | `action_expert` (unset) or `full`, each in fp32; a command flow expert always trains `full` |
+| What trains | recipe `trainable_scope` | `action_expert` (unset), `backbone` or `full`, each in fp32; a command flow expert trains `full` unless set |
+| What a command flow update scores | recipe `scored_branches` | `[command, flow]` (unset), `[command]` for the tool-call tokens alone, `[flow]` for the flow transitions alone |
 | Group size | `rl_rounds.py --group-size` | rollouts per start state |
 | Corrections while collecting | recipe `rollout_feedback` | `none` (unset), or `rule` for a policy that reads them, the command flow expert |
 | Flow-SDE settings | the cohort you freeze | `--flow-schedule` (`sqrt_tau`, `sqrt_odds`), `--flow-scale`, `--flow-steps` |
@@ -125,6 +126,7 @@ halo run robocasa/rl-rounds --config examples/rl/libero/ministral3-3b-joint-grpo
 The expert must be stored in fp32 with its backbone, as the `vlm_command` family saves it, because the update trains
 every weight and steps it with fp32 AdamW: keep `bf16: false` and `bf16_optimizer: false`, or the update stops before
 it loads anything. It also stops on PPO, whose critic would read the command it baselines, and on `kl_coef`.
+`trainable_scope` and `scored_branches` train one part or score one branch, for the comparisons below.
 
 Before a long run, check where the gradient goes on one batch of a round's rollouts:
 
@@ -137,6 +139,38 @@ from the recorded ones and the token, flow and joint gradient norms per part of 
 past the update's tolerance, if the joint gradient is not the sum of the other two, if either part reaches layers it
 should not (the flow loss never reaches the layers past the one the expert reads) or misses layers it must reach, and if
 a decision carrying a command sends no gradient through that command's tokens.
+
+## Matched comparisons
+
+Each comparison runs the rounds twice or more from one checkpoint, with the same cohorts, group size, rounds and seed,
+and changes one setting.
+
+### With and without corrections
+
+`ministral3-3b-joint-grpo.yaml` and `ministral3-3b-joint-grpo-feedback.yaml` differ only in `rollout_feedback` and
+`output_dir`. Run both with the same flags but `--out`, then compare them:
+
+```bash
+for arm in joint-grpo joint-grpo-feedback; do
+  halo run robocasa/rl-rounds --config examples/rl/libero/ministral3-3b-$arm.yaml --model <saved command expert> \
+      --out rl/$arm --rounds 10 --cohort train.json --group-size 8 --seed 11 --eval-cohort eval.json \
+      --collect-args "--sim-endpoints <urls>"
+done
+halo run robocasa/compare-feedback-arms --baseline rl/joint-grpo/rounds.jsonl \
+    --feedback rl/joint-grpo-feedback/rounds.jsonl
+```
+
+The comparison stops and names what differs unless both runs started from the same checkpoint and ran the same rounds
+under the same settings. Then it prints each round's success, environment steps and corrections for both. The feedback
+run evaluates each update twice, with corrections and without, so you can tell a better policy from one that leans on
+the corrections.
+
+### Which part learns
+
+For token-only, flow-only or VLM-only RL, copy `ministral3-3b-joint-grpo.yaml` and set `scored_branches` and
+`trainable_scope` as the [Ablations ↗](../agent-docs/robotics/rl.md#ablations) table lists, with an `output_dir` of its
+own. Run each copy with the joint run's flags and compare the `evaluation` of each round in their `rounds.jsonl` files.
+A run that freezes part of the policy trains on one process. `compare-feedback-arms` reads feedback runs only.
 
 ## GEM-4-VLA on native LIBERO
 

@@ -494,7 +494,9 @@ it from there under `truncation: bootstrap`. `smolvla-grpo.yaml` and `smolvla-pp
 
 `trainable_scope` picks what the update trains, `action_expert` unless set: the modules the policy's class names in
 `ACTION_EXPERT_MODULES`, SmolVLA's expert layers and norm with its state, action and time projections, as lerobot's
-`train_expert_only` trains them. `full` trains the whole policy. `apply_trainable_scope` (`trainable_scope.py`)
+`train_expert_only` trains them. `backbone` trains the policy's other top-level modules beside a frozen expert: a flow
+expert's `backbone`, SmolVLA's vision tower, connector, embeddings and text layers. `full` trains the whole policy.
+`apply_trainable_scope` (`trainable_scope.py`)
 freezes the rest and refuses a scope holding any parameter not stored in fp32, and the recipe steps it with fp32
 AdamW (`bf16_optimizer: false`). A bf16 step moves a weight by a whole ulp or not at all, and a transition's density
 sums those jumps over every action coordinate: job 19230537 fine-tuned the whole release under AdamWBF16 at 5e-6, and
@@ -503,14 +505,16 @@ its second step logged an approx KL of 6.2, a median log-ratio of -6.0 and 15 re
 with the scope stored in fp32 and the rest as it was; the worker samples from it at those numerics, and every
 update saves them unchanged. A PPO critic trains in fp32 beside the expert.
 
-A [flow expert](#flow-experts) under `full` trains its backbone too, so the backbone must be stored in fp32: an expert
-SFT saved over a backbone loaded at fp32 (`bf16: false`). The VLM family then saves the trained backbone inside the
-export ([Saving and loading](vlm-conditioning.md#saving-and-loading)), and every later update of that export saves it
-again.
+A [flow expert](#flow-experts) under `full` or `backbone` trains its backbone, so the backbone must be stored in fp32:
+an expert SFT saved over a backbone loaded at fp32 (`bf16: false`). The VLM family then saves the trained backbone
+inside the export ([Saving and loading](vlm-conditioning.md#saving-and-loading)), and every later update of that export
+saves it again.
 
 Every trained parameter shares one dtype, the one the update computes in (`bf16: false` for fp32). The update runs
 data parallel under FSDP2 at any world size. There no frozen parameter may share the trained dtype: the trainer keeps
-the frozen trunk out of the shard groups by its dtype alone, so each group holds fp32 parameters only. GPU job
+the frozen trunk out of the shard groups by its dtype alone, so each group holds fp32 parameters only. Under
+`backbone` the frozen expert holds fp32 weights, SmolVLA's projections and cross-attention keys and values among them,
+and so does a `vlm_command` expert's backbone under `action_expert`: those scopes train on one process. GPU job
 19232297 trained SmolVLA and the flow expert this way, bf16 trunk frozen and fp32 expert under fp32 AdamW. Its first
 two steps were bit-identical on one and two H200s.
 
@@ -570,11 +574,11 @@ The flow branch reaches the expert and the backbone up to the read layer, the vi
 decision's through its carried span's positions too. Only the token branch reaches the layers at or above the read
 layer and the final norm.
 
-The update trains the whole policy and exports backbone and expert through the family. Before any weight loads it
-refuses:
+The update trains the whole policy unless `trainable_scope` names a part ([Ablations](#ablations)), and exports
+through the family, which saves the backbone beside the expert once it trained. Before any weight loads it refuses:
 
-- a `trainable_scope` other than `full`: a frozen backbone writes the span, so its tokens would count as units no
-  trained parameter reads;
+- the `command` branch scored under `trainable_scope: action_expert`: a frozen backbone writes the span, so its tokens
+  would count as units no trained parameter reads;
 - PPO: a value head pools every feature position, the span's among them, so its baseline would depend on the action it
   scores;
 - `kl_coef` or a reference: the evaluator holds no KL for a token, and the objective is reward-only;
@@ -598,7 +602,50 @@ model.
 LIBERO server, their spans forced to a `move_to`. The update's first step logs `ratio` 1 and `rollout_gap` 0 for each
 branch, and its export moves every group. It also pins each kind's unit masks, the joint gradient against its branches'
 sum, the refusals, exact scores of spans drawn from the policy's own softmax, and the check script, which fails on
-tokens scored at another temperature, a detached branch and a motor decision that carries no span.
+tokens scored at another temperature, a detached branch and a motor decision that carries no span. A token-only update
+of the whole policy at `weight_decay` 0 hands the trainer no motor decision and leaves the expert's weights as they
+were, a flow-only update of the expert logs no token metric and leaves the backbone, and a backbone update moves every
+group but the expert.
+
+`tests/cpu/robotics/test_rl_rounds_lifecycle.py` runs two joint rounds of a tiny Ministral 3 command expert through
+`rl_rounds.py` on the fake LIBERO server under rule feedback. Each update's first step logs `ratio` 1 and `rollout_gap`
+0 for both branches, and its export moves every group. Round 1's collection and update each load round 0's export,
+backbone and expert, bit for bit as the export wrote them, and its decisions name the export's fingerprints, which hold
+its `backbone_file_sha256`. A rollout carries its first command into the next chunk and plans again at a later one,
+and the first decision shown a rule correction plans again for it.
+
+### Ablations
+
+`scored_branches` names the branches the update scores, `[command, flow]` unless set. `CommandFlowSdeEvaluator` leaves
+every unit of another branch out of its term mask and its row units, so no loss, divisor, gate or metric counts it,
+and a step logs `<metric>/<branch>` for the scored branches alone. A decision holding no scored unit, a token-only run's
+motor decision or a flow-only run's unparsed span, enters no batch, and a store left with none raises. The behavior
+snapshot records the branches, so a resume under others raises. With `trainable_scope`, they set the attribution runs
+apart from the joint one:
+
+| Run | `scored_branches` | `trainable_scope` | What trains |
+|---|---|---|---|
+| Joint | `[command, flow]` | unset (`full`) | the expert from the transitions, the backbone from both |
+| Token-only | `[command]` | `backbone`, or unset | the backbone; unset, the expert's gradient is 0 and only `weight_decay` moves it |
+| Flow-only | `[flow]` | unset, or `action_expert` for the expert alone | the expert, and under `full` the backbone up to the read layer |
+| VLM alone | `[command, flow]` | `backbone` | the backbone from both branches, beside a frozen expert |
+
+`backbone` and `action_expert` train on one process ([Trainable scope](#trainable-scope)). Every run keeps the joint
+recipe's other fields, cohort, seeds and rounds, so their evaluations compare at one budget.
+
+### The commanded-reaching toy
+
+`tests/common/commanded_reaching.py` is a hierarchical toy: a point must end on whichever of two targets a bit names.
+A shared trunk embeds the point's position with each target. The command head scores each target from its embedding
+and whether the bit names it, one scorer for both, and draws `left` or `right`, then the terminator. The velocity reads
+the named target's embedding with the span's token embeddings and never the bit. A rollout's first decision plans and
+its second carries the command, and both are recorded as schema 1.4 command flow rollouts.
+`tests/cpu/robotics/test_command_flow_update.py` trains them through `command_flow_update_rows`,
+`CommandFlowSdeEvaluator` and `ContinuousPolicyTrainer` under `loss_reduction: fixed`, from a flow-matching warm start
+whose motor follows its command and whose head names either target alike. 40 rounds of 8 groups of 8 rollouts at 3e-4
+raise the held-out expected reward from -0.734 to -0.323 and the probability of naming the bit's target from 0.486 to
+0.742; over policy seeds 0 to 2 they rose by 0.38 to 0.42 and 0.26 to 0.29. 15 rounds of negated advantages lower them
+to -1.138 and 0.394.
 
 ## Synchronous rounds
 

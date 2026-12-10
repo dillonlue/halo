@@ -105,6 +105,7 @@ _EXPECTED = {
         "rollout_feedback_max": "None",
         "rollout_feedback_stalled_holding": "False",
         "rollout_store": "'/path/to/rollouts'",
+        "scored_branches": "factory:['command', 'flow']",
         "trainable_scope": "None",
     },
     "Gem4SFTScriptArguments": {

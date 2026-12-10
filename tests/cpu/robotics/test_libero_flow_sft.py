@@ -261,5 +261,12 @@ def test_the_script_refuses_what_it_cannot_honour(ingested, tmp_path, monkeypatc
         _train(monkeypatch, _recipe(tmp_path, ingested, **changes))
 
 
+def test_the_parse_refuses_a_scope_no_sft_save_writes():
+    """An RL update's backbone scope trains the backbone beside a frozen expert, a policy no SFT save writes."""
+    parser = HaloArgumentParser((LiberoFlowSFTScriptArguments,))
+    with pytest.raises(ValueError, match=r"allowed values are \['action_expert', 'full'\]"):
+        parser.parse_dict({"trainable_scope": "backbone"})
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

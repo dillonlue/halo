@@ -1,9 +1,10 @@
 """Recorded command flow decisions scored under the policy being trained, one likelihood unit per policy factor: each
 span token a planning decision sampled and each denoising transition of a decision's path, labeled ``command`` and
-``flow``. One encode of each decision's prompt and span gives the tokens' log-probabilities at the sampling temperature,
-as the sampler drew them, and the conditioning its recorded transitions are rescored under."""
+``flow``, the units of a branch the update does not score left out. One encode of each decision's prompt and span gives
+the tokens' log-probabilities at the sampling temperature, as the sampler drew them, and the conditioning its recorded
+transitions are rescored under."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import torch
@@ -21,12 +22,13 @@ def _reject_other_level(level: str) -> None:
         raise ValueError(f"a command flow decision's units are its policy factors, level 'factor', not {level!r}")
 
 
-def _term_mask(batch: Mapping[str, Any]) -> torch.Tensor:
+def _term_mask(batch: Mapping[str, Any], scored: Sequence[str]) -> torch.Tensor:
     """``[N, M + K, 1]``: the span tokens each real decision sampled, then the transitions of each real decision that
-    sampled a path."""
+    sampled a path, each where its branch is ``scored``."""
     real = batch["decision_mask"][:, None]
-    transitions = batch["has_path"][:, None].expand(-1, batch["flow_diffusion"].shape[1])
-    return torch.cat([batch["sampled_tokens"] & real, transitions & real], dim=1)[..., None]
+    tokens = batch["sampled_tokens"] & real & ("command" in scored)
+    transitions = batch["has_path"][:, None].expand(-1, batch["flow_diffusion"].shape[1]) & real & ("flow" in scored)
+    return torch.cat([tokens, transitions], dim=1)[..., None]
 
 
 def _unit_branch(batch: Mapping[str, Any], device: torch.device) -> torch.Tensor:
@@ -42,6 +44,7 @@ def evaluate_command_flow_rows(
     *,
     sampling: CommandFlowSampling,
     fingerprints: PolicyFingerprints,
+    scored_branches: Sequence[str],
 ) -> PolicyEvaluation:
     """The recorded decisions of a :class:`~halo.robotics.rl.command_flow_update_rows.CommandFlowUpdateCollator`
     batch scored under ``policy``, a command flow expert policy: ``log_probs [N, M + K, 1]``, one unit of one term per
@@ -49,10 +52,10 @@ def evaluate_command_flow_rows(
     temperature)`` at its recorded token, taken from the encode that conditions the transitions, which are rescored as
     :func:`~halo.robotics.rl.flow_evaluation.evaluate_flow_rows` rescores them. The rows' ``span_log_probs`` and
     ``rollout_log_probs`` are the behavior log-densities, and the trainer's ``old_log_probs [N, M + K]`` the old ones
-    when the batch holds them. A token counts where its decision sampled it, a transition where its decision sampled a
-    path, and nothing of a padding decision; ``unit_branch`` labels each unit. Raises on a row sampled at another
-    temperature, under another schedule or grid or with other files than ``fingerprints`` names, and on a policy whose
-    encode gives no span logits."""
+    when the batch holds them. A token counts where its decision sampled it and ``command`` is scored, a transition
+    where its decision sampled a path and ``flow`` is scored, and nothing of a padding decision; ``unit_branch`` labels
+    each unit. Raises on a row sampled at another temperature, under another schedule or grid or with other files than
+    ``fingerprints`` names, and on a policy whose encode gives no span logits."""
     verify_sampled_with(batch, sampling.schedule, fingerprints)
     temperatures = sorted(set(batch["span_temperatures"]))
     if temperatures != [sampling.temperature]:
@@ -72,7 +75,7 @@ def evaluate_command_flow_rows(
     return PolicyEvaluation(
         log_probs=torch.cat([tokens, rescored.transitions.log_densities], dim=1)[..., None],
         behavior_log_probs=torch.cat([batch["span_log_probs"], batch["rollout_log_probs"]], dim=1)[..., None].float(),
-        term_mask=_term_mask(batch),
+        term_mask=_term_mask(batch, scored_branches),
         decision_mask=batch["decision_mask"],
         old_log_probs=None if old is None else old.float()[..., None],
         unit_branch=_unit_branch(batch, tokens.device),
@@ -82,8 +85,10 @@ def evaluate_command_flow_rows(
 class CommandFlowSdeEvaluator(PolicyEvaluatorBase):
     """:func:`evaluate_command_flow_rows` over
     :class:`~halo.robotics.rl.command_flow_update_rows.CommandFlowUpdateCollator` batches of decisions sampled under
-    ``sampling`` by the files ``fingerprints`` names. Its one level, ``factor``, makes each span token and each
-    transition a unit, and it raises on any other. It has no critic and no KL to a reference."""
+    ``sampling`` by the files ``fingerprints`` names, counting the units of ``scored_branches`` alone, every one of
+    ``BRANCHES`` unless given. Its one level, ``factor``, makes each span token and each transition a unit, and it
+    raises on any other. It has no critic and no KL to a reference. Raises on ``scored_branches`` naming no branch, a
+    branch twice or one not in ``BRANCHES``."""
 
     LOGPROB_LEVELS = ("factor",)
     TERM = "span token or transition"
@@ -91,9 +96,21 @@ class CommandFlowSdeEvaluator(PolicyEvaluatorBase):
     UNREAD_SETTINGS = FlowSdeEvaluator.UNREAD_SETTINGS
     BRANCHES = ("command", "flow")
 
-    def __init__(self, sampling: CommandFlowSampling, fingerprints: PolicyFingerprints):
+    def __init__(
+        self,
+        sampling: CommandFlowSampling,
+        fingerprints: PolicyFingerprints,
+        scored_branches: Sequence[str] = BRANCHES,
+    ):
+        named = list(scored_branches)
+        if not named or len(set(named)) < len(named) or not set(named) <= set(self.BRANCHES):
+            raise ValueError(
+                f"CommandFlowSdeEvaluator scores some of its BRANCHES {list(self.BRANCHES)}, each once, and "
+                f"scored_branches names {named}"
+            )
         self.sampling = sampling
         self.fingerprints = fingerprints
+        self.scored_branches = tuple(named)
 
     def evaluate(
         self, model: nn.Module, batch: Mapping[str, Any], *, level: str, with_values: bool
@@ -106,7 +123,9 @@ class CommandFlowSdeEvaluator(PolicyEvaluatorBase):
                 "CommandFlowSdeEvaluator values no state: a critic over the conditioning would read the sampled span, "
                 "the action its baseline must not depend on; train with advantage_estimator: group"
             )
-        return evaluate_command_flow_rows(model, batch, sampling=self.sampling, fingerprints=self.fingerprints)
+        return evaluate_command_flow_rows(
+            model, batch, sampling=self.sampling, fingerprints=self.fingerprints, scored_branches=self.scored_branches
+        )
 
     def score_before_update(
         self, model: nn.Module, batch: Mapping[str, Any], *, level: str, with_values: bool
@@ -121,15 +140,19 @@ class CommandFlowSdeEvaluator(PolicyEvaluatorBase):
 
     def term_mask(self, batch: Mapping[str, Any], level: str) -> torch.Tensor:
         _reject_other_level(level)
-        return _term_mask(batch)
+        return _term_mask(batch, self.scored_branches)
 
     def decision_mask(self, batch: Mapping[str, Any]) -> torch.Tensor:
         return batch["decision_mask"]
 
     def row_units(self, row: Mapping[str, Any], level: str) -> int:
         _reject_other_level(level)
-        tokens = len(row["span_ids"]) if row["span_sampled"] else 0
-        return tokens + (len(row["flow_diffusion"]) if row["has_path"] else 0)
+        tokens = len(row["span_ids"]) if row["span_sampled"] and "command" in self.scored_branches else 0
+        return tokens + (len(row["flow_diffusion"]) if row["has_path"] and "flow" in self.scored_branches else 0)
 
     def snapshot_settings(self) -> dict[str, Any]:
-        return {"schedule": self.sampling.schedule.fingerprint, "temperature": self.sampling.temperature}
+        return {
+            "schedule": self.sampling.schedule.fingerprint,
+            "temperature": self.sampling.temperature,
+            "scored_branches": list(self.scored_branches),
+        }

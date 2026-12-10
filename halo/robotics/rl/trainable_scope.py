@@ -1,7 +1,7 @@
 """The parameters a flow policy's RL update trains: its action expert, the modules its class names in
-``ACTION_EXPERT_MODULES``, beside a frozen trunk; or the whole policy. Each trains in fp32, as the checkpoint stores
-it: a bf16 optimizer step moves a weight by a whole bf16 ulp or not at all, and a transition's density, summed over
-every action coordinate, turns those jumps into nats between two steps."""
+``ACTION_EXPERT_MODULES``, beside a frozen trunk; the trunk, its other top-level modules, beside a frozen expert; or the
+whole policy. Each trains in fp32, as the checkpoint stores it: a bf16 optimizer step moves a weight by a whole bf16 ulp
+or not at all, and a transition's density, summed over every action coordinate, turns those jumps into nats."""
 
 import torch
 from torch import nn
@@ -10,7 +10,12 @@ from torch import nn
 def _scope_modules(policy: nn.Module, scope: str) -> list[nn.Module]:
     if scope == "full":
         return [policy]
-    return [getattr(policy, name) for name in type(policy).ACTION_EXPERT_MODULES]
+    expert = type(policy).ACTION_EXPERT_MODULES
+    if scope == "action_expert":
+        return [getattr(policy, name) for name in expert]
+    if scope == "backbone":
+        return [module for name, module in policy.named_children() if name not in expert]
+    raise ValueError(f"trainable_scope {scope!r} is not 'action_expert', 'backbone' or 'full'")
 
 
 def apply_trainable_scope(policy: nn.Module, scope: str) -> None:

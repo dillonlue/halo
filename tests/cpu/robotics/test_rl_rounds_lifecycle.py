@@ -1,6 +1,7 @@
 """Synchronous RL rounds on the fake LIBERO server, each stage in this process: rl_rounds.py collects grouped rollouts
 from a tiny checkpoint on a frozen cohort, robot_policy_rl.py updates it and saves it, and the next round collects from
-the saved policy: SmolVLA's Flow-SDE, with a deterministic cohort evaluating each update, and GEM-4's Gaussian."""
+the saved policy: SmolVLA's Flow-SDE, with a deterministic cohort evaluating each update, GEM-4's Gaussian, and a
+command flow expert's joint token-and-flow update under rule feedback, its backbone exported and reloaded."""
 
 import contextlib
 import dataclasses
@@ -21,17 +22,28 @@ from transformers.trainer_utils import get_last_checkpoint
 from halo.configs.robotics import RobotPolicyRLScriptArguments, RobotRolloutFeedback
 from halo.entrypoints.script import init_training_script
 from halo.model_loading.dtype import configure_float32_matmul_precision
-from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.artifacts import TrajectoryStore, file_sha256
 from halo.robotics.datasets.splits import read_split
 from halo.robotics.evaluation.cohorts import read_cohort, write_cohort
+from halo.robotics.feedback.feedback_workers import RuleFeedbackWorker
 from halo.robotics.policies.flow_expert.checkpoints import read_flow_expert_record
-from halo.robotics.policies.libero_flow_families import require_libero_flow_family, resolve_libero_flow_family
+from halo.robotics.policies.libero_flow_families import (
+    LIBERO_FLOW_FAMILIES,
+    require_libero_flow_family,
+    resolve_libero_flow_family,
+)
 from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
 from halo.robotics.policies.smolvla import release as smolvla_release
 from halo.robotics.policies.smolvla.libero import build_libero_fingerprints, smolvla_numerics
 from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint
-from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT
+from halo.robotics.policies.vlm_conditioning.checkpoints import (
+    BACKBONE_FILE_SHA256,
+    CONDITIONING_FORMAT,
+    SAVED_BACKBONE_DIR,
+)
+from halo.robotics.policies.vlm_conditioning.command_libero import CommandReplanRule, vlm_command_libero_fingerprints
+from halo.robotics.rl.command_flow_evaluation import CommandFlowSdeEvaluator
 from halo.robotics.rl.flow_update_rows import flow_bootstrap_row, read_flow_trace
 from halo.robotics.rl.policy_bindings import RL_POLICY_BINDINGS
 from halo.robotics.rl.recorded_likelihoods import recorded_sampling, verify_behavior_policy
@@ -51,7 +63,13 @@ from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.simulator_servers import LIBERO_FAKE, build_fake_cohort
 from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_tiny_libero_smolvla
 from tests.common.tiny_models import word_level_tokenizer
-from tests.common.tiny_vlm_backbones import save_tiny_command_flow_expert, save_tiny_vlm_flow_expert
+from tests.common.tiny_vlm_backbones import (
+    MOVE_TO,
+    command_span_ids,
+    force_command_span,
+    save_tiny_command_flow_expert,
+    save_tiny_vlm_flow_expert,
+)
 from tests.cpu.robotics.test_gem4_native_libero import FAKE_TASK, SPATIAL_META
 
 ROUNDS = load_script_module("scripts/robocasa/rl_rounds.py")
@@ -59,6 +77,7 @@ COLLECT = load_script_module("scripts/robocasa/collect_rollouts.py")
 UPDATE = load_script_module("scripts/training/robot_policy_rl.py")
 PREPARE = load_script_module("scripts/robocasa/prepare_flow_rl.py")
 BUILD = load_script_module("scripts/robocasa/build_cohort.py")
+CHECK = load_script_module("scripts/robocasa/check_joint_gradients.py")
 GROUP = 4
 LEROBOT_FROZEN_TRUNK = {"vision_model", "connector", "embed_tokens", "text_layers"}
 # The fake's episodes succeed at their third step, so a rollout's actions vary and its smoothness reward with them.
@@ -211,7 +230,9 @@ def test_prepare_flow_rl_stores_the_trained_scope_in_fp32_and_the_trunk_as_it_wa
 
 
 @pytest.mark.parametrize(
-    ("checkpoint", "scope"), [("release", "action_expert"), ("start", "full")], ids=["bf16-expert", "bf16-trunk"]
+    ("checkpoint", "scope"),
+    [("release", "action_expert"), ("start", "full"), ("start", "backbone")],
+    ids=["bf16-expert", "bf16-trunk", "bf16-trunk-alone"],
 )
 def test_the_update_refuses_to_train_parameters_stored_in_bf16(rounds, tmp_path, checkpoint, scope):
     """A bf16 step moves a weight by whole ulps, so the update trains only what the checkpoint stores in fp32: the
@@ -610,13 +631,14 @@ def test_a_full_scope_update_exports_the_trained_backbone_and_the_next_round_loa
     assert [derived["expert_checkpoint"]] == sorted(sampled)
 
 
-def test_a_full_scope_update_of_a_family_that_cannot_save_its_backbone_is_refused_before_loading(
-    gem4_flow_store, tmp_path
+@pytest.mark.parametrize("scope", ["full", "backbone"])
+def test_a_scope_training_the_backbone_of_a_family_that_cannot_save_it_is_refused_before_loading(
+    gem4_flow_store, tmp_path, scope
 ):
     expert, store = gem4_flow_store
     recipe = REPO_ROOT / "examples" / "rl" / "libero" / "gem4-flow-grpo.yaml"
     argv = [str(recipe), f"--model_name_or_path={expert}", f"--rollout_store={store}", f"--output_dir={tmp_path}"]
-    argv += ["--use_cpu=true", "--report_to=none", "--trainable_scope=full"]
+    argv += ["--use_cpu=true", "--report_to=none", f"--trainable_scope={scope}"]
     unloaded = mock.patch.object(
         require_libero_flow_family("gem4"), "load", side_effect=AssertionError("the policy was loaded")
     )
@@ -740,13 +762,23 @@ def test_the_smolvla_update_refuses_rollouts_sampled_at_other_numerics(rounds, t
 
 
 @pytest.mark.parametrize(
-    ("field", "match"),
-    [("reference_model_name_or_path", "which GEM-4 has no KL for"), ("trainable_scope", "GEM-4's trains its whole")],
+    ("field", "value", "match"),
+    [
+        ("reference_model_name_or_path", "reference", "which GEM-4 has no KL for"),
+        ("trainable_scope", "full", "GEM-4's trains its whole"),
+        ("scored_branches", ["flow"], r"GEM-4's Gaussian update, which scores one branch, does not support"),
+    ],
 )
-def test_gem4_s_update_refuses_a_flow_policy_s_settings(field, match):
-    args = RobotPolicyRLScriptArguments(**{field: "full" if field == "trainable_scope" else "reference"})
+def test_gem4_s_update_refuses_a_flow_policy_s_settings(field, value, match):
+    args = RobotPolicyRLScriptArguments(**{field: value})
     with pytest.raises(ValueError, match=match):
         UPDATE._gem4_update(None, args, None, None, None, "cpu", None, [])
+
+
+def test_a_flow_sde_update_refuses_branches_to_score_before_loading():
+    args = RobotPolicyRLScriptArguments(policy="smolvla", scored_branches=["flow"])
+    with pytest.raises(ValueError, match=r"a Flow-SDE update, which scores one branch, does not support"):
+        UPDATE._libero_flow_update(None, args, None, None, None, "cpu", None, [])
 
 
 def test_every_rl_binding_has_one_update_builder():
@@ -762,6 +794,150 @@ def test_the_smolvla_update_scores_one_recorded_schedule(rounds):
     with pytest.raises(ValueError, match="sampled under 2 settings") as raised:
         recorded_sampling([*trajectories, *evaluated])
     assert "temperature" not in str(raised.value)
+
+
+JOINT_RECIPE = """\
+policy: ministral
+action_expert: command_flow_expert
+model_name_or_path: set-by-the-rounds
+rollout_store: set-by-the-rounds
+reward_weights:
+  action_smoothness: 1.0
+rollout_feedback: rule
+rollout_feedback_max: 1
+advantage_estimator: group
+loss_reduction: fixed
+per_device_train_batch_size: 4
+num_train_epochs: 1
+learning_rate: 1.0e-3
+lr_scheduler_type: constant
+save_strategy: "no"
+logging_steps: 1
+use_cpu: true
+bf16: false
+dataloader_pin_memory: false
+report_to: none
+"""
+
+
+def _weights(policy) -> dict[str, torch.Tensor]:
+    return {name: tensor.detach().clone() for name, tensor in policy.state_dict().items()}
+
+
+@dataclass(frozen=True)
+class _JointRounds:
+    """Two joint rounds: the expert they start from, their directory and records, each update's log history, the
+    weights each load read by the checkpoint it loaded, and the weights each export wrote by its directory."""
+
+    expert: Path
+    out: Path
+    records: list[dict]
+    logs: list[list[dict]]
+    loaded: dict[Path, list[dict[str, torch.Tensor]]]
+    exported: dict[Path, dict[str, torch.Tensor]]
+
+
+@pytest.fixture(scope="module")
+def joint_rounds(tmp_path_factory) -> _JointRounds:
+    """Two rounds of a tiny Ministral 3 command flow expert, a command lasting at most two executed steps, through
+    rl_rounds.py on the fake LIBERO server with rule feedback over a two-step window no motion clears; every load, the
+    collections' and the updates', forces the spans to a move_to. A server per rollout lets each of the worker's
+    forwards decide for every rollout of the round at once."""
+    root = tmp_path_factory.mktemp("joint-rounds")
+    expert = save_tiny_command_flow_expert(root, "mistral3", max_command_steps=2)
+    recipe, out = root / "joint-grpo.yaml", root / "rounds"
+    recipe.write_text(JOINT_RECIPE)
+    family = LIBERO_FLOW_FAMILIES["vlm_command"]
+    load, save, run_trainer = family.load, family.save_updated_expert, UPDATE.run_trainer
+    logs, loaded, exported = [], {}, {}
+
+    def forced_load(model, **kwargs):
+        policy, directory = load(model, **kwargs)
+        loaded.setdefault(Path(model).resolve(), []).append(_weights(policy))
+        force_command_span(policy, command_span_ids(policy, MOVE_TO), 1.0)
+        return policy, directory
+
+    def recorded_save(policy, directory, **kwargs):
+        exported[Path(directory).resolve()] = _weights(policy)
+        return save(policy, directory, **kwargs)
+
+    def recorded_run(trainer, *args, **kwargs):
+        run_trainer(trainer, *args, **kwargs)
+        logs.append(trainer.state.log_history)
+
+    def eager(**kwargs):
+        # The fake server moves the fingers with every action, which waiting for the gripper would read as a grasp.
+        return RuleFeedbackWorker(window=2, progress_m=10.0, **{**kwargs, "wait_for_gripper": False})
+
+    with pytest.MonkeyPatch.context() as patch, contextlib.ExitStack() as servers:
+        urls = [servers.enter_context(LIBERO_FAKE.running()) for _ in range(4)]
+        patch.setattr(ROUNDS, "_run", _in_process)
+        patch.setattr(family, "load", forced_load)
+        patch.setattr(family, "save_updated_expert", recorded_save)
+        patch.setattr(UPDATE, "run_trainer", recorded_run)
+        patch.setattr(COLLECT, "RuleFeedbackWorker", eager)
+        _freeze(urls[0], root / "sde.json", "sqrt_tau")
+        flags = ["--config", str(recipe), "--model", str(expert), "--out", str(out), "--rounds", "2", "--seed", "3"]
+        flags += ["--cohort", str(root / "sde.json"), "--group-size", "2"]
+        assert ROUNDS.main([*flags, "--collect-args", f"--sim-endpoints {','.join(urls)} --device cpu"]) == 0
+    records = [json.loads(line) for line in (out / "rounds.jsonl").read_text().splitlines()]
+    return _JointRounds(expert, out, records, logs, loaded, exported)
+
+
+def test_joint_rounds_update_both_branches_at_ratio_1_and_round_1_samples_round_0_s_export(joint_rounds):
+    """Each update's first step scores every span token and transition at exactly its recorded log-density, per
+    branch, and its export moves the vision tower, the layers below and at or above the read layer, the embeddings and
+    the expert. Round 1 samples from round 0's export: its collection and its update each load the backbone and expert
+    that export wrote, bit for bit, and its decisions name the export's fingerprints, which hold its backbone file's
+    sha256."""
+    rounds, family = joint_rounds, LIBERO_FLOW_FAMILIES["vlm_command"]
+    records = rounds.records
+    assert [record["sampled_from"] for record in records] == [str(rounds.expert), records[0]["policy"]]
+    policy, _ = family.load(rounds.expert, device="cpu")
+    names = {id(p): name for name, p in policy.named_parameters()}
+    groups = {group: [names[id(p)] for p in members] for group, members in CHECK.parameter_groups(policy).items()}
+    for record, log in zip(records, rounds.logs, strict=True):
+        first = log[0]
+        for branch in CommandFlowSdeEvaluator.BRANCHES:
+            assert first[f"ratio/{branch}"] == 1.0 and first[f"rollout_gap/{branch}"] == 0.0, (branch, first)
+        start = rounds.loaded[Path(record["sampled_from"]).resolve()][0]
+        export = rounds.exported[Path(record["policy"]).resolve()]
+        moved = {
+            group for group, members in groups.items() if any(not torch.equal(start[n], export[n]) for n in members)
+        }
+        assert moved == set(CHECK.GROUPS), moved
+    export = Path(records[0]["policy"]).resolve()
+    reloads, written = rounds.loaded[export], rounds.exported[export]
+    assert len(reloads) == 2
+    for weights in reloads:
+        assert weights.keys() == written.keys()
+        assert all(torch.equal(weights[name], written[name]) for name in written)
+    store = TrajectoryStore(rounds.out / "round-1" / "rollouts")
+    reloaded, directory = family.load(export, device="cpu")
+    named = family.binding(export, reloaded, directory, store.images, store.tensors).fingerprints
+    assert {d.output.fingerprints for t in store for d in t.decisions} == {named}
+    record = read_flow_expert_record(directory, family.record_format)
+    assert record[BACKBONE_FILE_SHA256] == file_sha256(directory / SAVED_BACKBONE_DIR / "model.safetensors")
+    rule = CommandReplanRule(max_steps=reloaded.config.max_command_steps)
+    other_file = vlm_command_libero_fingerprints(directory, {**record, BACKBONE_FILE_SHA256: "0" * 64}, rule)
+    assert other_file.checkpoint != named.checkpoint
+
+
+def test_joint_rounds_carry_a_command_across_chunks_and_plan_again_on_a_correction(joint_rounds):
+    """In both rounds a rollout carries its first command into the next chunk and plans again at a later one; every
+    rule correction is listed from its step on, and the first decision to list it plans again for it."""
+    for round_index in range(2):
+        trajectories = list(TrajectoryStore(joint_rounds.out / f"round-{round_index}" / "rollouts"))
+        assert any(trajectory.feedback for trajectory in trajectories)
+        for trajectory in trajectories:
+            decisions = trajectory.decisions
+            assert decisions[0].replan_reason is None and decisions[1].command_from == 0
+            assert any(decision.replan_reason is not None for decision in decisions[2:])
+            for event in trajectory.feedback:
+                assert event.mode == "rule"
+                listing = [d for d in decisions if event.feedback_index in d.feedback_indices]
+                assert [d.step_index >= event.issued_at_step for d in decisions] == [d in listing for d in decisions]
+                assert listing[0].replan_reason == "feedback"
 
 
 def _driven(monkeypatch, tmp_path, *extra: str, recipe_text: str = RECIPE) -> list[list[str]]:

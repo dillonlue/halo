@@ -302,6 +302,7 @@ class _PolicyUpdate:
 
 def _reject_flow_settings(args: RobotPolicyRLScriptArguments) -> None:
     """Raises on the settings only a flow policy's update reads."""
+    reject_non_default_args("GEM-4's Gaussian update, which scores one branch,", args, "scored_branches")
     if args.reference_model_name_or_path is not None:
         raise ValueError(
             "reference_model_name_or_path names a frozen reference for kl_coef, which GEM-4 has no KL for"
@@ -574,6 +575,7 @@ def _libero_flow_update(
     policy computes in. A flow expert's update exports through its family, with the backbone when the backbone trained.
     Raises under ``kl_coef`` on a policy stored in more than one dtype. PPO continues each rollout its horizon cut from
     a value-only row of where it stopped."""
+    reject_non_default_args("a Flow-SDE update, which scores one branch,", args, "scored_branches")
     loaded = _load_flow_policy(
         binding,
         args,
@@ -611,15 +613,15 @@ def _libero_flow_update(
 
 
 def _reject_joint_settings(args, config: ContinuousPolicyConfig, context) -> None:
-    """Raises on what a command flow update cannot train: a scope other than ``full``, under which the span's tokens
-    would count as units no parameter they read trains; PPO, whose critic pools every feature position and so would
-    read the sampled span, a baseline depending on the action it scores; ``kl_coef``, the evaluator holding no KL for a
-    span token; and a trained dtype other than fp32, where a step moves a weight by whole bf16 ulps."""
-    if args.trainable_scope not in (None, "full"):
+    """Raises on what a command flow update cannot train: the ``command`` branch scored under ``trainable_scope:
+    action_expert``, whose frozen backbone writes the span, so its tokens would count as units no trained parameter
+    reads; PPO, whose critic pools every feature position and so would read the sampled span, a baseline depending on
+    the action it scores; ``kl_coef``, the evaluator holding no KL for a span token; and a trained dtype other than
+    fp32, where a step moves a weight by whole bf16 ulps."""
+    if args.trainable_scope == "action_expert" and "command" in args.scored_branches:
         raise ValueError(
-            f"trainable_scope={args.trainable_scope!r} freezes the backbone, which writes the command span: its tokens "
-            "would count as units no trained parameter reads. A command flow update trains the whole policy; drop "
-            "trainable_scope"
+            "trainable_scope='action_expert' freezes the backbone, which writes the command span: its tokens would "
+            "count as units no trained parameter reads. Set scored_branches: [flow] under it, or train the backbone"
         )
     if config.advantage_estimator == "value":
         raise ValueError(
@@ -635,7 +637,7 @@ def _reject_joint_settings(args, config: ContinuousPolicyConfig, context) -> Non
         )
     if resolve_training_dtype(config) != torch.float32 or context.parallelism_config.bf16_optimizer:
         raise ValueError(
-            "a command flow update trains the backbone with the expert, stored and stepped in fp32: a bf16 step moves "
+            "a command flow update stores and steps every weight it trains in fp32: a bf16 step moves "
             "a weight by whole ulps, which every span token's and transition's ratio magnifies. Set bf16: false and "
             "bf16_optimizer: false"
         )
@@ -644,11 +646,13 @@ def _reject_joint_settings(args, config: ContinuousPolicyConfig, context) -> Non
 def _libero_command_flow_update(
     binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
 ) -> _PolicyUpdate:
-    """A command flow expert's joint update on native LIBERO (:func:`_load_flow_policy`), training the whole policy in
-    fp32: each decision's sampled span tokens and its path's transitions scored by :class:`CommandFlowSdeEvaluator` at
-    the temperature and under the schedule the rollouts recorded, with GRPO's group advantages. It exports through its
-    family, the backbone with the expert. Raises before any weight loads on another scope, under PPO, ``kl_coef`` or a
-    trained dtype other than fp32 (:func:`_reject_joint_settings`)."""
+    """A command flow expert's joint update on native LIBERO (:func:`_load_flow_policy`), training its
+    ``trainable_scope``, the whole policy unless set, in fp32: each decision's sampled span tokens and its path's
+    transitions, those of ``scored_branches``, scored by :class:`CommandFlowSdeEvaluator` at the temperature and under
+    the schedule the rollouts recorded, with GRPO's group advantages; a decision holding no unit of those branches
+    enters no batch. It exports through its family. Raises before any weight loads on the span's tokens scored over a
+    frozen backbone, under PPO, ``kl_coef`` or a trained dtype other than fp32 (:func:`_reject_joint_settings`), and
+    once rows are built when no decision holds a scored unit."""
     _reject_joint_settings(args, config, context)
     loaded = _load_flow_policy(
         binding,
@@ -659,16 +663,24 @@ def _libero_command_flow_update(
         device,
         store,
         trajectories,
-        scope="full",
+        scope=args.trainable_scope or "full",
         resolve_sampling=resolve_command_flow_sampling,
     )
     collator = CommandFlowUpdateCollator(
         loaded.loading.observations(loaded.model, device=device),
         decisions_per_batch=config.per_device_train_batch_size,
     )
-    evaluator = CommandFlowSdeEvaluator(loaded.sampling, loaded.rollout_binding.fingerprints)
+    evaluator = CommandFlowSdeEvaluator(loaded.sampling, loaded.rollout_binding.fingerprints, args.scored_branches)
     rows, _ = _flow_rows(args, config, trajectories, store, loaded.rollout_binding, command_flow_update_rows)
-    return _PolicyUpdate(loaded.model, rows, [], collator, evaluator, export=loaded.export)
+    # A rollout of no scored unit would still count among loss_reduction: trajectory's rollouts and thin every weight.
+    level = config.logprob_level or CommandFlowSdeEvaluator.LOGPROB_LEVELS[0]
+    scored = [row for row in rows if evaluator.row_units(row, level)]
+    if not scored:
+        raise ValueError(
+            f"no decision of {args.rollout_store} holds a unit of scored_branches {args.scored_branches}: score a "
+            "branch its rollouts sampled"
+        )
+    return _PolicyUpdate(loaded.model, scored, [], collator, evaluator, export=loaded.export)
 
 
 # One update builder per RL binding, by its (policy, action_expert, environment); the keys are RL_POLICY_BINDINGS'.

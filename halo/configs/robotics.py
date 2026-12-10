@@ -15,8 +15,13 @@ RobotRLPolicy = Literal["gem4", "smolvla", "ministral", "neso"]
 RobotActionExpert = Literal["native_flow", "flow_expert", "command_flow_expert", "regression_head"]
 RobotRLEnvironment = Literal["libero", "robocasa"]
 RobotActionDistribution = Literal["flow_sde", "command_flow_sde", "gaussian"]
-# The parameters a flow policy's update trains: its action expert beside a frozen trunk, or the whole policy.
-RobotTrainableScope = Literal["action_expert", "full"]
+# The parameters a flow policy's update trains: its action expert beside a frozen trunk, the trunk beside a frozen
+# expert, or the whole policy.
+RobotTrainableScope = Literal["action_expert", "backbone", "full"]
+# The parameters LIBERO flow SFT trains: the expert over the frozen backbone, or the whole policy.
+FlowSFTTrainableScope = Literal["action_expert", "full"]
+# The branches a command flow update scores: each sampled span token, and each transition of a decision's path.
+RobotScoredBranch = Literal["command", "flow"]
 # The corrections a robot-policy RL run's rollouts are collected with: none, or the rule worker's.
 RobotRolloutFeedback = Literal["none", "rule"]
 
@@ -90,7 +95,7 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
             "save writes output_dir; unset = the final save only."
         },
     )
-    trainable_scope: RobotTrainableScope = field(
+    trainable_scope: FlowSFTTrainableScope = field(
         default="action_expert",
         metadata={
             "help": "What the run trains: 'action_expert', the expert over the frozen backbone; 'full', the whole "
@@ -179,9 +184,16 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
         default=None,
         metadata={
             "help": "What a flow policy's update trains, each parameter in fp32 as the checkpoint stores it: "
-            "'action_expert' (unset), the expert and its projections beside a frozen trunk; 'full', the whole "
-            "policy, which a command_flow_sde update always trains. prepare_flow_rl.py stores a checkpoint's scope in "
-            "fp32. Flow policies only."
+            "'action_expert' (unset, but 'full' under command_flow_sde), the expert and its projections beside a "
+            "frozen trunk; 'backbone', the trunk beside a frozen expert; 'full', the whole policy. "
+            "prepare_flow_rl.py stores a checkpoint's scope in fp32. Flow policies only."
+        },
+    )
+    scored_branches: list[str] = field(
+        default_factory=lambda: list(get_args(RobotScoredBranch)),
+        metadata={
+            "help": "The branches a command_flow_sde update scores, each unit of the others left out of its loss: "
+            "'command', the span tokens a decision sampled; 'flow', its path's transitions (YAML only)."
         },
     )
     reference_model_name_or_path: str | None = field(
@@ -258,6 +270,16 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
             ),
         )
         require_bool(owner, rollout_feedback_stalled_holding=self.rollout_feedback_stalled_holding)
+        branches = self.scored_branches
+        if (
+            not branches
+            or len(set(branches)) != len(branches)
+            or not set(branches) <= set(get_args(RobotScoredBranch))
+        ):
+            raise ValueError(
+                f"{owner}.scored_branches {branches!r} must name each of {get_args(RobotScoredBranch)} at most once, "
+                "and at least one"
+            )
         if self.rollout_feedback == "none":
             reject_non_default_args(
                 "A run with rollout_feedback none",
