@@ -443,17 +443,27 @@ def _libero_flow_update(
     checkpoint at its stored dtypes, training its ``trainable_scope`` (the action expert unless set) in fp32 beside a
     frozen remainder, its rollouts' recorded paths scored by :class:`FlowSdeEvaluator` under the schedule they sampled
     with, and the frozen ``reference_model_name_or_path`` under ``kl_coef``, loaded in the dtype the policy computes
-    in. Raises, before any weight loads, on a ``model_revision`` (a flow policy loads the release at its pinned one or
-    a saved directory), for DataLoader workers or pinned memory, which cannot hold the observations built on the
-    training device as the worker built them, and for a parallelism other than data parallelism; and once loaded,
-    for a scope not stored in fp32, trained parameters off the compute dtype and, under ``kl_coef``, a policy stored
-    in more than one dtype. PPO continues each rollout its horizon cut from a value-only row of where it stopped."""
+    in. A flow expert's update exports through its family, with the backbone when the backbone trained. Raises, before
+    any weight loads, on a ``model_revision`` (a flow policy loads the release at its pinned one or a saved
+    directory), for DataLoader workers or pinned memory, which cannot hold the observations built on the training
+    device as the worker built them, for a parallelism other than data parallelism, and for a scope training the
+    backbone of a flow family that cannot save it; and once loaded, for a scope not stored in fp32, trained parameters
+    off the compute dtype and, under ``kl_coef``, a policy stored in more than one dtype. PPO continues each rollout
+    its horizon cut from a value-only row of where it stopped."""
     reject_non_default_args("a Flow-SDE update", model_config, "model_revision")
-    if binding.flow_family is not None and config.save_strategy != "no":
+    family = None if binding.flow_family is None else require_libero_flow_family(binding.flow_family)
+    scope = args.trainable_scope or "action_expert"
+    if family is not None and config.save_strategy != "no":
         raise ValueError(
-            f"save_strategy={config.save_strategy!r}: a flow expert's update saves the expert alone, as its family "
-            "saves it, once training ends, and the trainer's checkpoint would write the frozen backbone beside it: "
-            "set save_strategy: no"
+            f"save_strategy={config.save_strategy!r}: a flow expert's update saves the policy as its family saves it "
+            "once training ends, and the trainer's checkpoint would write the whole policy beside it in a layout no "
+            "family loads: set save_strategy: no"
+        )
+    if family is not None and scope != "action_expert" and not family.saves_trained_backbone:
+        raise ValueError(
+            f"trainable_scope={scope!r} trains the backbone, and the {family.name!r} flow family has no export for a "
+            "trained backbone: its save names the backbone as loaded, so no round could load the update. Set "
+            "trainable_scope: action_expert"
         )
     if config.dataloader_num_workers or config.dataloader_pin_memory:
         raise ValueError(
@@ -485,7 +495,7 @@ def _libero_flow_update(
             )
     # The worker ran the policy as it loaded, before any value head this update attaches.
     numerics = loading.numerics(flow_policy, batch_size=config.per_device_train_batch_size)
-    apply_trainable_scope(flow_policy, args.trainable_scope or "action_expert")
+    apply_trainable_scope(flow_policy, scope)
     if config.advantage_estimator == "value" and flow_policy.value_head is None:
         flow_policy.attach_value_head()
     if flow_policy.value_head is not None:
@@ -517,13 +527,13 @@ def _libero_flow_update(
     evaluator = FlowSdeEvaluator(_recorded_schedule(trajectories), policy.fingerprints)
     rows, bootstrap_rows = _flow_rows(args, config, trajectories, store, policy)
     export = None
-    if binding.flow_family is not None:
-        family = require_libero_flow_family(binding.flow_family)
-        backbone, revision = family.backbone_source(family.resolve(context.model_source))
+    if family is not None:
+        parent = family.resolve(context.model_source)
+        backbone_trained = flow_policy.has_trainable_backbone()
 
         def export(trainer) -> None:
             directory = Path(config.output_dir) / f"checkpoint-{trainer.state.global_step}"
-            family.save_expert(flow_policy, directory, model_name=backbone, model_revision=revision)
+            family.save_updated_expert(flow_policy, directory, parent=parent, backbone_trained=backbone_trained)
 
     return _PolicyUpdate(
         flow_policy, rows, bootstrap_rows, collator, evaluator, reference_model=reference, export=export

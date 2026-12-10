@@ -15,7 +15,6 @@ from unittest import mock
 import pytest
 import torch
 import yaml
-from transformers import AutoProcessor
 from transformers.trainer_utils import get_last_checkpoint
 
 from halo.configs.robotics import RobotPolicyRLScriptArguments
@@ -24,22 +23,19 @@ from halo.model_loading.dtype import configure_float32_matmul_precision
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.splits import read_split
 from halo.robotics.evaluation.cohorts import read_cohort
-from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
+from halo.robotics.policies.flow_expert.checkpoints import read_flow_expert_record
 from halo.robotics.policies.libero_flow_families import require_libero_flow_family, resolve_libero_flow_family
 from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
 from halo.robotics.policies.smolvla import release as smolvla_release
 from halo.robotics.policies.smolvla.libero import build_libero_fingerprints, smolvla_numerics
 from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint
-from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
-from halo.robotics.policies.vlm_conditioning.checkpoints import save_vlm_flow_expert
-from halo.robotics.policies.vlm_conditioning.libero import LIBERO_FLOW_PROMPT, LIBERO_FLOW_TOKEN_BUDGETS
+from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT
 from halo.robotics.rl.flow_update_rows import flow_bootstrap_row, read_flow_trace
 from halo.robotics.rl.policy_bindings import RL_POLICY_BINDINGS
 from halo.robotics.rl.recorded_likelihoods import verify_behavior_policy
 from halo.robotics.rollouts import policy_loading
 from halo.robotics.rollouts.policy_workers import build_flow_sampling
-from tests.common.flow_expert_backbone import tiny_flow_expert_config
 from tests.common.gem4_policy import (
     PROMPT_WORDS,
     TINY_LIBERO_RELEASE_META,
@@ -54,12 +50,7 @@ from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.simulator_servers import LIBERO_FAKE
 from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_tiny_libero_smolvla
 from tests.common.tiny_models import word_level_tokenizer
-from tests.common.tiny_vlm_backbones import (
-    LIBERO_ACTION_BOUNDS,
-    LIBERO_STATE_BOUNDS,
-    release_processor,
-    tiny_vlm_backbone,
-)
+from tests.common.tiny_vlm_backbones import save_tiny_vlm_flow_expert
 from tests.cpu.robotics.test_gem4_native_libero import FAKE_TASK, SPATIAL_META
 
 ROUNDS = load_script_module("scripts/robocasa/rl_rounds.py")
@@ -444,33 +435,12 @@ report_to: none
 """
 
 
-def _save_tiny_vlm_flow_expert(root: Path, model_type: str = "qwen3_5") -> Path:
-    """A tiny backbone of ``model_type`` saved with its processor, and a flow expert over it saved by its family's
-    record."""
-    backbone_dir, expert_dir = root / "backbone", root / "expert"
-    backbone = tiny_vlm_backbone(model_type)
-    backbone.save_pretrained(backbone_dir)
-    release_processor(model_type).save_pretrained(backbone_dir)
-    adapter = VlmConditioningAdapter(
-        backbone.config,
-        AutoProcessor.from_pretrained(backbone_dir),
-        LIBERO_FLOW_PROMPT,
-        proprio_bounds=LIBERO_STATE_BOUNDS,
-        action_bounds=LIBERO_ACTION_BOUNDS,
-        max_length=LIBERO_FLOW_TOKEN_BUDGETS[model_type],
-    )
-    policy = FlowExpertPolicy(tiny_flow_expert_config(chunk_size=4, action_dim=7), backbone, adapter)
-    policy.backbone.requires_grad_(False)
-    save_vlm_flow_expert(policy, expert_dir, backbone_name=str(backbone_dir), backbone_revision=None)
-    return expert_dir
-
-
 @pytest.fixture(scope="module")
 def vlm_flow_rounds(tmp_path_factory) -> tuple[Path, Path, list[dict]]:
     """Two GRPO rounds of a tiny VLM flow expert on a frozen Flow-SDE cohort: the expert, the rounds' directory and
     their records."""
     root = tmp_path_factory.mktemp("vlm-flow-rounds")
-    expert = _save_tiny_vlm_flow_expert(root)
+    expert = save_tiny_vlm_flow_expert(root)
     recipe, out = root / "vlm-flow-grpo.yaml", root / "rounds"
     recipe.write_text(VLM_FLOW_RECIPE)
     with pytest.MonkeyPatch.context() as patch, LIBERO_FAKE.running() as url:
@@ -486,7 +456,7 @@ def vlm_flow_rounds(tmp_path_factory) -> tuple[Path, Path, list[dict]]:
 def ministral_flow_store(tmp_path_factory) -> tuple[Path, Path]:
     """A tiny Ministral 3 flow expert and the grouped Flow-SDE rollouts it recorded on a frozen cohort."""
     root = tmp_path_factory.mktemp("ministral-flow")
-    expert, store = _save_tiny_vlm_flow_expert(root, "mistral3"), root / "rollouts"
+    expert, store = save_tiny_vlm_flow_expert(root, "mistral3"), root / "rollouts"
     with LIBERO_FAKE.running() as url:
         _freeze(url, root / "sde.json", "sqrt_tau")
         flags = ["--policy", "flow_expert", "--model", str(expert), "--cohort", str(root / "sde.json"), "--seed", "1"]
@@ -593,6 +563,43 @@ def test_a_flow_expert_update_refuses_trainer_checkpoints_and_an_expert_on_anoth
         _update([*argv, f"--output_dir={tmp_path / 'update'}", "--save_strategy=epoch"])
     with pytest.raises(ValueError, match="over a 'mistral3' backbone, and .* sits on a 'qwen3_5' one"):
         _update([*argv, f"--output_dir={tmp_path / 'ministral'}", "--policy=ministral"])
+
+
+def test_a_full_scope_update_exports_the_trained_backbone_and_the_next_round_loads_it(vlm_flow_rounds, tmp_path):
+    """Under trainable_scope: full the update trains a tiny VLM expert saved over its fp32 backbone, backbone included,
+    and exports both: the family's load, which the next round's worker and update run, accepts the export, both parts
+    moved, and its record derives from the checkpoint the rollouts were sampled from."""
+    expert, out, _ = vlm_flow_rounds
+    recipe = tmp_path / "vlm-flow-grpo.yaml"
+    recipe.write_text(VLM_FLOW_RECIPE)
+    store = out / "round-0" / "rollouts"
+    argv = [str(recipe), f"--model_name_or_path={expert}", f"--rollout_store={store}"]
+    _update([*argv, f"--output_dir={tmp_path / 'update'}", "--trainable_scope=full"])
+    export = Path(get_last_checkpoint(str(tmp_path / "update")))
+    family = require_libero_flow_family("vlm")
+    start, _ = family.load(str(expert), device="cpu")
+    updated, _ = family.load(str(export), device="cpu")
+    moved = {
+        name.split(".")[0] for name, p in updated.named_parameters() if not torch.equal(p, start.get_parameter(name))
+    }
+    assert moved == {"backbone", "expert"}, moved
+    sampled = {d.output.fingerprints.checkpoint for t in TrajectoryStore(store) for d in t.decisions}
+    derived = read_flow_expert_record(export, CONDITIONING_FORMAT)["derived_from"]
+    assert [derived["expert_checkpoint"]] == sorted(sampled)
+
+
+def test_a_full_scope_update_of_a_family_that_cannot_save_its_backbone_is_refused_before_loading(
+    gem4_flow_store, tmp_path
+):
+    expert, store = gem4_flow_store
+    recipe = REPO_ROOT / "examples" / "rl" / "libero" / "gem4-flow-grpo.yaml"
+    argv = [str(recipe), f"--model_name_or_path={expert}", f"--rollout_store={store}", f"--output_dir={tmp_path}"]
+    argv += ["--use_cpu=true", "--report_to=none", "--trainable_scope=full"]
+    unloaded = mock.patch.object(
+        require_libero_flow_family("gem4"), "load", side_effect=AssertionError("the policy was loaded")
+    )
+    with pytest.raises(ValueError, match="the 'gem4' flow family has no export for a trained backbone"):
+        _update(argv, unloaded)
 
 
 def _update_round_0(rounds: _Rounds, output_dir: Path, *overrides: str, model=None, patches=()) -> None:

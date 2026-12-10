@@ -34,8 +34,12 @@ from halo.robotics.policies.libero_policy import (
 from halo.robotics.policies.vlm_conditioning.adapter import FlowChatPrompt, VlmConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.checkpoints import (
     CONDITIONING_FORMAT,
+    build_derived_from,
+    has_saved_backbone,
     load_vlm_backbone,
     load_vlm_flow_expert,
+    resolve_backbone_source,
+    resolve_processor_source,
     save_vlm_flow_expert,
 )
 from halo.robotics.schema import PolicyFingerprints, RobotTrajectory
@@ -138,12 +142,14 @@ class VlmFlowLiberoPolicy(LiberoFlowPolicyBase):
 class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
     """The VLM flow experts, Ministral 3 and Neso-4B among them, on native LIBERO: a backbone loaded by name, revision,
     dtype and attention, :data:`LIBERO_FLOW_PROMPT` padded to the family's token budget, and normalization with the
-    BOUNDS_Q99 of the training demonstrations. A saved expert is named by its directory."""
+    BOUNDS_Q99 of the training demonstrations. A saved expert is named by its directory, which also holds the backbone
+    once an update trained it."""
 
     name = "vlm"
     record_format = CONDITIONING_FORMAT
     binding_class = VlmFlowLiberoPolicy
     expert_config_class = FlowExpertConfig
+    saves_trained_backbone = True
 
     def build_policy(
         self,
@@ -189,20 +195,40 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
         return save_vlm_flow_expert(policy, directory, backbone_name=model_name, backbone_revision=model_revision)
 
     def backbone_source(self, checkpoint_dir: str | Path) -> tuple[str, str | None]:
-        backbone = read_flow_expert_record(checkpoint_dir, CONDITIONING_FORMAT)["backbone"]
-        return backbone["name"], backbone["revision"]
+        return resolve_backbone_source(checkpoint_dir, read_flow_expert_record(checkpoint_dir, CONDITIONING_FORMAT))
+
+    def save_updated_expert(
+        self, policy: FlowExpertPolicy, directory: str | Path, *, parent: Path, backbone_trained: bool
+    ) -> Path:
+        """As the base saves it, unless the backbone trained or ``parent`` holds its own: then the backbone is saved
+        with the expert, deriving from ``parent``, with the processor of the release it derives from."""
+        record = read_flow_expert_record(parent, CONDITIONING_FORMAT)
+        # A backbone saved in the parent goes into every update too, since the parent's directory may be deleted.
+        if not (backbone_trained or has_saved_backbone(record)):
+            return super().save_updated_expert(policy, directory, parent=parent, backbone_trained=False)
+        processor_name, processor_revision = resolve_processor_source(record)
+        return save_vlm_flow_expert(
+            policy,
+            directory,
+            backbone_name=processor_name,
+            backbone_revision=processor_revision,
+            derived_from=build_derived_from(record, vlm_flow_libero_fingerprints(parent, record).checkpoint),
+        )
 
     def load(
         self, model: str | Path, *, device: str | torch.device, dtype: torch.dtype | None = None
     ) -> tuple[FlowExpertPolicy, Path]:
         directory = self.resolve(model)
-        saved = read_flow_expert_record(directory, CONDITIONING_FORMAT)["backbone"]
+        record = read_flow_expert_record(directory, CONDITIONING_FORMAT)
+        saved = record["backbone"]
+        name, revision = resolve_backbone_source(directory, record)
         backbone, processor = load_vlm_backbone(
-            saved["name"],
-            revision=saved["revision"],
+            name,
+            revision=revision,
             dtype=getattr(torch, saved["dtype"]),
             attn_implementation={f"{tower}_config": kernel for tower, kernel in saved["attn_implementation"].items()},
             device=device,
+            processor_source=resolve_processor_source(record),
         )
         policy = load_vlm_flow_expert(directory, backbone, processor).eval()
         if dtype is not None:

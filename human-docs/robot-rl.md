@@ -99,6 +99,12 @@ The update trains the expert in fp32 beside the frozen backbone and saves only t
 `rl/neso/round-<r>/policy/checkpoint-<step>`, which the next round loads. Use `ministral3-3b-flow-grpo.yaml` for a
 Ministral 3 expert and `gem4-flow-grpo.yaml` for GEM-4-VLA's; the update refuses an expert on another backbone.
 
+Set `trainable_scope: full` to train the backbone too. Each checkpoint then holds the trained backbone in a `backbone/`
+folder beside the expert, so deleting an older round breaks nothing. The backbone has to be in fp32 from the start, so
+train the expert with `bf16: false`, which loads the backbone in fp32; an expert trained over a bf16 backbone is
+refused. GEM-4-VLA's expert can't train its backbone: its checkpoint has nowhere to keep one, so the update stops before
+it loads anything.
+
 ## GEM-4-VLA on native LIBERO
 
 A GEM-4-VLA LIBERO release samples its Gaussian at temperature 1. Freeze the cohort at that temperature, with the

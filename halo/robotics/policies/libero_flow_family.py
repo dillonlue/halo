@@ -43,12 +43,14 @@ class LiberoFlowFamilyBase(ABC):
     """One family of flow-expert policies on native LIBERO: ``name`` selects it for training, ``record_format`` is the
     ``format`` of the :data:`FLOW_EXPERT_RECORD_FILE` its saved experts carry, ``binding_class`` is the policy class
     its rollouts bind to and its demonstration windows are cut for, and ``expert_config_class`` configures its expert.
+    ``saves_trained_backbone`` says whether :meth:`save_updated_expert` saves an update that trained the backbone.
     ``model`` names a saved expert as a run gives it."""
 
     name: ClassVar[str]
     record_format: ClassVar[str]
     binding_class: ClassVar[type[LiberoFlowPolicyBase]]
     expert_config_class: ClassVar[type[FlowExpertConfig]]
+    saves_trained_backbone: ClassVar[bool]
 
     @abstractmethod
     def build_policy(
@@ -86,7 +88,7 @@ class LiberoFlowFamilyBase(ABC):
         self, policy: FlowExpertPolicy, directory: str | Path, *, model_name: str, model_revision: str | None
     ) -> Path:
         """COLLECTIVE under an FSDP2 wrap. Writes the trained expert, with its record, into ``directory`` and returns
-        it; ``model_name`` and ``model_revision`` are what the backbone was loaded from."""
+        it; ``model_name`` and ``model_revision`` are what the backbone was loaded from, and it stays as loaded."""
 
     def resolve(self, model: str | Path) -> Path:
         """The directory ``model`` names, holding an expert of this family, without loading it; raises when its record
@@ -98,8 +100,22 @@ class LiberoFlowFamilyBase(ABC):
 
     @abstractmethod
     def backbone_source(self, checkpoint_dir: str | Path) -> tuple[str, str | None]:
-        """The name and revision of the backbone the expert in ``checkpoint_dir`` was saved over, as its record names
-        them: what :meth:`save_expert` takes to save that expert again after an update."""
+        """The name and revision the backbone of the expert in ``checkpoint_dir`` loads from, read from its record."""
+
+    def save_updated_expert(
+        self, policy: FlowExpertPolicy, directory: str | Path, *, parent: Path, backbone_trained: bool
+    ) -> Path:
+        """COLLECTIVE under an FSDP2 wrap. Writes ``policy``, an update of the expert saved in ``parent``, into
+        ``directory`` as the next round loads it, and returns it: here through :meth:`save_expert` over the backbone
+        :meth:`backbone_source` reads from ``parent``. Raises when ``backbone_trained``, any backbone parameter having
+        trained, which a family whose ``saves_trained_backbone`` is False cannot save."""
+        if backbone_trained:
+            raise ValueError(
+                f"the {self.name!r} flow family saves its expert over the backbone as loaded, and this update trained "
+                "the backbone, which no round could load back: train trainable_scope: action_expert"
+            )
+        model_name, model_revision = self.backbone_source(parent)
+        return self.save_expert(policy, directory, model_name=model_name, model_revision=model_revision)
 
     @abstractmethod
     def load(

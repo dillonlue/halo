@@ -245,7 +245,7 @@ class FlowExpertPolicy(PreTrainedModel):
             raise ValueError("FlowExpertPolicy.forward takes an observation or its conditioning, not both")
         # The recorded grad mode, not the features' requires_grad: a backbone can train only parameters the adapter
         # never reads, and its features then need no grad.
-        elif torch.is_grad_enabled() and not conditioning.encoded_with_grad and self._has_trainable_backbone():
+        elif torch.is_grad_enabled() and not conditioning.encoded_with_grad and self.has_trainable_backbone():
             raise ValueError(
                 "FlowExpertPolicy.forward: a gradient-bearing call was given a conditioning encoded without grad while "
                 "the backbone trains; encode_observation again under grad for every update"
@@ -297,11 +297,12 @@ class FlowExpertPolicy(PreTrainedModel):
         """A denoised chunk as the robot's fp32 actions, through the adapter."""
         return self.adapter.decode_actions(normalized_actions)
 
-    def _has_trainable_backbone(self) -> bool:
+    def has_trainable_backbone(self) -> bool:
+        """Whether any backbone parameter trains."""
         return any(parameter.requires_grad for parameter in self.backbone.parameters())
 
     def _encode(self, observations: Mapping[str, torch.Tensor]) -> FlowConditioning:
         """The adapter's conditioning; without grad while no backbone parameter trains, so a frozen backbone keeps no
         activations for a backward that never reaches it."""
-        with contextlib.nullcontext() if self._has_trainable_backbone() else torch.no_grad():
+        with contextlib.nullcontext() if self.has_trainable_backbone() else torch.no_grad():
             return self.adapter.encode(self.backbone, observations)

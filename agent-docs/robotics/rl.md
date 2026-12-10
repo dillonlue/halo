@@ -74,13 +74,13 @@ the worker's `build_gem4_libero_batch`. A new combination trains once its bindin
 
 A `flow_expert` row (Ministral 3, Neso-4B, GEM-4-VLA) names its `flow_family`, the `LIBERO_FLOW_FAMILIES` entry
 ([Flow expert](flow-expert.md)) that loads, binds and saves the expert `libero_flow_sft.py` trained, and the
-`backbone_model_type` its `policy` names. The update refuses an expert on another backbone. It trains the expert in
-fp32, as the SFT saved it, beside the frozen bf16 backbone, and refuses any `save_strategy` but `no`: the trainer's
-checkpoint would write the whole backbone. Once training ends, every rank calls the family's `save_expert` over the
-backbone `backbone_source` names. It writes into `<output_dir>/checkpoint-<step>`, where `rl_rounds.py` takes the
-next round's policy from, so the next round loads the export through the family. Both the worker and the update load
-through `load_flow_heads`, which pins fp32 matmul and cuDNN precision as every other loader does, so their numerics
-agree.
+`backbone_model_type` its `policy` names. The update refuses an expert on another backbone. By default it trains the
+expert in fp32, as the SFT saved it, beside the frozen bf16 backbone ([Trainable scope](#trainable-scope)), and refuses
+any `save_strategy` but `no`: the trainer's checkpoint would write the whole policy in a layout no family loads. Once
+training ends, every rank calls the family's `save_updated_expert` with the expert the update loaded and whether any
+backbone parameter trained. It writes into `<output_dir>/checkpoint-<step>`, where `rl_rounds.py` takes the next round's
+policy from, so the next round loads the export through the family. Both the worker and the update load through
+`load_flow_heads`, which pins fp32 matmul and cuDNN precision as every other loader does, so their numerics agree.
 
 ## The policy update
 
@@ -495,6 +495,11 @@ its second step logged an approx KL of 6.2, a median log-ratio of -6.0 and 15 re
 with the scope stored in fp32 and the rest as it was; the worker samples from it at those numerics, and every
 update saves them unchanged. A PPO critic trains in fp32 beside the expert.
 
+A [flow expert](#flow-experts) under `full` trains its backbone too, so the backbone must be stored in fp32: an expert
+SFT saved over a backbone loaded at fp32 (`bf16: false`). The VLM family then saves the trained backbone inside the
+export ([Saving and loading](vlm-conditioning.md#saving-and-loading)), and every later update of that export saves it
+again.
+
 Every trained parameter shares one dtype, the one the update computes in (`bf16: false` for fp32). The update runs
 data parallel under FSDP2 at any world size. There no frozen parameter may share the trained dtype: the trainer keeps
 the frozen trunk out of the shard groups by its dtype alone, so each group holds fp32 parameters only. GPU job
@@ -507,13 +512,17 @@ Before any weight loads, the update refuses:
 - DataLoader workers and pinned memory, which cannot hold tensors built on the GPU;
 - `kl_coef` and `reference_model_name_or_path` given apart;
 - PPO under `truncation: bootstrap`: no Flow-SDE row values the observation a horizon cut a rollout on;
-- tensor, context, pipeline or expert parallelism: a Flow-SDE update runs data parallel only, under FSDP2.
+- tensor, context, pipeline or expert parallelism: a Flow-SDE update runs data parallel only, under FSDP2;
+- a scope that trains the backbone of a flow family whose `saves_trained_backbone` is False, GEM-4-VLA's: no save of
+  it holds a trained release, so no round could load the export.
 
 `tests/cpu/robotics/test_rl_rounds_lifecycle.py` runs two rounds of a tiny SmolVLA, saved at the release's dtypes, on
 the fake LIBERO server through `rl_rounds.py`, every stage in-process. Each update's first step logs `ratio` 1 and
 `rollout_gap` 0 exactly, and its weights move. Round 1 samples from round 0's saved update at the same numerics and
 the same dtypes, and its own update passes the same gate. A tiny policy saved in fp32, with its starting weights as
-the reference, logs a first-step `reference_kl` of exactly 0.
+the reference, logs a first-step `reference_kl` of exactly 0. A tiny VLM expert saved over its fp32 backbone and
+updated under `full` exports a backbone and an expert that both moved; the family loads the export, whose
+`derived_from` names the checkpoint fingerprint its rollouts record.
 
 ## Synchronous rounds
 

@@ -132,12 +132,14 @@ class Gem4LiberoFlowFamily(LiberoFlowFamilyBase):
     """GEM-4's flow expert over a LIBERO release, frozen and loaded as released: the backbone reads the state under the
     release's statistics on its own domain row, and the expert reads Gemma's states after the last layer that computes
     its own keys and values, joined by the action head's output, beside the state and actions under the bounds of the
-    training demonstrations. A saved expert is named by its directory, and loads over the release its record names."""
+    training demonstrations. A saved expert is named by its directory, and loads over the release its record names;
+    no save writes a trained release."""
 
     name = "gem4"
     record_format = CONDITIONING_FORMAT
     binding_class = Gem4FlowLiberoPolicy
     expert_config_class = FlowExpertConfig
+    saves_trained_backbone = False
 
     def build_policy(
         self,

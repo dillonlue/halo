@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from transformers import AutoModelForImageTextToText, PreTrainedModel
+from transformers import AutoModelForImageTextToText, AutoProcessor, PreTrainedModel
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC, LIBERO_CAMERAS
@@ -19,6 +19,7 @@ from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS
 from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
+from halo.robotics.policies.vlm_conditioning.checkpoints import save_vlm_flow_expert
 from halo.robotics.policies.vlm_conditioning.commands import CommandConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
 from halo.robotics.policies.vlm_conditioning.libero import (
@@ -113,6 +114,25 @@ def save_tiny_vlm_backbone(path: Path, model_type: str = "qwen3_5") -> Path:
     tiny_vlm_backbone(model_type).save_pretrained(path)
     release_processor(model_type).save_pretrained(path)
     return Path(path)
+
+
+def save_tiny_vlm_flow_expert(root: Path, model_type: str = "qwen3_5") -> Path:
+    """A tiny flow expert over the frozen fp32 backbone :func:`save_tiny_vlm_backbone` saves in ``root/backbone``,
+    saved by its family's record into ``root/expert`` with the backbone named by that directory, as
+    libero_flow_sft.py saves one."""
+    backbone_dir, expert_dir = save_tiny_vlm_backbone(root / "backbone", model_type), root / "expert"
+    backbone = tiny_vlm_backbone(model_type)
+    adapter = VlmConditioningAdapter(
+        backbone.config,
+        AutoProcessor.from_pretrained(backbone_dir),
+        LIBERO_FLOW_PROMPT,
+        proprio_bounds=LIBERO_STATE_BOUNDS,
+        action_bounds=LIBERO_ACTION_BOUNDS,
+        max_length=LIBERO_FLOW_TOKEN_BUDGETS[model_type],
+    )
+    policy = FlowExpertPolicy(tiny_flow_expert_config(chunk_size=4, action_dim=LIBERO_ACTION_DIM), backbone, adapter)
+    policy.backbone.requires_grad_(False)
+    return save_vlm_flow_expert(policy, expert_dir, backbone_name=str(backbone_dir), backbone_revision=None)
 
 
 def tiny_vlm_adapter(model_type: str, backbone: PreTrainedModel) -> VlmConditioningAdapter:
