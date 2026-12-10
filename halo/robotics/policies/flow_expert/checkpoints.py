@@ -70,8 +70,8 @@ def save_flow_expert(
 
 class FlowExpertSnapshotCallback(TrainerCallback):
     """COLLECTIVE under an FSDP2 wrap, on every rank at the same step. Every ``every`` optimizer steps, saves the
-    expert into ``<output_dir>/expert-<step>`` through ``save``, a family's ``save_expert`` bound to its policy and
-    backbone source, which takes the directory and returns it."""
+    expert into ``<output_dir>/expert-<step>`` through ``save``, the family's save of the policy the run makes at its
+    end, which takes the directory and returns it."""
 
     def __init__(self, save: Callable[[Path], Path], every: int):
         self.save = save

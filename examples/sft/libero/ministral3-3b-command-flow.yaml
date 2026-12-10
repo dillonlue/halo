@@ -1,0 +1,65 @@
+# Command-conditioned flow-matching SFT (phase 1 of joint token-and-flow GRPO): Ministral 3 3B's recovery-75 checkpoint
+# trained whole on LIBERO-Object and LIBERO-Spatial demonstrations labeled with robot-tool commands. Each window's
+# prompt lists LIBERO_ROBOT_TOOLS and carries its subgoal segment's command span; the loss is that span's cross-entropy
+# on the segment's first window, the decision that samples it, plus flow_loss_weight times flow matching on every
+# window. Check the labels of all four manifests below first (check_libero_subgoals.py), set the paths, and launch:
+#   HALO_FP32_MATMUL_PRECISION=high halo launch libero-flow-sft <this config>
+# This SFT runs its fp32 matmuls in TF32 (high); rollouts and the RL update keep the default, highest.
+# output_dir receives the trained backbone and the expert as one vlm_command expert, which collect_rollouts.py
+# --policy command_flow_expert runs on LIBERO and check_command_following.py checks against the bars beside this file
+# (ministral3-3b-command-flow.bars.json, pinned with --expect-bars-sha256).
+# Agent page: agent-docs/robotics/vlm-conditioning.md
+
+# --- Policy: recovery-75 and the expert, trained whole in fp32 ---
+model_name_or_path: princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75
+model_revision: 27222d0cd7ae7aece552d91ec1099fbf71f7fe10
+attn_implementation: sdpa
+flow_family: vlm_command
+trainable_scope: full
+bf16: false
+bf16_optimizer: false
+# The vlm expert recovery-75's frozen-backbone SFT saved (ministral3-3b-libero-flow.yaml over this checkpoint), whose
+# weights start this expert.
+init_expert: /path/to/libero-flow-ministral3-3b-r75
+flow_loss_weight: 1.0
+
+# --- Demonstrations: one train manifest per suite, its validation manifest in the same order, and the label check of
+# all four, whose flagged demonstrations the run leaves out ---
+demonstration_store: /path/to/libero/store
+dataset:
+  - /path/to/libero/manifests/libero_object/train.json
+  - /path/to/libero/manifests/libero_spatial/train.json
+eval_manifests:
+  - /path/to/libero/manifests/libero_object/validation.json
+  - /path/to/libero/manifests/libero_spatial/validation.json
+subgoal_report: /path/to/subgoal-check/report.json
+decision_stride: 4
+# Every 16th validation step: each evaluation also decodes the greedy spans its planning windows miss.
+eval_decision_stride: 16
+
+# --- Training: one pass over every 4th train window, 32 windows a step ---
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 8
+num_train_epochs: 1
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 0.03
+# The policy recomputes no layer.
+gradient_checkpointing: false
+
+# --- Evaluation: eval_loss, and the held-out command metrics beside it ---
+eval_strategy: steps
+eval_steps: 250
+per_device_eval_batch_size: 4
+
+# --- Output: the backbone and the expert, as the family saves them, at the end and every 300 steps into
+# expert-<step> (each about 15.5 GB); a trainer checkpoint would add the optimizer ---
+output_dir: checkpoints/libero-command-flow-ministral3-3b
+expert_save_steps: 300
+save_strategy: "no"
+
+# --- Logging ---
+logging_first_step: true
+
+# --- Data: the collator decodes two frames per window ---
+dataloader_num_workers: 6

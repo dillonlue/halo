@@ -115,6 +115,22 @@ def vlm_flow_libero_fingerprints(directory: str | Path, record: Mapping[str, Any
     )
 
 
+def save_derived_vlm_flow_expert(
+    policy: FlowExpertPolicy, directory: str | Path, *, parent: Path, record: Mapping[str, Any]
+) -> Path:
+    """COLLECTIVE under an FSDP2 wrap. Saves ``policy`` into ``directory`` with its backbone, as an update of the expert
+    saved in ``parent`` under ``record``: deriving from that expert and its backbone, with the processor of the release
+    the backbone derives from."""
+    processor_name, processor_revision = resolve_processor_source(record)
+    return save_vlm_flow_expert(
+        policy,
+        directory,
+        backbone_name=processor_name,
+        backbone_revision=processor_revision,
+        derived_from=build_derived_from(record, vlm_flow_libero_fingerprints(parent, record).checkpoint),
+    )
+
+
 def vlm_flow_numerics(policy: FlowExpertPolicy, *, batch_size: int) -> dict[str, Any]:
     """How a forward on ``batch_size`` rows computes a decision's path and densities: the backbone's dtype, each
     tower's attention kernel and the batch shape; the expert's dtype; and the fp32 matmul precision and cuDNN TF32
@@ -229,14 +245,7 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
         # A backbone saved in the parent goes into every update too, since the parent's directory may be deleted.
         if not (backbone_trained or has_saved_backbone(record)):
             return super().save_updated_expert(policy, directory, parent=parent, backbone_trained=False)
-        processor_name, processor_revision = resolve_processor_source(record)
-        return save_vlm_flow_expert(
-            policy,
-            directory,
-            backbone_name=processor_name,
-            backbone_revision=processor_revision,
-            derived_from=build_derived_from(record, vlm_flow_libero_fingerprints(parent, record).checkpoint),
-        )
+        return save_derived_vlm_flow_expert(policy, directory, parent=parent, record=record)
 
     def load(
         self, model: str | Path, *, device: str | torch.device, dtype: torch.dtype | None = None

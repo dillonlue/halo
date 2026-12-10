@@ -3,7 +3,8 @@
 An evaluation runs one frozen cohort of episodes through the [rollout loop](rollouts.md) for each policy and
 feedback setting, then scores the stored rollouts. Native task success, the simulator's own check, is the primary
 signal. RoboCasa's benchmark scripts run 50 episodes per task from seed 7. A cohort can also hold native LIBERO
-episodes ([LIBERO cohorts](#libero-cohorts)).
+episodes ([LIBERO cohorts](#libero-cohorts)). A command flow expert's commands are also checked offline, on
+demonstration windows ([Command following](#command-following)).
 
 ## Cohorts
 
@@ -143,3 +144,54 @@ python scripts/robocasa/build_cohort.py --name libero-spatial-gem4-mean-10x5 --b
 python scripts/robocasa/collect_rollouts.py --policy gem4 --model <libero-object release dir> \
     --cohort libero-spatial-gem4-mean-10x5.json --sim-endpoints <urls> --store <rollouts>
 ```
+
+## Command following
+
+`halo/robotics/evaluation/command_following.py` measures, offline, how a command flow expert writes and follows
+commands on labeled LIBERO demonstration windows, the rows a command family's `window_rows` builds
+([VLM conditioning → Training](vlm-conditioning.md#training)).
+
+`command_alignment_metrics` reports, over the windows that sample their command:
+
+- `command_ce`, the label span's mean negative log-likelihood per token, teacher-forced;
+- `span_exact_match` and `span_parse_rate`, over all of them and per phase (`span_exact_match_reach`, ...): the shares
+  whose greedy span is the label, and whose greedy span reads back as a LIBERO tool command;
+- how the greedy commands' arguments miss the labels': over the `move_by` labels answered by a `move_by`, the mean
+  position-delta error in metres (`move_by_delta_error_m`), the mean cosine of the two deltas
+  (`move_by_delta_cosine`) and the mean angle between the two turns (`move_by_turn_error_deg`); over the
+  `set_gripper` labels, the shares answered by `set_gripper` (`set_gripper_tool_match`) and by the same call
+  (`set_gripper_argument_match`);
+- `flow_matching`, the flow-matching loss over every window at noise and times drawn from one seed.
+
+At one batch shape, a greedy span is its label exactly when each slot's teacher-forced likeliest token is the label's,
+so only the other windows decode, through `sample_span(greedy=True)`. `libero_flow_sft.py` logs the metrics of its
+validation windows as `eval_<name>` after each evaluation and at its last step.
+
+`check_command_following.py` swaps each window's command for another and denoises the chunk under both, from one noise
+draw per window, under the `zero` schedule. Each swap flips what the window's demonstration does:
+
+| Swap | Windows | Swapped command | The chunk follows it when |
+|---|---|---|---|
+| `close_on_reach` | reach | `set_gripper` close | its first action closes the gripper |
+| `open_on_grasp` | grasp | `set_gripper` open | its first action opens the gripper |
+| `open_on_carry` | carry | `set_gripper` open | its first action opens the gripper |
+| `close_on_place` | place | `set_gripper` close | its first action closes the gripper |
+| `reverse_move_by` | reach, carry | the `move_by` with its position delta negated | its summed position deltas point against the true delta |
+
+Each swap reports its `response`, the share of chunks that follow the swapped command, beside its `true_rate`, the
+share the true command already gives, its false-trigger rate. The bars, a `min_response` and a `max_true_rate` per
+swap, are fixed in a file before the run; `examples/sft/libero/ministral3-3b-command-flow.bars.json` holds the
+recipe's, and `--expect-bars-sha256` refuses a file that hashes otherwise:
+
+```bash
+python scripts/robocasa/check_command_following.py --model <command expert> --store <store> \
+    --manifest <libero_object validation.json> --manifest <libero_spatial validation.json> \
+    --subgoal-report <report.json> --bars <bars.json> --expect-bars-sha256 <sha256> --decision-stride 8 --out <dir>
+```
+
+The script labels the windows as the SFT does at `--decision-stride`, drops the demonstrations the report flags unless
+`--no-exclude-flagged`, and writes `report.json` with the expert's fingerprints, the alignment metrics and each swap's
+result against its bars. A swap with no window is left out of the verdict; the script exits 1 when a swap misses its
+bars or none has a window. `tests/cpu/robotics/test_libero_command_flow_sft.py` trains a tiny expert whose gripper only
+the command tells: each gripper swap is followed at 1.0 against a true rate of 0.0, and with the span positions out of
+the expert's features every swap's response equals its true rate.

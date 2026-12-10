@@ -226,7 +226,7 @@ changes.
 | `halo/robotics/policies/demonstrated_decisions.py`, `halo/robotics/policies/gem4/demonstration_chunks.py`, `halo/robotics/policies/gem4/checkpoints.py`, `halo/configs/robotics.py`, `scripts/training/robocasa_gem4_sft.py` | `agent-docs/robotics/robocasa-sft.md` |
 | `halo/robotics/rollouts/`, `halo/robotics/policies/gem4/robot_policy.py`, `halo/robotics/policies/inference_numerics.py` | `agent-docs/robotics/rollouts.md` |
 | `halo/robotics/feedback/` | `agent-docs/robotics/feedback.md` |
-| `halo/robotics/evaluation/` | `agent-docs/robotics/evaluation.md` |
+| `halo/robotics/evaluation/`, `scripts/robocasa/check_command_following.py` | `agent-docs/robotics/evaluation.md` |
 | `halo/robotics/rl/` | `agent-docs/robotics/rl.md` |
 | `halo/trainers/continuous_policy/`, `halo/configs/continuous_policy.py`, `scripts/training/robot_policy_rl.py`, `scripts/robocasa/rl_rounds.py`, `scripts/robocasa/check_joint_gradients.py` | `agent-docs/robotics/rl.md`, `agent-docs/reference/configuration-reference.md` |
 | `halo/robotics/datasets/`, `halo/robotics/robocasa.py`, `packages/halo-robocasa/src/halo_robocasa/demonstrations.py`, `scripts/before_training/check_libero_subgoals.py` | `agent-docs/robotics/demonstrations.md` |

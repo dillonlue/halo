@@ -1,7 +1,8 @@
 """Flow-matching SFT of a flow-expert policy of any LIBERO flow family on LIBERO demonstrations through Halo's SFT
 trainer: windows of one or more suites' split manifests over a trajectory store, built as the family's rollout worker
-builds its inputs, the expert trained over the frozen backbone, and saved at the end (and every expert_save_steps steps
-into expert-<step>) with the record that names its family, which collect_rollouts.py --policy flow_expert loads."""
+builds its inputs, labeled with subgoal commands for a family that writes one, the expert trained over the frozen
+backbone or the whole policy, and saved at the end (and every expert_save_steps steps into expert-<step>) with the
+record that names its family, which collect_rollouts.py loads."""
 
 import functools
 import logging
@@ -11,7 +12,12 @@ import torch
 from datasets import Dataset
 from trl import SFTConfig
 
-from halo.config_validation import differs_from_default, reject_non_default_args, reject_unsupported_args
+from halo.config_validation import (
+    differs_from_default,
+    present,
+    reject_non_default_args,
+    reject_unsupported_args,
+)
 from halo.configs.parallelism_arguments import ParallelismArguments
 from halo.configs.robotics import LiberoFlowSFTScriptArguments
 from halo.configs.script_arguments import ModelArguments
@@ -29,11 +35,23 @@ from halo.model_loading.dtype import resolve_training_dtype
 from halo.model_loading.liger.dispatch import finalize_liger_after_direct_load
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.action_windows import build_split_windows
+from halo.robotics.datasets.libero_subgoals import read_flagged_demonstrations
 from halo.robotics.datasets.splits import read_split
+from halo.robotics.evaluation.command_following import (
+    CommandAlignmentCallback,
+    LossTermsCallback,
+    command_alignment_metrics,
+)
 from halo.robotics.policies.flow_expert.checkpoints import FlowExpertSnapshotCallback
-from halo.robotics.policies.libero_flow_families import require_libero_flow_family
-from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
-from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase, build_libero_window_rows
+from halo.robotics.policies.libero_flow_families import (
+    LIBERO_FLOW_FAMILIES,
+    is_command_flow_family,
+    require_libero_flow_family,
+    supports_warm_start,
+)
+from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, build_libero_flow_expert_config
+from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
+from halo.robotics.rl.trainable_scope import apply_trainable_scope
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.sft import DistributedSFTTrainer
 
@@ -47,7 +65,7 @@ def _reject_unhonored_args(
     args: LiberoFlowSFTScriptArguments, sft_config: SFTConfig, model_config: ModelArguments
 ) -> None:
     """Refuse the text-SFT knobs this path has no stage for: the rows come from manifests, the prompt from
-    LIBERO_FLOW_PROMPT, and the backbone stays frozen, so nothing is recomputed in a backward."""
+    LIBERO_FLOW_PROMPT, the trained parameters from trainable_scope, and the policy recomputes no layer."""
     reject_unsupported_args(
         "LIBERO flow SFT",
         dataset_ratio=args.dataset_ratio,
@@ -67,13 +85,45 @@ def _reject_unhonored_args(
     )
     reject_non_default_args("LIBERO flow SFT", args, "tokenizer_backend")
     if sft_config.gradient_checkpointing:
-        raise ValueError(
-            "LIBERO flow SFT runs no backward through the frozen backbone, and FlowExpertPolicy checkpoints no "
-            "layer; set gradient_checkpointing: false"
-        )
+        raise ValueError("LIBERO flow SFT's FlowExpertPolicy checkpoints no layer; set gradient_checkpointing: false")
     if sft_config.label_names not in (None, list(_LABEL_NAMES)):
         raise ValueError(
             f"LIBERO flow SFT's only label is {list(_LABEL_NAMES)}, got label_names {sft_config.label_names}"
+        )
+
+
+def _reject_off_family_args(args: LiberoFlowSFTScriptArguments, family: LiberoFlowFamilyBase, world_size: int) -> None:
+    """Refuse a warm start, which a full scope needs, of a family that starts its expert fresh, and a full scope
+    without one; the subgoal-label knobs a family that writes no command has no labels for; and, for one that writes a
+    command, held-out command metrics across processes: their greedy spans decode outside the policy's call, on a
+    policy FSDP2 shards there."""
+    context = f"LIBERO flow SFT of the {family.name!r} family"
+    if (args.init_expert is not None or args.trainable_scope == "full") and not supports_warm_start(family):
+        warm_starting = sorted(name for name, other in LIBERO_FLOW_FAMILIES.items() if supports_warm_start(other))
+        raise ValueError(
+            f"{context} starts its expert fresh, so it takes no init_expert, and trainable_scope 'full' saves its "
+            f"trained backbone as an update of one: train a family that warm-starts, {warm_starting}, or unset both"
+        )
+    if args.trainable_scope == "full" and args.init_expert is None:
+        raise ValueError(
+            f"{context}: trainable_scope 'full' saves the trained backbone with the expert as an update of the expert "
+            "it warm-started from; set init_expert"
+        )
+    if not is_command_flow_family(family):
+        reject_unsupported_args(context, subgoal_report=args.subgoal_report)
+        reject_non_default_args(context, args, "exclude_flagged")
+        return
+    if not args.exclude_flagged:
+        reject_unsupported_args(context, subgoal_report=args.subgoal_report)
+    elif args.subgoal_report is None:
+        raise ValueError(
+            f"{context} drops the demonstrations the subgoal label checker flags: set subgoal_report to the "
+            "report.json check_libero_subgoals.py wrote over every manifest, or exclude_flagged: false"
+        )
+    if args.eval_manifests is not None and world_size > 1:
+        raise ValueError(
+            f"{context} scores held-out greedy spans on the whole policy, which {world_size} FSDP2 ranks shard: "
+            "evaluate in one process, or unset eval_manifests"
         )
 
 
@@ -98,12 +148,6 @@ def _split_windows(
     return windows
 
 
-def _rows(store: TrajectoryStore, windows, stride: int) -> Dataset:
-    return Dataset.from_list(
-        build_libero_window_rows(store.images, [window for window in windows if window.step_index % stride == 0])
-    )
-
-
 def main():
     args, sft_config, model_config, dist_args = parse_script_args(
         LiberoFlowSFTScriptArguments, SFTConfig, ModelArguments, ParallelismArguments
@@ -121,17 +165,20 @@ def main():
     axes = (parallelism.has_ep_group, parallelism.is_cp_mode, parallelism.is_tp_mode, parallelism.is_expert_tp_mode)
     if any(axes) or parallelism.is_pp_mode:
         raise ValueError(
-            "LIBERO flow SFT trains a flow expert over a frozen backbone under data parallelism alone, got "
+            "LIBERO flow SFT trains a flow-expert policy under data parallelism alone, got "
             f"{parallelism.mode_string}; drop the expert, context, tensor and pipeline parallel sizes"
         )
     family = require_libero_flow_family(args.flow_family)
-    expert_config = build_libero_flow_expert_config(family.expert_config_class, args.flow_expert)
+    _reject_off_family_args(args, family, parallelism.world_size)
+    expert_config = build_libero_flow_expert_config(
+        family.expert_config_class, args.flow_expert, **present(flow_loss_weight=args.flow_loss_weight)
+    )
     device = "cpu" if sft_config.use_cpu or not torch.cuda.is_available() else f"cuda:{context.local_rank}"
     revision = model_config.model_revision if differs_from_default(model_config, "model_revision") else None
     store = TrajectoryStore(args.demonstration_store)
     train_manifests = [args.dataset] if isinstance(args.dataset, str) else list(args.dataset)
-    # The backbone holds the run dtype and stays frozen; the expert keeps fp32 weights, which a single-process run
-    # also computes in, as the rollout worker does.
+    # The backbone holds the family's dtype, frozen unless the scope trains it; the expert keeps fp32 weights, which a
+    # single-process run also computes in, as the rollout worker does.
     policy = family.build_policy(
         model_config.model_name_or_path,
         expert_config,
@@ -141,6 +188,10 @@ def main():
         device=device,
         demonstrations=(trajectory for manifest in train_manifests for trajectory in read_split(store, manifest)),
     )
+    if args.init_expert is not None:
+        family.load_warm_start_expert(policy, args.init_expert)
+    if args.trainable_scope == "full":
+        apply_trainable_scope(policy, "full")
     # The expert has no token loss for Liger to fuse, so this clears the flag the toolkit default sets.
     finalize_liger_after_direct_load(sft_config, sft_config.use_liger_kernel, policy)
     windows = _split_windows(
@@ -150,36 +201,61 @@ def main():
         policy_class=family.binding_class,
         chunk_len=policy.config.chunk_size,
     )
-    train_dataset = _rows(store, windows["train"], args.decision_stride)
-    eval_dataset = _rows(store, windows["validation"], args.eval_decision_stride) if args.eval_manifests else None
+    if is_command_flow_family(family) and args.exclude_flagged:
+        manifests = [*train_manifests, *(args.eval_manifests or [])]
+        flagged = read_flagged_demonstrations(args.subgoal_report, manifests, chunk_steps=policy.config.chunk_size)
+        windows = {split: [w for w in kept if w.trajectory_id not in flagged] for split, kept in windows.items()}
+    train_rows = family.window_rows(policy, store, windows["train"], stride=args.decision_stride)
+    eval_rows = family.window_rows(policy, store, windows["validation"], stride=args.eval_decision_stride)
+    eval_dataset = Dataset.from_list(eval_rows) if args.eval_manifests else None
     if is_global_main_process():
         logger.info(
-            "LIBERO flow SFT (%s family) rows: %d train, %s eval; expert %d parameters over a frozen backbone",
+            "LIBERO flow SFT (%s family) rows: %d train, %s eval; %s of %d parameters train",
             family.name,
-            len(train_dataset),
+            len(train_rows),
             None if eval_dataset is None else len(eval_dataset),
-            sum(parameter.numel() for parameter in policy.expert.parameters()),
+            sum(parameter.numel() for parameter in policy.parameters() if parameter.requires_grad),
+            sum(parameter.numel() for parameter in policy.parameters()),
         )
     callbacks = configure_balancing_and_build_callbacks(args, sft_config, policy, context)
-    save_expert = functools.partial(
-        family.save_expert, policy, model_name=model_config.model_name_or_path, model_revision=revision
-    )
+    if args.trainable_scope == "full":
+        # The trained backbone saves with the expert, as an update of the expert it warm-started from.
+        save_expert = functools.partial(
+            family.save_updated_expert, policy, parent=Path(args.init_expert), backbone_trained=True
+        )
+    else:
+        save_expert = functools.partial(
+            family.save_expert, policy, model_name=model_config.model_name_or_path, model_revision=revision
+        )
     if args.expert_save_steps is not None:
         callbacks.append(FlowExpertSnapshotCallback(save_expert, args.expert_save_steps))
     disable_trl_dataset_prep(sft_config)
     # HF's column pruning would drop the payload columns, which the collator reads and no forward argument names.
     sft_config.remove_unused_columns = False
     sft_config.label_names = list(_LABEL_NAMES)
+    collator = family.collator(policy)
     trainer = DistributedSFTTrainer(
         model=policy,
         args=sft_config,
-        train_dataset=train_dataset,
+        train_dataset=Dataset.from_list(train_rows),
         eval_dataset=eval_dataset,
         processing_class=family.processing_class(policy),
-        data_collator=family.collator(policy),
+        data_collator=collator,
         callbacks=callbacks,
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )
+    if is_command_flow_family(family):
+        trainer.add_callback(LossTermsCallback(policy, trainer.log))
+    if is_command_flow_family(family) and eval_dataset is not None:
+        metrics = functools.partial(
+            command_alignment_metrics,
+            policy,
+            eval_rows,
+            collator,
+            batch_size=sft_config.per_device_eval_batch_size,
+            seed=sft_config.seed,
+        )
+        trainer.add_callback(CommandAlignmentCallback(metrics, trainer.log))
     run_trainer(trainer, context, method_name="LIBERO flow SFT")
     directory = save_expert(sft_config.output_dir)
     if is_global_main_process():

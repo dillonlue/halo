@@ -237,7 +237,8 @@ The script flags a demonstration when any of these fail:
   after the final release.
 
 Every command must render through each `--processor` and read back unchanged, or the script stops, and it exits 1
-when a span passes `LIBERO_TOOL_COMMAND_MAX_TOKENS`. `report.json` holds the counts, each demonstration's segments,
+when a span passes `LIBERO_TOOL_COMMAND_MAX_TOKENS`. A command family's SFT leaves out the demonstrations the report
+flags, read back by `read_flagged_demonstrations` ([VLM conditioning → Training](vlm-conditioning.md#training)). `report.json` holds the counts, each demonstration's segments,
 commands and problems, and the span lengths per processor. `contact_sheets/<suite>/<split>/` holds the scene and
 wrist frames at each segment's first step for `--sample` random demonstrations and every flagged one, for a person to
 confirm that grasps start at the object and places over the target.

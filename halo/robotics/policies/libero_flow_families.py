@@ -30,6 +30,11 @@ def is_command_flow_family(family: LiberoFlowFamilyBase) -> bool:
     return issubclass(family.expert_config_class, CommandFlowExpertConfig)
 
 
+def supports_warm_start(family: LiberoFlowFamilyBase) -> bool:
+    """Whether ``family`` starts its expert from a saved one (``load_warm_start_expert``) instead of fresh."""
+    return type(family).load_warm_start_expert is not LiberoFlowFamilyBase.load_warm_start_expert
+
+
 def resolve_libero_flow_family(directory: str | Path) -> LiberoFlowFamilyBase:
     """The family of the expert saved in ``directory``, by its record's format; raises for a format no family
     writes."""

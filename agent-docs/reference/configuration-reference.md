@@ -771,13 +771,18 @@ LIBERO suite, plus the fields below ([Flow expert → On native LIBERO](../robot
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `flow_family` | `str` | `"vlm"` | LIBERO flow family of the policy, a key of `LIBERO_FLOW_FAMILIES`: `vlm` for Ministral 3 and Neso-4B. |
+| `flow_family` | `str` | `"vlm"` | LIBERO flow family of the policy, a key of `LIBERO_FLOW_FAMILIES`: `vlm` for Ministral 3 and Neso-4B, `vlm_command` for the same experts writing a tool command first, `gem4` for GEM-4's LIBERO releases. |
 | `demonstration_store` | `str` | `"/path/to/store"` | Trajectory store the split manifests were written over. |
 | `eval_manifests` | `list[str] \| None` | `None` | Validation split manifest of each train manifest in `dataset`, in its order, scored at each evaluation; unset = no evaluation rows. Another count than `dataset`'s is refused. |
 | `decision_stride` | `int` | `1` | Demonstration steps between training windows, `>= 1`; 1 trains on every step. |
 | `eval_decision_stride` | `int` | `1` | Demonstration steps between validation windows, `>= 1`; 1 scores every step. |
 | `flow_expert` | `dict[str, int]` | `{}` | The family's expert config sizes to set by field (for `FlowExpertConfig`: `chunk_size`, `hidden_size`, `num_layers`, `num_heads`, `intermediate_size`, `num_action_queries`); YAML only, the rest keep their defaults. The script refuses any other key. |
-| `expert_save_steps` | `int \| None` | `None` | Optimizer steps between saves of the expert alone into `output_dir/expert-<step>`, `>= 1`, each as the final save writes `output_dir`; unset = the final save only. |
+| `expert_save_steps` | `int \| None` | `None` | Optimizer steps between saves of the expert into `output_dir/expert-<step>`, `>= 1`, each as the final save writes `output_dir`, the backbone included under `trainable_scope: full`; unset = the final save only. |
+| `trainable_scope` | `str` | `"action_expert"` | What trains: `action_expert`, the expert over the frozen backbone; `full`, the whole policy, each parameter stored in fp32, saved with the backbone as an update of `init_expert`, which it requires. A family that starts its expert fresh (all but `vlm_command`) refuses `full`; another value is refused. |
+| `init_expert` | `str \| None` | `None` | A saved flow expert whose weights outside the backbone start the policy's expert, through the family's `load_warm_start_expert`: for `vlm_command`, a `vlm` or `vlm_command` expert over the same backbone weights, read layer, width, bounds and expert sizes. A family that starts its expert fresh refuses it; unset = a fresh expert. |
+| `flow_loss_weight` | `float \| None` | `None` | A command family's weight on the flow-matching loss beside its span's cross-entropy, `>= 0`; an expert config without the field refuses it; unset = the config's default. |
+| `subgoal_report` | `str \| None` | `None` | `check_libero_subgoals.py`'s `report.json`, which must hold every train and eval manifest, found by its digest, labeled at the expert's `chunk_size`. A command family under `exclude_flagged` requires it; otherwise it is refused. |
+| `exclude_flagged` | `bool` | `true` | A command family leaves out every demonstration `subgoal_report` flags from its train and validation windows; `false` keeps them. A family that writes no command refuses `false`. |
 
 ### RobotPolicyRLScriptArguments
 

@@ -121,7 +121,8 @@ least the 90th percentile of the demonstrations' reach and carry segments over t
 train splits, cut where each command completes: 58 and 74 steps.
 
 - Given target actions, the forward returns `span_cross_entropy` plus `flow_loss_weight` times the flow-matching
-  loss, both from one encode (`supervised_loss`). The cross-entropy is the mean negative log-likelihood at T=1 over
+  loss, both from one encode (`supervised_terms`, summed by `supervised_loss`); while training, the output also holds
+  each term detached as `loss_terms`. The cross-entropy is the mean negative log-likelihood at T=1 over
   every token of every sampled span, the reasoning, call and terminator alike. A prompt, feedback, pad or a span
   carried from an earlier decision adds nothing. Its softmax runs over the counted slots alone, so a batch of carried
   spans computes none and gives 0.
@@ -182,9 +183,11 @@ A family is a `LiberoFlowFamilyBase` (`halo/robotics/policies/libero_flow_family
 - `build_policy`, a fresh expert over the named backbone, frozen, with its normalization;
 - `observations(policy, device=...)`, the one builder of the forward's observation tensors from LIBERO payload rows,
   and `action_normalizer`, which map training rows and rollout decisions alike;
-- `processing_class` and `save_expert` for training; `load(model, device=..., dtype=None)`, at the saved dtypes
-  unless `dtype` casts every weight, `binding(model, policy, checkpoint_dir, images, tensors)` and
-  `numerics(policy, batch_size=...)` for rollouts and the Flow-SDE update;
+- `processing_class`, `window_rows`, the training row of each demonstration window, which a command family labels,
+  and `save_expert` for training; `load_warm_start_expert`, which a family that starts its expert fresh refuses;
+  `load(model, device=..., dtype=None)`, at the saved dtypes unless `dtype` casts every weight,
+  `binding(model, policy, checkpoint_dir, images, tensors)` and `numerics(policy, batch_size=...)` for rollouts and
+  the Flow-SDE update;
 - `backbone_source(checkpoint_dir)`, the name and revision the saved expert's backbone loads from;
 - `save_updated_expert(policy, directory, parent=..., backbone_trained=...)`, which saves an RL update of the expert
   in `parent` so the next round loads it through `load`. The base saves it through `save_expert` over the backbone
@@ -205,20 +208,25 @@ demonstrations ([LIBERO demonstrations](demonstrations.md#libero-demonstrations)
   `build_split_windows` cuts every step's window of each suite's pair, checked for isolation
   ([Action windows](demonstrations.md#action-windows)). The train rows keep every `decision_stride`-th step and the
   held-out rows every `eval_decision_stride`-th.
-- A row is `build_libero_window_rows`' payload of the window's decision, the payload a rollout prepares, plus its
-  recorded actions and `target_mask`. The family's `collator` is a `LiberoFlowWindowCollator` over its
-  `observations` and `action_normalizer`.
-- `flow_expert` sets the expert config's int sizes; `build_libero_flow_expert_config` refuses any other key, and the
-  action width is LIBERO's 7.
-- The held-out loss is HF's evaluation loss over the validation rows, the flow-matching loss at fresh noise and times
-  per batch.
+- A row is the family's `window_rows` at the stride: `build_libero_window_rows`' payload of the window's decision, the
+  payload a rollout prepares, plus its recorded actions and `target_mask`; a command family adds each segment's first
+  step and its label ([VLM conditioning → Training](vlm-conditioning.md#training)). The family's `collator` is a
+  `LiberoFlowWindowCollator` over its `observations` and `action_normalizer`.
+- `flow_expert` sets the expert config's int sizes; `build_libero_flow_expert_config` refuses any other key, and a
+  setting such as `flow_loss_weight` that the config lacks. The action width is LIBERO's 7.
+- `trainable_scope` picks what trains: the expert over the frozen backbone, or the whole policy in fp32, warm-started
+  from `init_expert` through the family's `load_warm_start_expert`.
+- The held-out loss is HF's evaluation loss over the validation rows, the family's supervised loss at fresh noise and
+  times per batch: the flow-matching loss, or for `vlm_command` the span's cross-entropy plus `flow_loss_weight` times
+  it.
 - At the end the family saves the expert into `output_dir`, recording the backbone named by `model_name_or_path` and a
-  `model_revision` off its default.
+  `model_revision` off its default. A full-scope run saves the backbone with it, through `save_updated_expert`, as an
+  update of `init_expert`.
 - With `expert_save_steps` set, the family also saves it every that many optimizer steps into
   `output_dir/expert-<step>` (`FlowExpertSnapshotCallback`, on every rank), which loads as the final save does.
 
-The script refuses PEFT, layer freezing patterns, the text-SFT data knobs, gradient checkpointing (nothing runs a
-backward through the backbone), and any expert, context, tensor or pipeline parallel size. A trainer checkpoint holds
+The script refuses PEFT, layer freezing patterns, the text-SFT data knobs, gradient checkpointing (the policy
+recomputes no layer), and any expert, context, tensor or pipeline parallel size. A trainer checkpoint holds
 the whole policy, frozen backbone included; a run that saves them resumes from one through `resume_from_checkpoint`
 with the expert, optimizer and log as saved.
 

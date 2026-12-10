@@ -28,11 +28,13 @@ _EMBEDDING_INIT_STD = 0.02
 
 @dataclass
 class FlowExpertOutput(ModelOutput):
-    """The fp32 supervised ``loss`` alone when the forward was given target ``actions``; otherwise the fp32
-    ``velocity [B, chunk_size, action_dim]`` when it was given noisy actions, the ``conditioning`` it encoded or was
-    given, and the value head's fp32 ``state_values [B]`` under ``with_values``."""
+    """The fp32 supervised ``loss`` when the forward was given target ``actions``, with its ``loss_terms`` by name,
+    detached, while the policy trains; otherwise the fp32 ``velocity [B, chunk_size, action_dim]`` when it was given
+    noisy actions, the ``conditioning`` it encoded or was given, and the value head's fp32 ``state_values [B]`` under
+    ``with_values``."""
 
     loss: torch.Tensor | None = None
+    loss_terms: dict[str, torch.Tensor] | None = None
     velocity: torch.Tensor | None = None
     conditioning: FlowConditioning | None = None
     state_values: torch.Tensor | None = None
@@ -256,9 +258,10 @@ class FlowExpertPolicy(PreTrainedModel):
                     "FlowExpertPolicy.forward takes target actions with their target_mask and without noisy actions "
                     "or with_values"
                 )
-            loss = self.supervised_loss(conditioning, actions, target_mask)
-            # The loss alone: HF's evaluation detaches every other output as a prediction tensor.
-            return FlowExpertOutput(loss=loss)
+            terms = self.supervised_terms(conditioning, actions, target_mask)
+            # The loss alone in evaluation: HF's evaluation detaches every other output as a prediction tensor.
+            detached = {name: term.detach() for name, term in terms.items()} if self.training else None
+            return FlowExpertOutput(loss=self.supervised_loss(terms), loss_terms=detached)
         if (noisy_actions is None) != (timesteps is None):
             raise ValueError("FlowExpertPolicy.forward takes noisy_actions and timesteps together")
         velocity = None if noisy_actions is None else self.expert(noisy_actions, timesteps, conditioning)
@@ -267,12 +270,18 @@ class FlowExpertPolicy(PreTrainedModel):
             values = self.value_head(conditioning.features, conditioning.feature_mask, conditioning.proprio)
         return FlowExpertOutput(velocity=velocity, conditioning=conditioning, state_values=values)
 
-    def supervised_loss(
+    def supervised_terms(
         self, conditioning: FlowConditioning, actions: torch.Tensor, target_mask: torch.Tensor
-    ) -> torch.Tensor:
-        """The fp32 flow-matching loss of the normalized target ``actions`` over the steps ``target_mask`` keeps, under
-        ``conditioning``."""
-        return flow_matching_loss(lambda x, tau: self.expert(x, tau, conditioning), actions, target_mask)
+    ) -> dict[str, torch.Tensor]:
+        """The fp32 terms of the supervised loss by name: here ``flow_matching``, the flow-matching loss of the
+        normalized target ``actions`` over the steps ``target_mask`` keeps, under ``conditioning``."""
+        return {
+            "flow_matching": flow_matching_loss(lambda x, tau: self.expert(x, tau, conditioning), actions, target_mask)
+        }
+
+    def supervised_loss(self, terms: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        """The supervised loss of :meth:`supervised_terms`: here its flow-matching loss."""
+        return terms["flow_matching"]
 
     def encode_observation(self, observations: Mapping[str, torch.Tensor]) -> FlowConditioning:
         """The conditioning of one decision per row, read by every velocity call of that decision. Runs as a call of

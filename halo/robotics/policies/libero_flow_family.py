@@ -12,12 +12,13 @@ from typing import Any, ClassVar
 
 import torch
 
-from halo.robotics.artifacts import ImageStore, TensorStore
+from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore
 from halo.robotics.libero import LIBERO_ACTION_SPEC
+from halo.robotics.policies.demonstrated_decisions import ActionWindow
 from halo.robotics.policies.flow_expert.checkpoints import FLOW_EXPERT_RECORD_FILE
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
-from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
+from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase, build_libero_window_rows
 from halo.robotics.schema import RobotTrajectory
 
 
@@ -146,27 +147,48 @@ class LiberoFlowFamilyBase(ABC):
         """How a forward on ``batch_size`` rows computes a decision, as every rollout's inference provenance records
         it."""
 
+    def load_warm_start_expert(self, policy: FlowExpertPolicy, init_expert: str | Path) -> FlowExpertPolicy:
+        """``policy`` with every weight outside its backbone taken from the expert saved in ``init_expert``. Raises
+        here, for a family that starts its expert fresh; a family that warm-starts one overrides it."""
+        raise ValueError(
+            f"the {self.name!r} flow family starts its expert fresh, from no saved one: unset init_expert"
+        )
+
+    def window_rows(
+        self, policy: FlowExpertPolicy, store: TrajectoryStore, windows: Sequence[ActionWindow], *, stride: int
+    ) -> list[dict[str, Any]]:
+        """The training rows, which :meth:`collator` stacks, of the demonstration ``windows`` of ``store``, every step's
+        of each demonstration in step order: here one per ``stride``-th step, in order, :func:`build_libero_window_rows`'
+        payload of the window's decision with its recorded actions."""
+        return build_libero_window_rows(
+            store.images, [window for window in windows if window.step_index % stride == 0]
+        )
+
     def collator(self, policy: FlowExpertPolicy) -> LiberoFlowWindowCollator:
         """The training collator of ``policy``, building observations on the CPU as the worker builds them."""
         return LiberoFlowWindowCollator(self.observations(policy, device="cpu"), self.action_normalizer(policy))
 
 
 def build_libero_flow_expert_config(
-    config_class: type[FlowExpertConfig], sizes: Mapping[str, int]
+    config_class: type[FlowExpertConfig], sizes: Mapping[str, int], **settings: Any
 ) -> FlowExpertConfig:
-    """``config_class`` at LIBERO's action width with ``sizes`` set. Raises on a key that is not one of its int
-    fields, which a config would otherwise keep as an unused attribute."""
-    settable = sorted(
-        name
+    """``config_class`` at LIBERO's action width with ``sizes`` and ``settings`` set. Raises on a size that is not one
+    of its int fields, or a setting that is none of its fields, which a config would otherwise keep as an unused
+    attribute."""
+    fields = {
+        name: hint
         for klass in config_class.__mro__
         if isinstance(klass, type) and issubclass(klass, FlowExpertConfig)
         for name, hint in inspect.get_annotations(klass).items()
-        if hint is int and name != "action_dim"
-    )
+    }
+    settable = sorted(name for name, hint in fields.items() if hint is int and name != "action_dim")
     unknown = sorted(set(sizes) - set(settable))
     if unknown:
         raise ValueError(f"flow_expert sets {config_class.__name__}'s sizes {settable}, got {unknown}")
-    return config_class(**sizes, action_dim=LIBERO_ACTION_SPEC.dim)
+    undeclared = sorted(set(settings) - set(fields))
+    if undeclared:
+        raise ValueError(f"{config_class.__name__} has no field {undeclared}; this flow family's expert takes none")
+    return config_class(**sizes, **settings, action_dim=LIBERO_ACTION_SPEC.dim)
 
 
 def read_flow_expert_format(directory: str | Path) -> str:

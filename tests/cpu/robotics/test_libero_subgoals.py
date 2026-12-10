@@ -174,6 +174,8 @@ def _steps(*runs):
             id="close-and-open-in-one-chunk",
         ),
         pytest.param([1] * 5 + [-1] * 5, [("carry", 0, 5), ("place", 5, 10)], id="starts-closed"),
+        pytest.param([-1] * 6, [("reach", 0, 6)], id="never-closes"),
+        pytest.param([1] * 6, [("carry", 0, 6)], id="closed-throughout"),
     ],
 )
 def test_a_phase_runs_from_its_gripper_event_until_the_command_would_complete(tmp_path, commands, runs):

@@ -5,7 +5,7 @@ cohort."""
 from dataclasses import dataclass, field
 from typing import ClassVar, Literal, get_args
 
-from halo.config_validation import present, require_int
+from halo.config_validation import present, require_bool, require_finite, require_int
 from halo.configs.script_arguments import CommonScriptArguments, VisionTrainingArguments
 
 # What a robot-policy RL run selects, each a column of the RL bindings: the policy's model, the action expert it decides
@@ -84,8 +84,43 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
     expert_save_steps: int | None = field(
         default=None,
         metadata={
-            "help": "Optimizer steps between saves of the expert alone into output_dir/expert-<step>, each as the "
-            "final save writes output_dir; unset = the final save only."
+            "help": "Optimizer steps between saves of the expert into output_dir/expert-<step>, each as the final "
+            "save writes output_dir; unset = the final save only."
+        },
+    )
+    trainable_scope: RobotTrainableScope = field(
+        default="action_expert",
+        metadata={
+            "help": "What the run trains: 'action_expert', the expert over the frozen backbone; 'full', the whole "
+            "policy in fp32, its backbone then saved with the expert as an update of init_expert, which it needs."
+        },
+    )
+    init_expert: str | None = field(
+        default=None,
+        metadata={
+            "help": "A saved flow expert whose weights outside the backbone start the policy's expert, as the family "
+            "warm-starts one (vlm_command: a vlm expert of the same backbone); unset = a fresh expert."
+        },
+    )
+    flow_loss_weight: float | None = field(
+        default=None,
+        metadata={
+            "help": "A command family's weight on the flow-matching loss beside its span's cross-entropy; unset = "
+            "its expert config's default."
+        },
+    )
+    subgoal_report: str | None = field(
+        default=None,
+        metadata={
+            "help": "check_libero_subgoals.py's report.json over every manifest the run reads, labeled at the "
+            "expert's chunk_size, from which a command family drops the flagged demonstrations."
+        },
+    )
+    exclude_flagged: bool = field(
+        default=True,
+        metadata={
+            "help": "A command family drops every demonstration subgoal_report flags from its train and validation "
+            "windows; false keeps them and reads no report."
         },
     )
 
@@ -94,6 +129,8 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
         owner = type(self).__name__
         require_int(owner, ge=1, decision_stride=self.decision_stride, eval_decision_stride=self.eval_decision_stride)
         require_int(owner, ge=1, **present(expert_save_steps=self.expert_save_steps))
+        require_finite(owner, ge=0, **present(flow_loss_weight=self.flow_loss_weight))
+        require_bool(owner, exclude_flagged=self.exclude_flagged)
         train = [self.dataset] if isinstance(self.dataset, str) else self.dataset
         if self.eval_manifests is not None and len(self.eval_manifests) != len(train):
             raise ValueError(

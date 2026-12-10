@@ -53,9 +53,12 @@ def write_lerobot_libero(
     seed: int = 0,
     suite: str = "libero_object",
     frame_shape: tuple[int, int, int] = FRAME_SHAPE,
+    one_grasp: bool = False,
 ) -> LiberoFixture:
     """``episodes_per_task`` episodes of each of :data:`DATASET_TASKS`, tasks of ``suite``, interleaved by task, each
-    task's lengths cycling through ``lengths``, written over ``files`` data files with frames of ``frame_shape``."""
+    task's lengths cycling through ``lengths``, written over ``files`` data files with frames of ``frame_shape``. Each
+    step's gripper command is random, or under ``one_grasp`` closed over the middle third of the episode and open
+    otherwise, the fingers 0.078 m apart while open and 0.02 m while closed."""
     rng = np.random.default_rng(seed)
     fixture = LiberoFixture(root=root)
     count = episodes_per_task * len(DATASET_TASKS)
@@ -68,6 +71,12 @@ def write_lerobot_libero(
         fixture.states[episode_index] = rng.normal(size=(length, 8)).astype(np.float32)
         actions = rng.uniform(-0.9, 0.9, size=(length, 7)).astype(np.float32)
         actions[:, 6] = rng.choice([-1.0, 1.0], size=length)
+        if one_grasp:
+            closed = np.zeros(length, dtype=bool)
+            closed[length // 3 : 2 * length // 3] = True
+            actions[:, 6] = np.where(closed, 1.0, -1.0)
+            half_gap = np.where(closed, 0.01, 0.039)
+            fixture.states[episode_index][:, 6:] = np.stack([half_gap, -half_gap], axis=1)
         fixture.actions[episode_index] = actions
     instructions = {
         index: benchmark_language(LIBERO_BENCHMARK_TASKS[suite][task_id]) for index, task_id in DATASET_TASKS.items()
@@ -133,12 +142,12 @@ def write_lerobot_libero(
 
 
 def ingest_lerobot_libero(
-    root: Path, suite: str, *, seed: int = 0, frame_shape: tuple[int, int, int] = FRAME_SHAPE
+    root: Path, suite: str, *, seed: int = 0, frame_shape: tuple[int, int, int] = FRAME_SHAPE, **episodes
 ) -> tuple[LiberoFixture, dict[str, Path]]:
     """A synthetic LeRobot set of ``suite`` at ``root/<suite>``, ingested by ingest_libero_demonstrations.py into the
     store at ``root/store``, split 0.75/0.25 into the ``train`` and ``validation`` manifests under
-    ``root/manifests/<suite>``, which it returns by split."""
-    fixture = write_lerobot_libero(root / suite, suite=suite, seed=seed, frame_shape=frame_shape)
+    ``root/manifests/<suite>``, which it returns by split; ``episodes`` sets :func:`write_lerobot_libero`'s episodes."""
+    fixture = write_lerobot_libero(root / suite, suite=suite, seed=seed, frame_shape=frame_shape, **episodes)
     manifests = root / "manifests" / suite
     flags = [
         "--store",

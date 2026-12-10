@@ -75,13 +75,19 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
             )
         super().__init__(config, backbone, adapter)
 
-    def supervised_loss(
+    def supervised_terms(
         self, conditioning: CommandFlowConditioning, actions: torch.Tensor, target_mask: torch.Tensor
-    ) -> torch.Tensor:
-        """The fp32 :meth:`span_cross_entropy` plus ``flow_loss_weight`` times the flow-matching loss of ``actions``
-        over the steps ``target_mask`` keeps."""
-        flow = super().supervised_loss(conditioning, actions, target_mask)
-        return self.span_cross_entropy(conditioning) + self.config.flow_loss_weight * flow
+    ) -> dict[str, torch.Tensor]:
+        """The base's flow-matching term of ``actions`` over the steps ``target_mask`` keeps, and
+        ``span_cross_entropy``, :meth:`span_cross_entropy`."""
+        return {
+            **super().supervised_terms(conditioning, actions, target_mask),
+            "span_cross_entropy": self.span_cross_entropy(conditioning),
+        }
+
+    def supervised_loss(self, terms: Mapping[str, torch.Tensor]) -> torch.Tensor:
+        """The fp32 span cross-entropy plus ``flow_loss_weight`` times the flow-matching loss."""
+        return terms["span_cross_entropy"] + self.config.flow_loss_weight * terms["flow_matching"]
 
     def span_cross_entropy(self, conditioning: CommandFlowConditioning) -> torch.Tensor:
         """The fp32 mean negative log-likelihood at temperature 1 of every token the batch's decisions sampled, the
@@ -101,6 +107,7 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
         temperature: float,
         generator: torch.Generator | None = None,
         max_tokens: int | None = None,
+        greedy: bool = False,
     ) -> SampledSpans:
         """Draws one span per decision of ``observations``, each holding an empty span, from the backbone's softmax
         over the adapter's ``span_vocabulary`` at ``temperature``, one token per forward until every row has drawn the
@@ -109,7 +116,8 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
         slot ``j`` from ``tempered_log_probs(temperature)[:, j]``, so an update's encode of the finished span at this
         batch shape gives the recorded log-probabilities bit for bit. The conditioning it returns for the denoising
         chain holds no span logits. Runs the backbone directly, outside this module's call, so the module must be
-        unsharded: how many forwards it runs depends on the rows. Raises when a row already holds a span, and on a
+        unsharded: how many forwards it runs depends on the rows. Under ``greedy`` each slot takes its most likely
+        token instead, with its log-probability at ``temperature``. Raises when a row already holds a span, and on a
         ``max_tokens`` outside 1 to ``max_span_tokens``."""
         held = observations[SPAN_LENGTHS_INPUT]
         if bool(held.any()):
@@ -134,7 +142,7 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
         for slot in range(bound):
             so_far = adapter.with_spans(observations, span_ids, span_lengths, sampled=unsampled)
             step = adapter.encode(self.backbone, so_far, frames=frames).tempered_log_probs(temperature)[:, slot]
-            drawn = torch.multinomial(step.exp(), 1, generator=generator).squeeze(1)
+            drawn = step.argmax(dim=-1) if greedy else torch.multinomial(step.exp(), 1, generator=generator).squeeze(1)
             drawing = ~finished
             span_ids[:, slot] = torch.where(drawing, drawn, 0)
             log_probs[:, slot] = torch.where(drawing, step.gather(1, drawn[:, None]).squeeze(1), 0.0)

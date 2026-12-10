@@ -94,12 +94,12 @@ def _backbone_record(backbone: PreTrainedModel, name: str, revision: str | None)
     }
 
 
-def _save_backbone(policy: FlowExpertPolicy, directory: Path) -> None:
+def _save_backbone(policy: FlowExpertPolicy, directory: Path, processor_source: tuple[str, str | None]) -> None:
     """COLLECTIVE under an FSDP2 wrap, every rank calling it. Writes the backbone's weights, gathered whole at the dtype
-    they hold, and its config into ``directory`` as ``save_pretrained`` lays them out: one safetensors file under the
-    release's key names, the load's renames reverted, holding a tied parameter once. The filesystem's save rank writes,
-    as for the expert, so each node holds a copy where the filesystem is not shared, which ``save_pretrained`` would
-    write on global rank 0 alone."""
+    they hold, its config and the processor ``processor_source`` names into ``directory`` as ``save_pretrained`` lays
+    them out, so the directory loads as a model by itself: one safetensors file under the release's key names, the
+    load's renames reverted, holding a tied parameter once. The filesystem's save rank writes, as for the expert, so each node holds a
+    copy where the filesystem is not shared, which ``save_pretrained`` would write on global rank 0 alone."""
     reshard_fsdp2_modules(policy)
     backbone = policy.backbone
     kept = {name for name, _ in backbone.named_parameters()} | {name for name, _ in backbone.named_buffers()}
@@ -116,6 +116,10 @@ def _save_backbone(policy: FlowExpertPolicy, directory: Path) -> None:
                 metadata=SAFETENSORS_METADATA,
             )
             save_model_config(backbone, str(directory))
+            # Loaded afresh: the adapter's processor keeps its last render's padding on its tokenizer's backend, which
+            # save_pretrained would write into tokenizer.json and every later render would pad to.
+            name, revision = processor_source
+            AutoProcessor.from_pretrained(name, revision=revision).save_pretrained(directory)
 
 
 def save_vlm_flow_expert(
@@ -142,7 +146,7 @@ def save_vlm_flow_expert(
     directory = Path(directory)
     source, lineage = (backbone_name, backbone_revision), {}
     if derived_from is not None:
-        _save_backbone(policy, directory / SAVED_BACKBONE_DIR)
+        _save_backbone(policy, directory / SAVED_BACKBONE_DIR, (backbone_name, backbone_revision))
         source = (SAVED_BACKBONE_DIR, None)
         lineage = {
             "processor": {"name": backbone_name, "revision": backbone_revision},

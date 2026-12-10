@@ -15,13 +15,15 @@ from typing import Any
 import numpy as np
 import torch
 
-from halo.robotics.artifacts import ImageStore, TensorStore, canonical_json, sha256_hex
+from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore, canonical_json, sha256_hex
+from halo.robotics.datasets.libero_subgoals import build_subgoal_label_report, window_commands
 from halo.robotics.libero import (
     LIBERO_GRIPPER_INDEX,
     EndEffectorPose,
     read_end_effector_pose,
     read_gripper_gap,
 )
+from halo.robotics.policies.demonstrated_decisions import ActionWindow
 from halo.robotics.policies.fingerprints import weights_fingerprint
 from halo.robotics.policies.flow_expert.checkpoints import (
     differing_record_keys,
@@ -31,8 +33,9 @@ from halo.robotics.policies.flow_expert.checkpoints import (
 )
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
+from halo.robotics.policies.libero_flow_family import read_flow_expert_format
 from halo.robotics.policies.libero_policy import libero_demonstration_bounds
-from halo.robotics.policies.libero_tool_commands import LIBERO_ROBOT_TOOLS, ToolCommand
+from halo.robotics.policies.libero_tool_commands import LIBERO_ROBOT_TOOLS, ToolCommand, render_tool_command_ids
 from halo.robotics.policies.libero_tool_executor import (
     GRIPPER_OPEN_MIN_M,
     GRIPPER_STEADY_M,
@@ -50,6 +53,7 @@ from halo.robotics.policies.vlm_conditioning.libero import (
     VlmFlowLiberoPolicy,
     VlmLiberoFlowFamily,
     read_libero_decisions,
+    save_derived_vlm_flow_expert,
     vlm_flow_libero_fingerprints,
 )
 from halo.robotics.schema import PolicyFingerprints, PolicyOutput, ReplanReason, RobotTrajectory
@@ -130,8 +134,8 @@ def build_libero_command_observations(
     """The adapter's observation tensors on ``device`` for rows that each hold a
     :class:`VlmCommandFlowLiberoPolicy` payload: each camera of the adapter's prompt, the 8-D state and the
     instruction, with ``Feedback: <text>`` for a row's ``feedback`` and the span it carries, its ``span_ids``, marked
-    as sampled by no decision of the row's. A row holding neither, such as a demonstration window's, shows no
-    correction and carries no span."""
+    as this decision's draw where the row's ``span_sampled`` is true, as on a labeled demonstration window that plans,
+    and as carried otherwise. A row holding no span shows its prompt alone, and no feedback shows no correction."""
     observations = adapter.build_observations(
         *read_libero_decisions(adapter, rows), feedback=[row.get("feedback") for row in rows]
     )
@@ -140,7 +144,8 @@ def build_libero_command_observations(
     for row, span in enumerate(spans):
         ids[row, : len(span)] = torch.tensor(span, dtype=torch.long)
     lengths = torch.tensor([len(span) for span in spans], dtype=torch.long)
-    observations = adapter.with_spans(observations, ids, lengths, sampled=torch.zeros(len(rows), dtype=torch.bool))
+    sampled = torch.tensor([bool(row.get("span_sampled")) for row in rows], dtype=torch.bool)
+    observations = adapter.with_spans(observations, ids, lengths, sampled=sampled)
     return {name: tensor.to(device) for name, tensor in observations.items()}
 
 
@@ -325,12 +330,19 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
     def load_warm_start_expert(
         self, policy: CommandFlowExpertPolicy, init_expert: str | Path
     ) -> CommandFlowExpertPolicy:
-        """``policy`` with every weight outside its backbone loaded from the ``vlm`` flow expert saved in
-        ``init_expert``, at the policy's dtype. Raises, naming what differs, unless that expert read this backbone's
+        """``policy`` with every weight outside its backbone loaded from the ``vlm`` or ``vlm_command`` flow expert saved
+        in ``init_expert``, at the policy's dtype. Raises, naming what differs, unless that expert read this backbone's
         weights at the same model type, layer and width, under the same state and action bounds, and shares every
         expert config field but the command policy's own."""
-        record = read_flow_expert_record(init_expert, CONDITIONING_FORMAT)
-        saved_config = FlowExpertConfig.from_pretrained(init_expert)
+        config_classes = {CONDITIONING_FORMAT: FlowExpertConfig, self.record_format: CommandFlowExpertConfig}
+        record_format = read_flow_expert_format(init_expert)
+        if record_format not in config_classes:
+            raise ValueError(
+                f"{init_expert} holds a {record_format!r} flow expert; a command expert warm-starts from an expert of "
+                f"{sorted(config_classes)}"
+            )
+        record = read_flow_expert_record(init_expert, record_format)
+        saved_config = config_classes[record_format].from_pretrained(init_expert)
         adapter = policy.adapter.to_json_dict()
         keys = ("model_type", "feature_layer", "feature_dim", "proprio_bounds", "action_bounds")
         expected = {
@@ -346,11 +358,70 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         differing = differing_record_keys(json.loads(json.dumps(saved)), expected, nested=("backbone", "expert"))
         if differing:
             raise ValueError(
-                f"the vlm flow expert in {init_expert} differs from this command policy in {differing}: warm-start "
+                f"the flow expert in {init_expert} differs from this command policy in {differing}: warm-start "
                 "from an expert trained over this backbone, read at the same layer and width under the same bounds, "
                 "of the same sizes"
             )
         return load_flow_heads(policy, init_expert, getattr(torch, flow_heads_dtype(policy)))
+
+    def window_rows(
+        self, policy: CommandFlowExpertPolicy, store: TrajectoryStore, windows: Sequence[ActionWindow], *, stride: int
+    ) -> list[dict[str, Any]]:
+        """The base's rows of each demonstration's ``stride``-th steps and of the first step of each of its subgoal
+        segments over chunks of the expert's ``chunk_size``, each labeled with its segment: the ``phase`` and the
+        ``span_ids`` the segment's command renders to through the family's chat template, carried by every row of the
+        segment. ``span_sampled`` is true on the first step's row alone: the planning decision, where the command's
+        ``move_by`` starts. Raises unless ``windows`` hold each of a demonstration's steps in step order."""
+        reports = {}
+        for window in windows:
+            if window.trajectory_id not in reports:
+                reports[window.trajectory_id] = build_subgoal_label_report(
+                    store.read(window.trajectory_id), chunk_steps=policy.config.chunk_size
+                )
+        starts = {(trajectory, segment.start) for trajectory, report in reports.items() for segment in report.segments}
+        chosen = [w for w in windows if w.step_index % stride == 0 or (w.trajectory_id, w.step_index) in starts]
+        missing = starts - {(window.trajectory_id, window.step_index) for window in chosen}
+        if missing:
+            raise ValueError(
+                f"window_rows labels a segment's command at its first step, and the windows lack {sorted(missing)[:3]}: "
+                "give every step's window of each demonstration"
+            )
+        rows = super().window_rows(policy, store, chosen, stride=1)
+        adapter = policy.adapter
+        spans: dict[bytes, tuple[int, ...]] = {}
+        by_trajectory: dict[str, list[int]] = {}
+        for index, window in enumerate(chosen):
+            by_trajectory.setdefault(window.trajectory_id, []).append(index)
+        for trajectory_id, indices in by_trajectory.items():
+            report = reports[trajectory_id]
+            steps = [chosen[index].step_index for index in indices]
+            for index, step, (command, first) in zip(
+                indices, steps, window_commands(report.segments, steps), strict=True
+            ):
+                key = canonical_json(dataclasses.asdict(command))
+                if key not in spans:
+                    spans[key] = render_tool_command_ids(
+                        adapter.processor, command, chat_template_kwargs=dict(adapter.family.chat_template_kwargs)
+                    )
+                rows[index].update(span_ids=list(spans[key]), span_sampled=first, phase=report.phases[step])
+        return rows
+
+    def save_updated_expert(
+        self, policy: CommandFlowExpertPolicy, directory: str | Path, *, parent: Path, backbone_trained: bool
+    ) -> Path:
+        """As the ``vlm`` family saves an update of the expert in ``parent``, which may also be the ``vlm`` expert the
+        policy warm-started from (:meth:`load_warm_start_expert`): a full-scope SFT saves its policy as an update of
+        that expert, the trained backbone with it. Raises for a ``vlm`` parent when the backbone did not train, a
+        policy :meth:`save_expert` saves over the backbone as loaded."""
+        if read_flow_expert_format(parent) != CONDITIONING_FORMAT:
+            return super().save_updated_expert(policy, directory, parent=parent, backbone_trained=backbone_trained)
+        if not backbone_trained:
+            raise ValueError(
+                f"{parent} holds the vlm flow expert this command expert warm-started from, and an update of it saves "
+                "the backbone it trained; a run over the frozen backbone saves through save_expert"
+            )
+        record = read_flow_expert_record(parent, CONDITIONING_FORMAT)
+        return save_derived_vlm_flow_expert(policy, directory, parent=parent, record=record)
 
     def observations(
         self, policy: CommandFlowExpertPolicy, *, device: str | torch.device

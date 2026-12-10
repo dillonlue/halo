@@ -168,9 +168,9 @@ entry rounded to bf16, so the dtype the backbone loads in does not count. It can
 differ by less than a bf16 rounding step, as one RL update at a small learning rate leaves them.
 
 A backbone that trained is saved with the expert. Given `derived_from`, the save first gathers the backbone's weights
-whole across FSDP2 ranks, at the dtype they hold (fp32 under a full-scope update). It writes them with the config into
-`<expert>/backbone` as `save_pretrained` lays them out: the release's tensor names, a tied parameter once. The record
-then holds:
+whole across FSDP2 ranks, at the dtype they hold (fp32 under a full-scope update). It writes them with the config and
+the processor into `<expert>/backbone` as `save_pretrained` lays them out: the release's tensor names, a tied parameter
+once. The directory loads as a model by itself. The record then holds:
 
 - `backbone.name` as the relative path `backbone` and `revision` null, beside the trained weights' fingerprint;
 - `processor`, the name and revision of the release the backbone derives from, since the processor never trains;
@@ -227,11 +227,12 @@ and the feedback line, and pads every decision to the family's `COMMAND_FLOW_TOK
 
 - `build_policy` loads the backbone in fp32, the dtype an update trains it in, refusing any other, and freezes it as
   every family's SFT policy is.
-- `load_warm_start_expert(policy, init_expert)` loads every weight outside the backbone from a `vlm` expert. It
-  refuses, naming the keys, an expert over other backbone weights, another model type, read layer or width, other
-  state or action bounds, or other expert sizes.
+- `load_warm_start_expert(policy, init_expert)` loads every weight outside the backbone from a `vlm` or `vlm_command`
+  expert. It refuses, naming the keys, an expert over other backbone weights, another model type, read layer or width,
+  other state or action bounds, or other expert sizes.
 - `save_expert` and `save_updated_expert` save as the `vlm` family does, the backbone with the expert once it trained,
-  into the command record.
+  into the command record. `save_updated_expert` also takes as its parent the `vlm` expert the policy warm-started
+  from, when the backbone trained: a full-scope SFT saves an update of that expert ([Training](#training)).
 
 `VlmCommandFlowLiberoPolicy` binds an expert to native LIBERO with `feedback_shown = 1`, holding its adapter, which
 holds no weight, to render each decision's prompt ids, which the decision records. Each decision either plans or
@@ -399,6 +400,42 @@ entry-script row (`tests/gpu/trainers/other/test_entry_scripts.py`) runs the sam
 expert saved at the end is the last checkpoint's. On tiny towers, 30 frozen-backbone steps at batch 8 take the loss at a
 fixed noise draw from 1.87 to 0.86 (Ministral 3) and 0.87 (Neso-4B).
 
+The `vlm_command` family trains its commands on the same demonstrations
+(`examples/sft/libero/ministral3-3b-command-flow.yaml`, recovery-75 in fp32):
+
+- `window_rows` takes each demonstration's `decision_stride`-th steps and the first step of each of its
+  [subgoal segments](demonstrations.md#subgoal-labels) at the expert's `chunk_size`. Each row carries its segment's
+  phase and command span, as `render_tool_command_ids` writes it through the family's template. The segment's first
+  step is its one planning row, which samples the span, so a `move_by` label runs from the step that plans it. The
+  segment's other rows carry the span. Validation rows are cut the same way at `eval_decision_stride`.
+- The loss is the span's cross-entropy over planning rows alone, plus `flow_loss_weight` times flow matching over every
+  row under its span ([Command spans](flow-expert.md#command-spans)). A carried span adds no cross-entropy: mid-segment,
+  the right command would be the rest of the move, not the label.
+- The weighting is per micro-batch. Its cross-entropy is the mean over its planning rows' span tokens, 0 when it holds
+  none, and its flow matching the mean over every row's targets. About 12% of the rows plan at stride 4, so at batch 4
+  about 60% of micro-batches hold no planning row and add flow matching alone. Training logs each micro-batch term,
+  `span_cross_entropy` and `flow_matching`, averaged since the last log, beside `loss`.
+- `trainable_scope: full` trains the whole policy in fp32. It needs `init_expert`, a `vlm` or `vlm_command` expert of
+  the same backbone and bounds that starts the expert, and saves the backbone with the expert as an update of that
+  expert. The saved `backbone/` holds the processor too, so a later run loads it as `model_name_or_path` beside that
+  expert as `init_expert`. `action_expert` trains the expert over the frozen backbone and saves it as the `vlm` family
+  does.
+- `exclude_flagged` leaves out every train and validation demonstration that `subgoal_report` flags, the
+  [label checker's](demonstrations.md#checking-the-labels) `report.json`. The report must hold each manifest the run
+  reads, found by its digest, labeled at the expert's `chunk_size`.
+- With `eval_manifests`, each evaluation, and one at the run's last step, also logs the
+  [command metrics](evaluation.md#command-following) of the validation rows beside `eval_loss`. Their greedy spans
+  decode outside the policy's call, so the script refuses them across FSDP2 ranks.
+- The recipe saves the policy every 300 steps into `expert-<step>`, about 15.5 GB each, and its run sets
+  `HALO_FP32_MATMUL_PRECISION=high`, TF32 for the SFT's matmuls; rollouts and the RL update keep `highest`. The bars
+  its command check holds the result to are beside it, `ministral3-3b-command-flow.bars.json`.
+
+The fields are in [LiberoFlowSFTScriptArguments](../reference/configuration-reference.md#liberoflowsftscriptarguments).
+`tests/cpu/robotics/test_libero_command_flow_sft.py` runs the family on a tiny Ministral 3. A full-scope run lowers
+the held-out span cross-entropy and flow-matching loss, and saves a backbone `vlm_command` reloads bit for bit and a
+second run trains from. Every segment of one-grasp demonstrations plans once, its `move_by` from that step, at strides
+4 and 16. An `action_expert` run writes the files of the family's plain save.
+
 ## Measured on LIBERO
 
 The recipes (`examples/sft/libero/`) train each expert on one H200, the backbone in bf16 under SDPA and frozen, the
@@ -434,5 +471,7 @@ Ministral 3's barely do.
 - Halo's FSDP2 wrap finds no decoder-layer list under `backbone`, so it shards the policy as one group, all-gathered
   for the whole forward.
 - LoRA and full fine-tuning of these backbones have not run on the real checkpoints.
+- Under `trainable_scope: full`, each `expert_save_steps` snapshot also writes the backbone, 15.5 GB for Ministral 3
+  in fp32.
 - A command flow worker's padding rows draw spans of their own, so a planning forward runs until the longest of them
   ends.

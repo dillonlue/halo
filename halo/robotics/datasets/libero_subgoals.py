@@ -1,18 +1,22 @@
 """Subgoal labels of LIBERO demonstrations: each step's phase (reach, grasp, carry, place), cut where the gripper
 command switches and where its fingers settle, one robot tool command per phase segment, and the checks that the
 labels describe the recorded motion (a close holds something, a carry lifts it, no segment but the final place is
-shorter than a chunk). Future events enter only the labels."""
+shorter than a chunk), whose flags a training run reads back from the checker's report. Future events enter only the
+labels."""
 
 import itertools
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 from typing import Literal
 
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+from halo.robotics.artifacts import read_manifest
 from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_GRIPPER_INDEX, read_gripper_gap
 from halo.robotics.policies.libero_tool_commands import ToolCommand, resolve_tool_turn_degrees
 from halo.robotics.policies.libero_tool_executor import is_gripper_settled
@@ -149,7 +153,7 @@ def label_subgoal_phases(
     steps = len(events.commands)
     switches = sorted((*events.closes, *events.opens))
     phases: list[SubgoalPhase] = ["carry" if events.commands[0] == 1 else "reach"] * steps
-    for event, stop in zip(switches, [*switches[1:], steps], strict=True):
+    for event, stop in itertools.pairwise([*switches, steps]):
         closing = events.commands[event] == 1
         if not closing and stop == steps:
             # The final release places to the end, the retreat included.
@@ -275,6 +279,38 @@ def build_subgoal_label_report(trajectory: RobotTrajectory, *, chunk_steps: int)
         grasps=tuple(grasps),
         problems=tuple(problems),
     )
+
+
+def read_flagged_demonstrations(
+    report: str | Path, manifests: Sequence[str | Path], *, chunk_steps: int
+) -> frozenset[str]:
+    """The trajectory ids of every demonstration in ``manifests`` that ``report``, the ``report.json``
+    check_libero_subgoals.py writes, flags. Raises unless the report labeled over chunks of ``chunk_steps`` and checked
+    each manifest, found by its digest, so a flag always describes the labels a run trains on."""
+    checked = json.loads(Path(report).read_text())
+    entries = checked.get("manifests")
+    malformed = "chunk_steps" not in checked or not isinstance(entries, dict)
+    if malformed or any(not {"digest", "flagged"} <= entry.keys() for entry in entries.values()):
+        raise ValueError(
+            f"{report} holds no chunk_steps, or a manifest entry without its digest and flagged demonstrations: it is no "
+            "report.json of check_libero_subgoals.py; run the checker over every manifest the run reads"
+        )
+    if checked["chunk_steps"] != chunk_steps:
+        raise ValueError(
+            f"{report} labeled the demonstrations over {checked['chunk_steps']}-step chunks, and this run labels them "
+            f"over {chunk_steps}, the expert's chunk_size: run check_libero_subgoals.py --chunk-steps {chunk_steps}"
+        )
+    by_digest = {entry["digest"]: entry["flagged"] for entry in entries.values()}
+    flagged = set()
+    for manifest in manifests:
+        digest = read_manifest(manifest).digest
+        if digest not in by_digest:
+            raise ValueError(
+                f"{report} holds no check of {manifest} (digest {digest}): run check_libero_subgoals.py over every "
+                "manifest the run reads"
+            )
+        flagged.update(by_digest[digest])
+    return frozenset(flagged)
 
 
 def window_commands(
