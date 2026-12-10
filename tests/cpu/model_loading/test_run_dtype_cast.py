@@ -111,13 +111,16 @@ TOOL_BUILDS = frozenset(
     }
 )
 
-# ``from_config``, and a config class's ``from_pretrained``, build config-driven objects here, not a model.
+# ``from_config``, and a config class's ``from_pretrained``, build config-driven objects here, not a model. A flow
+# expert's load builds its heads around a backbone its caller loaded, cast and finalized.
 NON_MODEL_BUILDERS = frozenset(
     {
         ("scripts/training/grpo/offline.py", "main"),
         ("scripts/training/sft.py", "main"),
         ("scripts/training/robocasa_gem4_sft.py", "main"),
+        ("halo/robotics/policies/gem4/checkpoints.py", "resolve_native_libero_release"),
         ("halo/robotics/policies/vlm_conditioning/checkpoints.py", "load_vlm_flow_expert"),
+        ("halo/robotics/policies/gem4/flow_expert.py", "load_gem4_flow_expert"),
         ("halo/rewards/terms.py", "from_config"),
         ("halo/rewards/terms.py", "parse_reward_terms"),
         ("halo/entrypoints/data_setup.py", "prepare_script_preference_data"),
