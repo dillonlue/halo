@@ -23,8 +23,8 @@ drive through one [VLM conditioning adapter](vlm-conditioning.md).
 | `EpisodeSpec` | task, scene split, seed, horizon, cameras and frame size; `scene` holds RoboCasa's `ep_meta` when an exact scene is rebuilt instead of drawn from the seed, and a recorded demonstration has a scene and no seed; `expected_scene` pins the entries a start must resolve to, such as a frozen cohort's layout and style, and `expected_initial_state_digest` the start digest it must reach |
 | `RobotObservation` | the frames (as `ImageRef`s), the named state vectors in the simulator's own frames and order, and the instruction shown before step `step_index` |
 | `ActionSpec` | the action vector the simulator executes: named components that tile it, bounds, control frequency |
-| `PolicyOutput` | one policy call: the predicted action chunk, sampling settings, the trace of what it sampled ([Sampling traces](#sampling-traces)), and whether it decoded to a valid action |
-| `PolicyDecision` | a call made before a step: the digest of its exact input, the rendered prompt ids, the feedback it was shown, and how many actions of its chunk ran |
+| `PolicyOutput` | one policy call: the predicted action chunk, sampling settings, the trace of what it sampled ([Sampling traces](#sampling-traces)), the tool call a sampled command span parsed to, and whether it decoded to a valid action |
+| `PolicyDecision` | a call made before a step: the digest of its exact input, the rendered prompt ids, the feedback it was shown, how many actions of its chunk ran, `command_from`, the earlier decision whose command span it carries, and `replan_reason`, why a decision sampling a new span ended the command before it |
 | `FeedbackEvent` | a corrective instruction with its mode (`rule`, `vlm`, `self`, `oracle`), trigger, source, the steps it read and whether it used privileged simulator state |
 | `RobotTransition` | one executed step: observation before it, executed action, native success after it, reward terms, and the decision and chunk offset that produced it |
 | `RobotTrajectory` | the episode: source, spec, action spec, steps, decisions, feedback, final observation, termination, success, start digest and provenance |
@@ -35,6 +35,9 @@ Each record checks its invariants on construction, so a trajectory that loads is
 - `success` equals the native success the last step reported. A `demonstration` or `recovery_demonstration` must succeed; record a failed episode as a `policy_rollout`.
 - In a rollout, every step names a decision, and a decision's executed offsets 0 to `executed_steps - 1` run on consecutive steps starting at its own `step_index`.
 - A decision conditions only on feedback issued at or before its step. `oracle` feedback is always `privileged`.
+- A decision that carries a command names in `command_from` the latest earlier decision that sampled one and samples no
+  token itself; every decision between that span and the next carries it. A span sampled while a command is in force
+  names why it ended it in `replan_reason`, and no other decision names one.
 - Reward terms live on the steps and feedback lives in its own list; feedback never writes a reward.
 - A trajectory whose spec pins a start digest recorded that digest.
 
@@ -47,13 +50,16 @@ episode or a group.
 ### Sampling traces
 
 An output records the trace of the one distribution it sampled from, and a record holding fields of two traces
-raises on construction and on read. `PolicyOutput.trace_kind` names the likelihood an output carries:
+raises on construction and on read. The one pair it holds is a command span's tokens beside the flow path sampled
+under it, with `command`, the tool call the span parsed to (`{"reasoning", "name", "arguments"}`), which only that
+pair holds. `PolicyOutput.trace_kind` names the likelihood an output carries:
 
 | `trace_kind` | Fields | Recorded by |
 |---|---|---|
-| `categorical` | `token_ids`, `token_logprobs` (and the decision's `prompt_token_ids`) | chat policies |
+| `categorical` | `token_ids`, `token_logprobs` (and the decision's `prompt_token_ids`), with a command's `flow_trace` under the `zero` schedule | chat policies, and a command span that parsed to no command or sampled its path under the `zero` schedule |
 | `gaussian` | `policy_actions`, the chunk as sampled in the policy's normalized space, and `action_log_probs`, the log-density of each element | GEM-4 at a temperature above 0 |
-| `flow_sde` | `flow_trace`, a `FlowSdeTraceRecord` | a flow-matching policy under a stochastic schedule |
+| `flow_sde` | `flow_trace`, a `FlowSdeTraceRecord` | a flow-matching policy under a stochastic schedule, and a decision carrying a command |
+| `command_flow` | `token_ids`, `token_logprobs`, `text`, `command` and `flow_trace` | a [command flow expert](vlm-conditioning.md#command-decisions-on-native-libero)'s planning decision under a stochastic schedule |
 | `deterministic` | none, or `policy_actions` alone, or a `flow_trace` under the `zero` schedule, which records no densities | a mean or noise-free decode |
 
 A `FlowSdeTraceRecord` stores one row `b` of an in-memory [`FlowSdeTrace`](flow-sde.md#traces), one decision, and
@@ -75,7 +81,7 @@ settings stay in `sampling`.
 
 ## JSON envelope and versions
 
-`to_json_dict` wraps a record as `{"schema_version": "1.3", "type": "<Record>", "data": {...}}`, and
+`to_json_dict` wraps a record as `{"schema_version": "1.4", "type": "<Record>", "data": {...}}`, and
 `from_json_dict` reads it back. A reader accepts its own major version at an equal or older minor, and raises on
 a newer one, an unknown or missing field, or a value of the wrong type. `to_json_dict` makes the same checks
 against each field's annotation, so a record holding a value the reader would refuse (a float in an `int` field, an
@@ -85,7 +91,9 @@ dimension the demonstrations hold constant, so a continuous policy's sample is k
 trainer to rescore. Version 1.2 added `EpisodeSpec.expected_scene`, the scene a
 [frozen cohort](evaluation.md#cohorts)'s episode must resolve. Version 1.3 added `TensorRef`, `FlowSdeTraceRecord` and
 `PolicyFingerprints`, `PolicyOutput.flow_trace` and `.fingerprints`, and `EpisodeSpec.expected_initial_state_digest`.
-Numbers round-trip bit for bit, including float32 values widened to float64. NaN and infinity are refused on write.
+Version 1.4 added `PolicyOutput.command`, `PolicyDecision.command_from` and `PolicyDecision.replan_reason`: an output holding a command span beside its
+flow path always holds `command`, so its record is written at 1.4 and a 1.3 reader asks for a newer Halo instead of
+refusing the pair of traces. Numbers round-trip bit for bit, including float32 values widened to float64. NaN and infinity are refused on write.
 A `float` field holding an integer is written as a float, so a record read back writes the same bytes whether its
 producer passed `20` or `20.0`.
 

@@ -34,7 +34,9 @@ def test_each_family_is_whole_and_writes_its_own_record_format():
         assert issubclass(family.expert_config_class, FlowExpertConfig)
     formats = [family.record_format for family in LIBERO_FLOW_FAMILIES.values()]
     assert len(set(formats)) == len(formats)
-    with pytest.raises(ValueError, match=r"no LIBERO flow family is named 'nope'; .* holds \['gem4', 'vlm'\]"):
+    with pytest.raises(
+        ValueError, match=r"no LIBERO flow family is named 'nope'; .* holds \['gem4', 'vlm', 'vlm_command'\]"
+    ):
         require_libero_flow_family("nope")
 
 
@@ -120,7 +122,7 @@ def _tiny_gem4_release(tmp_path, monkeypatch) -> str:
 
 
 # A tiny backbone of each family, by name, saved where its build_policy loads it from.
-_TINY_BACKBONES = {"vlm": _tiny_vlm_backbone, "gem4": _tiny_gem4_release}
+_TINY_BACKBONES = {"vlm": _tiny_vlm_backbone, "vlm_command": _tiny_vlm_backbone, "gem4": _tiny_gem4_release}
 
 
 def _built(name: str, tmp_path, monkeypatch):

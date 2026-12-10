@@ -1,6 +1,6 @@
 """Small valid robot episodes for tests: a 4-D action spec, frames from a seeded generator, and a policy rollout or
 demonstration built on them, every frame stored where the trajectory store expects it, and flow-matching outputs whose
-denoising paths are stored the same way."""
+denoising paths are stored the same way, alone or beside a sampled command."""
 
 import dataclasses
 import hashlib
@@ -212,3 +212,27 @@ def build_flow_rollout(images: ImageStore, tensors: TensorStore, *, draw: int = 
         for decision in rollout.decisions
     )
     return dataclasses.replace(rollout, trajectory_id="rollout-flow", decisions=decisions)
+
+
+# The tool call a command flow decision's span parsed to, as its output records it.
+RECORDED_COMMAND = {
+    "reasoning": "The bowl is the target; reaching it first.",
+    "name": "move_by",
+    "arguments": {"eef_position_delta": [0.1, 0.0, -0.05]},
+}
+
+
+def build_command_flow_rollout(images: ImageStore, tensors: TensorStore, **flow_kwargs) -> RobotTrajectory:
+    """:func:`build_policy_rollout` of three flow-matching decisions: the first samples a command span beside its path,
+    and the later two carry that command, naming the first in ``command_from``."""
+    rollout = build_policy_rollout(images, steps=6)
+    decisions = []
+    for decision in rollout.decisions:
+        output = build_flow_output(tensors, decision.output.action_chunk, seed=decision.decision_index, **flow_kwargs)
+        if decision.decision_index == 0:
+            span = {"text": "<span>", "token_ids": (5, 6, 7), "token_logprobs": (-0.25, -1.5, -0.125)}
+            output = dataclasses.replace(output, command=RECORDED_COMMAND, **span)
+        decisions.append(
+            dataclasses.replace(decision, output=output, command_from=None if decision.decision_index == 0 else 0)
+        )
+    return dataclasses.replace(rollout, trajectory_id="rollout-command-flow", decisions=tuple(decisions))

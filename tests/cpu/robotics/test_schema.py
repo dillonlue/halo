@@ -1,6 +1,7 @@
 """The robotics records round-trip through their JSON envelope unchanged, refuse versions and fields a reader does not
 know, and raise on construction when an episode contradicts itself. Records 1.0 to 1.2 wrote read back and write
-the bytes 1.2 wrote, and an output records the trace of one sampling distribution at most."""
+the bytes 1.2 wrote, 1.3's read back unchanged, and an output records the trace of one sampling distribution at most,
+but for a command span beside the path sampled under it, which later decisions carry by name."""
 
 import dataclasses
 import json
@@ -26,7 +27,9 @@ from halo.robotics.schema import (
 )
 from tests.common.repo import REPO_ROOT
 from tests.common.robot_episodes import (
+    RECORDED_COMMAND,
     TEST_ACTION_SPEC,
+    build_command_flow_rollout,
     build_demonstration,
     build_episode_spec,
     build_flow_output,
@@ -104,7 +107,7 @@ def test_envelope_names_the_type_and_the_oldest_version_holding_its_fields():
     assert payload["schema_version"] == "1.2" and "expected_initial_state_digest" not in payload["data"]
     pinned = dataclasses.replace(build_episode_spec(), expected_initial_state_digest=digest_of("start"))
     payload = to_json_dict(pinned)
-    assert payload["schema_version"] == f"{SCHEMA_VERSION[0]}.{SCHEMA_VERSION[1]}" == "1.3"
+    assert payload["schema_version"] == "1.3"
     assert payload["data"]["expected_initial_state_digest"] == digest_of("start")
     assert _through_text(pinned) == pinned
     ref = TensorRef(digest=digest_of("tensor"), dtype="float32", shape=(2,))
@@ -153,6 +156,124 @@ def test_a_record_holding_fields_newer_than_its_envelope_is_refused(store, tenso
     assert payload["schema_version"] == "1.3"
     with pytest.raises(ValueError, match=error):
         from_json_dict(type(build(store, tensors)), {**payload, "schema_version": "1.2"})
+
+
+def test_a_command_flow_rollout_round_trips_at_1_4_and_an_older_envelope_over_it_is_refused(store, tensors):
+    """A span beside its path records the command it parsed to, and a carrying decision the decision it carries
+    from: both added in 1.4, so the record is written at 1.4, and a 1.3 envelope over it was edited."""
+    rollout = build_command_flow_rollout(store, tensors)
+    payload = to_json_dict(rollout)
+    assert payload["schema_version"] == f"{SCHEMA_VERSION[0]}.{SCHEMA_VERSION[1]}" == "1.4"
+    assert _through_text(rollout) == rollout
+    planning, *motor = rollout.decisions
+    assert planning.output.trace_kind == "command_flow" and planning.output.command == RECORDED_COMMAND
+    assert [decision.output.trace_kind for decision in motor] == ["flow_sde", "flow_sde"]
+    assert [decision.command_from for decision in rollout.decisions] == [None, 0, 0]
+    with pytest.raises(ValueError, match="this PolicyOutput needs schema 1.4"):
+        from_json_dict(RobotTrajectory, {**payload, "schema_version": "1.3"})
+    motor_only = to_json_dict(rollout.decisions[1])
+    assert motor_only["schema_version"] == "1.4"
+    with pytest.raises(ValueError, match="this PolicyDecision needs schema 1.4"):
+        from_json_dict(PolicyDecision, {**motor_only, "schema_version": "1.3"})
+
+
+def test_a_1_3_record_reads_under_1_4_and_a_1_3_reader_refuses_a_command(store, tensors, monkeypatch):
+    """A flow rollout sets no 1.4 field: it keeps 1.3's envelope and bytes, and a 1.3 reader still reads it, while a
+    command flow rollout asks that reader for a newer Halo."""
+    flow, command = build_flow_rollout(store, tensors), build_command_flow_rollout(store, tensors)
+    payload = to_json_dict(flow)
+    assert payload["schema_version"] == "1.3"
+    assert canonical_json(to_json_dict(from_json_dict(RobotTrajectory, payload))) == canonical_json(payload)
+    monkeypatch.setattr(schema, "SCHEMA_VERSION", (1, 3))
+    assert from_json_dict(RobotTrajectory, payload) == flow
+    with pytest.raises(ValueError, match="schema_version 1.4 cannot be read by schema 1.3"):
+        from_json_dict(RobotTrajectory, to_json_dict(command))
+
+
+def _replanned(decisions, reason="completed"):
+    """Decision 1 sampling a new span, the command it ends named by ``reason``."""
+    return {"output": decisions[0].output, "command_from": None, "replan_reason": reason}
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda decisions: {2: {"command_from": 3}}, "re-encodes the command of decision 3; a decision carries"),
+        (lambda decisions: {1: {"command_from": 1}}, "re-encodes the command of decision 1; a decision carries"),
+        (lambda decisions: {2: {"command_from": 1}}, "of decision 1, where decision 0's command is in force"),
+        (lambda decisions: {1: {"command_from": None}}, "decision 1 samples a path but no span and names no command"),
+        (
+            lambda decisions: {1: _replanned(decisions), 2: {"command_from": 0}},
+            "where decision 1's command is in force",
+        ),
+        (
+            lambda decisions: {1: _replanned(decisions, None)},
+            "replan_reason None where decision 0's command is in force",
+        ),
+        (
+            lambda decisions: {0: {"replan_reason": "completed"}},
+            "replan_reason 'completed' where no command is in force",
+        ),
+        (lambda decisions: {1: {"replan_reason": "stalled"}}, "this one sampled none"),
+        (
+            lambda decisions: {0: {"output": dataclasses.replace(decisions[0].output, command=None)}},
+            "holds fields of more than one sampling trace",
+        ),
+    ],
+    ids=[
+        "forward",
+        "itself",
+        "at-a-motor-decision",
+        "unnamed",
+        "stale",
+        "replanned-without-a-reason",
+        "first-span-with-a-reason",
+        "carrying-decision-with-a-reason",
+        "span-and-path-without-a-command",
+    ],
+)
+def test_a_carried_command_names_the_latest_span_before_it(store, tensors, change, error):
+    """A decision that carries a command names the latest earlier decision that sampled one; a reference forward, to
+    itself, to a carrying decision or to a span another one replaced is refused, as is a carrying decision that names
+    none. A span sampled while a command is in force names why it ended it, and no other decision names a reason; a
+    span beside a path that parsed to no command is refused."""
+    rollout = build_command_flow_rollout(store, tensors)
+    decisions = list(rollout.decisions)
+    with pytest.raises(ValueError, match=error):
+        for index, fields in change(decisions).items():
+            decisions[index] = dataclasses.replace(decisions[index], **fields)
+        dataclasses.replace(rollout, decisions=tuple(decisions))
+
+
+def test_a_re_plan_records_its_reason_at_1_4(store, tensors):
+    rollout = build_command_flow_rollout(store, tensors)
+    decisions = list(rollout.decisions)
+    decisions[1] = dataclasses.replace(decisions[1], **_replanned(decisions, "step_cap"))
+    decisions[2] = dataclasses.replace(decisions[2], command_from=1)
+    replanned = dataclasses.replace(rollout, decisions=tuple(decisions))
+    assert _through_text(replanned) == replanned
+    assert [decision.replan_reason for decision in replanned.decisions] == [None, "step_cap", None]
+    payload = to_json_dict(replanned.decisions[1])
+    assert payload["schema_version"] == "1.4" and payload["data"]["replan_reason"] == "step_cap"
+    with pytest.raises(ValueError, match="'later' is not one of"):
+        from_json_dict(PolicyDecision, {**payload, "data": {**payload["data"], "replan_reason": "later"}})
+
+
+def test_a_command_is_recorded_only_beside_its_span_and_path(store, tensors):
+    """The command is what a span parsed to before its path was drawn: alone with the path, alone with the span or
+    beside a Gaussian sample it is refused, and a span beside a zero-schedule path carries only its tokens'
+    likelihood."""
+    planning = build_command_flow_rollout(store, tensors).decisions[0].output
+    for fields in ({"token_ids": None, "token_logprobs": None}, {"flow_trace": None}):
+        with pytest.raises(ValueError, match="a command is the tool call a sampled span parsed to"):
+            dataclasses.replace(planning, **fields)
+    gaussian = _gaussian_output()
+    with pytest.raises(ValueError, match="holds fields of more than one sampling trace"):
+        dataclasses.replace(
+            planning, **{name: getattr(gaussian, name) for name in ("policy_actions", "action_log_probs")}
+        )
+    zero = build_command_flow_rollout(store, tensors, schedule_kind="zero").decisions[0].output
+    assert zero.command == RECORDED_COMMAND and zero.trace_kind == "categorical"
 
 
 def test_a_reader_of_an_older_minor_reads_what_sets_no_newer_field(tensors, store, monkeypatch):

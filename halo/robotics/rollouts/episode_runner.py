@@ -221,6 +221,7 @@ async def run_policy_episode(
             previous_outputs=tuple(outputs),
             feedback=corrections,
             previous_action=transitions[-1].executed_action if transitions else None,
+            decision_observations=tuple(observations[decision.step_index] for decision in decisions),
         )
         prepared = policy.prepare(context)
         raw, version = await worker.act(prepared.payload, settings.sampling)
@@ -253,6 +254,8 @@ async def run_policy_episode(
                     executed_steps=0,
                     feedback_indices=shown,
                     prompt_token_ids=prepared.prompt_token_ids or _engine_prompt_ids(raw),
+                    command_from=prepared.command_from,
+                    replan_reason=prepared.replan_reason,
                 )
             )
             break
@@ -271,6 +274,8 @@ async def run_policy_episode(
                 executed_steps=len(batch.steps),
                 feedback_indices=shown,
                 prompt_token_ids=prepared.prompt_token_ids or _engine_prompt_ids(raw),
+                command_from=prepared.command_from,
+                replan_reason=prepared.replan_reason,
             )
         )
         if batch.done:

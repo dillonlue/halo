@@ -20,30 +20,26 @@ def decision_context(
     trajectory: RobotTrajectory, decision: PolicyDecision | None, history: int, *, policy_class: type[RobotPolicyBase]
 ) -> DecisionContext:
     """The context the policy saw at ``decision``: the observations up to its step (``history`` earlier ones), the
-    outputs of the decisions before it, of the corrections it listed those ``policy_class`` shows, and the action
-    executed just before its step. A decision that lists every correction issued so far thus rebuilds the input its
-    policy was shown. ``decision=None`` is the context a next decision would have seen after the rollout's last step:
-    its final observation, every output and every correction issued."""
+    outputs of the decisions before it with the observation each was decided on, of the corrections it listed those
+    ``policy_class`` shows, and the action executed just before its step. A decision that lists every correction
+    issued so far thus rebuilds the input its policy was shown. ``decision=None`` is the context a next decision would
+    have seen after the rollout's last step: its final observation, every output and every correction issued."""
     step = len(trajectory.transitions) if decision is None else decision.step_index
     index = len(trajectory.decisions) if decision is None else decision.decision_index
     issued = (
         trajectory.feedback if decision is None else tuple(trajectory.feedback[i] for i in decision.feedback_indices)
     )
-    observations = [t.observation for t in trajectory.transitions[:step]]
-    current = (
-        trajectory.transitions[step].observation
-        if step < len(trajectory.transitions)
-        else trajectory.final_observation
-    )
-    observations.append(current)
+    observations = [t.observation for t in trajectory.transitions] + [trajectory.final_observation]
     previous_action = trajectory.transitions[step - 1].executed_action if step else None
     _, corrections = policy_class.resolve_shown_feedback(issued)
+    earlier = trajectory.decisions[:index]
     return DecisionContext(
-        instruction=current.instruction,
-        observations=tuple(observations[-(history + 1) :]),
-        previous_outputs=tuple(d.output for d in trajectory.decisions[:index]),
+        instruction=observations[step].instruction,
+        observations=tuple(observations[: step + 1][-(history + 1) :]),
+        previous_outputs=tuple(d.output for d in earlier),
         feedback=corrections,
         previous_action=previous_action,
+        decision_observations=tuple(observations[d.step_index] for d in earlier),
     )
 
 
@@ -83,23 +79,24 @@ def sampled_decisions(
     """Each decision whose output recorded a token, Gaussian or Flow-SDE likelihood (its ``trace_kind``), with that
     likelihood flattened to fp32; a ``deterministic`` decision is skipped. A chat completion that decoded into no action
     is one of them: it was sampled, and its episode's reward answers for it. A ``flow_sde`` decision's likelihood is
-    the behavior log-density of each denoising transition, read from ``tensors``, the trajectory store's tensors;
-    without them such a decision raises."""
+    the behavior log-density of each denoising transition, read from ``tensors``, the trajectory store's tensors, and a
+    ``command_flow`` decision's its span's token log-probabilities followed by those densities; without the tensors
+    either raises."""
     sampled = []
     for decision in trajectory.decisions:
         output = decision.output
-        if output.trace_kind == "deterministic":
+        kind = output.trace_kind
+        if kind == "deterministic":
             continue
-        if output.trace_kind == "flow_sde":
+        parts = [output.action_log_probs] if kind == "gaussian" else [output.token_logprobs or ()]
+        if kind in ("flow_sde", "command_flow"):
             if tensors is None:
                 raise ValueError(
-                    f"{trajectory.trajectory_id} decision {decision.decision_index} recorded a flow_sde trace, whose "
+                    f"{trajectory.trajectory_id} decision {decision.decision_index} recorded a {kind} trace, whose "
                     "transition densities are tensors in the trajectory store: pass its TensorStore as tensors"
                 )
-            recorded = tensors.get(output.flow_trace.log_densities)
-        else:
-            recorded = output.token_logprobs if output.trace_kind == "categorical" else output.action_log_probs
-        sampled.append((decision, torch.tensor(recorded, dtype=torch.float32).flatten()))
+            parts.append(tensors.get(output.flow_trace.log_densities))
+        sampled.append((decision, torch.cat([torch.tensor(part, dtype=torch.float32).flatten() for part in parts])))
     return sampled
 
 
@@ -112,8 +109,9 @@ def prepare_recorded(
     policy: RobotPolicyBase, trajectory: RobotTrajectory, decision: PolicyDecision
 ) -> PreparedDecision:
     """The decision's input rebuilt from the trajectory; raises when the policy renders inputs otherwise than the
-    rollout recorded (a chat policy's prompt version), when the input no longer hashes to what the rollout saw, or
-    when the policy renders it to other prompt ids than the rollout recorded."""
+    rollout recorded (a chat policy's prompt version), when the input no longer hashes to what the rollout saw or
+    carries another decision's command or re-plan reason, or when the policy renders it to other prompt ids than the
+    rollout recorded."""
     policy.verify_recording(trajectory)
     prepared = policy.prepare(
         decision_context(trajectory, decision, _shown_history(trajectory), policy_class=type(policy))
@@ -123,6 +121,15 @@ def prepare_recorded(
         raise ValueError(
             f"{where}: the rebuilt input hashes to {prepared.digest}, the rollout recorded "
             f"{decision.conditioning_digest}; the trainer would score another input than the policy acted on"
+        )
+    rebuilt, recorded = (
+        (prepared.command_from, prepared.replan_reason),
+        (decision.command_from, decision.replan_reason),
+    )
+    if rebuilt != recorded:
+        raise ValueError(
+            f"{where}: the rebuilt input carries the command of decision {rebuilt[0]} and plans again for "
+            f"{rebuilt[1]!r}, the rollout recorded decision {recorded[0]}'s and {recorded[1]!r}"
         )
     # The digest covers the messages, frames and tools but not their rendering, which a processor or chat template
     # changed under the same model path would alter.

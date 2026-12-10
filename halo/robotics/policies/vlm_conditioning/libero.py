@@ -8,10 +8,12 @@ import functools
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, ClassVar
 
+import numpy as np
 import torch
 
+from halo.checkpoint.format import SAFETENSORS_WEIGHTS_FILE
 from halo.model_loading.dtype import cast_parameters_to_run_dtype
 from halo.robotics.artifacts import ImageStore, TensorStore, canonical_json, file_sha256, sha256_hex
 from halo.robotics.libero import (
@@ -33,7 +35,9 @@ from halo.robotics.policies.libero_policy import (
 )
 from halo.robotics.policies.vlm_conditioning.adapter import FlowChatPrompt, VlmConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.checkpoints import (
+    BACKBONE_FILE_SHA256,
     CONDITIONING_FORMAT,
+    SAVED_BACKBONE_DIR,
     build_derived_from,
     has_saved_backbone,
     load_vlm_backbone,
@@ -41,6 +45,7 @@ from halo.robotics.policies.vlm_conditioning.checkpoints import (
     resolve_backbone_source,
     resolve_processor_source,
     save_vlm_flow_expert,
+    verify_saved_backbone_file,
 )
 from halo.robotics.schema import PolicyFingerprints, RobotTrajectory
 
@@ -56,6 +61,17 @@ LIBERO_FLOW_TOKEN_BUDGETS: Mapping[str, int] = MappingProxyType({"mistral3": 384
 _INPUTS_CONVENTION = "halo-vlm-flow-libero-inputs/1"
 
 
+def read_libero_decisions(
+    adapter: VlmConditioningAdapter, rows: Sequence[Mapping[str, Any]]
+) -> tuple[list[str], torch.Tensor, dict[str, np.ndarray]]:
+    """What ``adapter.build_observations`` takes for rows that each hold a
+    :class:`~halo.robotics.policies.libero_policy.LiberoPolicyBase` payload: the instructions, the fp32 8-D states
+    ``[B, 8]`` and the frames of each camera of the adapter's prompt."""
+    frames = {camera: read_libero_frames(rows, camera) for camera, _ in adapter.prompt.cameras}
+    states = torch.tensor([row["state"] for row in rows], dtype=torch.float32)
+    return [row["instruction"] for row in rows], states, frames
+
+
 def build_libero_flow_observations(
     adapter: VlmConditioningAdapter, rows: Sequence[Mapping[str, Any]], *, device: str | torch.device
 ) -> dict[str, torch.Tensor]:
@@ -63,9 +79,7 @@ def build_libero_flow_observations(
     :class:`~halo.robotics.policies.libero_policy.LiberoPolicyBase` payload: each camera of the adapter's prompt read
     from the payload's frames, the 8-D state and the instruction. Training rows and the inference worker build them
     alike."""
-    frames = {camera: read_libero_frames(rows, camera) for camera, _ in adapter.prompt.cameras}
-    states = torch.tensor([row["state"] for row in rows], dtype=torch.float32)
-    observations = adapter.build_observations([row["instruction"] for row in rows], states, frames)
+    observations = adapter.build_observations(*read_libero_decisions(adapter, rows))
     return {name: tensor.to(device) for name, tensor in observations.items()}
 
 
@@ -77,11 +91,14 @@ def libero_flow_embodiment(prompt: FlowChatPrompt) -> dict[str, Any]:
 
 def vlm_flow_libero_fingerprints(directory: str | Path, record: Mapping[str, Any]) -> PolicyFingerprints:
     """The files a decision samples with, from the expert ``directory`` and its conditioning ``record``: the sha256 of
-    the expert's weights and config beside the backbone's identity and weights fingerprint; of how the binding builds
+    the expert's weights and config, and of a saved backbone's weights file where the record holds it, beside the
+    backbone's identity and weights fingerprint; of how the binding builds
     the inputs (the processor, the prompt and its rendering, the family, the read layer and the embodiment); and of
     both bounds. A trainer loading the same expert computes the same three."""
     directory = Path(directory)
     files = {name: file_sha256(directory / name) for name in (FLOW_HEADS_FILE, "config.json")}
+    if BACKBONE_FILE_SHA256 in record:
+        files[f"{SAVED_BACKBONE_DIR}/{SAFETENSORS_WEIGHTS_FILE}"] = record[BACKBONE_FILE_SHA256]
     processing = {
         "convention": _INPUTS_CONVENTION,
         **{
@@ -150,6 +167,9 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
     binding_class = VlmFlowLiberoPolicy
     expert_config_class = FlowExpertConfig
     saves_trained_backbone = True
+    # The adapter and policy a saved expert of the family rebuilds as.
+    adapter_class: ClassVar[type[VlmConditioningAdapter]] = VlmConditioningAdapter
+    policy_class: ClassVar[type[FlowExpertPolicy]] = FlowExpertPolicy
 
     def build_policy(
         self,
@@ -195,14 +215,14 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
         return save_vlm_flow_expert(policy, directory, backbone_name=model_name, backbone_revision=model_revision)
 
     def backbone_source(self, checkpoint_dir: str | Path) -> tuple[str, str | None]:
-        return resolve_backbone_source(checkpoint_dir, read_flow_expert_record(checkpoint_dir, CONDITIONING_FORMAT))
+        return resolve_backbone_source(checkpoint_dir, read_flow_expert_record(checkpoint_dir, self.record_format))
 
     def save_updated_expert(
         self, policy: FlowExpertPolicy, directory: str | Path, *, parent: Path, backbone_trained: bool
     ) -> Path:
         """As the base saves it, unless the backbone trained or ``parent`` holds its own: then the backbone is saved
         with the expert, deriving from ``parent``, with the processor of the release it derives from."""
-        record = read_flow_expert_record(parent, CONDITIONING_FORMAT)
+        record = read_flow_expert_record(parent, self.record_format)
         # A backbone saved in the parent goes into every update too, since the parent's directory may be deleted.
         if not (backbone_trained or has_saved_backbone(record)):
             return super().save_updated_expert(policy, directory, parent=parent, backbone_trained=False)
@@ -219,9 +239,11 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
         self, model: str | Path, *, device: str | torch.device, dtype: torch.dtype | None = None
     ) -> tuple[FlowExpertPolicy, Path]:
         directory = self.resolve(model)
-        record = read_flow_expert_record(directory, CONDITIONING_FORMAT)
+        record = read_flow_expert_record(directory, self.record_format)
         saved = record["backbone"]
         name, revision = resolve_backbone_source(directory, record)
+        if has_saved_backbone(record):
+            verify_saved_backbone_file(directory, record)
         backbone, processor = load_vlm_backbone(
             name,
             revision=revision,
@@ -230,7 +252,9 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
             device=device,
             processor_source=resolve_processor_source(record),
         )
-        policy = load_vlm_flow_expert(directory, backbone, processor).eval()
+        policy = load_vlm_flow_expert(
+            directory, backbone, processor, adapter_class=self.adapter_class, policy_class=self.policy_class
+        ).eval()
         if dtype is not None:
             cast_parameters_to_run_dtype(policy, dtype)
         return policy, directory
@@ -250,7 +274,7 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
             config=policy.config,
             prompt=policy.adapter.prompt,
             fingerprints=vlm_flow_libero_fingerprints(
-                checkpoint_dir, read_flow_expert_record(checkpoint_dir, CONDITIONING_FORMAT)
+                checkpoint_dir, read_flow_expert_record(checkpoint_dir, self.record_format)
             ),
         )
 

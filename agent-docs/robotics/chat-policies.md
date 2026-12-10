@@ -10,7 +10,8 @@ function, so a policy trains on exactly the conditioning it acts on.
 `RobotPolicyBase` (`policy_base.py`) has two methods, and inference runs in workers between them:
 
 - `prepare(DecisionContext)` returns a `PreparedDecision`: the worker payload, the sha256 of the exact model input
-  (recorded as the decision's `conditioning_digest`) and, for a token policy, the rendered prompt ids.
+  (recorded as the decision's `conditioning_digest`), for a token policy the rendered prompt ids, and for a decision
+  that carries an earlier decision's command, that decision's index, recorded as `command_from`.
 - `interpret(prepared, raw, policy_version, sampling)` returns a `PolicyOutput`. An output that does not decode is
   recorded with `valid: false` and the reason, and no actions.
 
@@ -18,7 +19,8 @@ A policy that picks each action from the observation before it also returns a
 [step controller](rollouts.md#step-controllers) from `build_step_controller`; the base returns none.
 
 A `DecisionContext` holds the instruction, the observations the policy is shown (the current one last), its earlier
-outputs in the episode and the corrections it may show. A class declares in `feedback_shown` how many of the latest
+outputs in the episode with the observation each was decided on (`decision_observations`, which the episode runner and
+the rescoring rebuild fill), and the corrections it may show. A class declares in `feedback_shown` how many of the latest
 corrections its `prepare` shows, one for `ChatPolicy`, and only a class that shows some takes
 [corrective feedback](feedback.md#policies-that-read-feedback).
 

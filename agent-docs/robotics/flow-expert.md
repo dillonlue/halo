@@ -115,7 +115,10 @@ span, with `span_ids`, `span_mask`, `span_sampled [B]` and, unless encoded with 
 `tempered_log_probs(T)` is `log_softmax(span_logits / T)`, and `span_log_probs(T)` each span token's entry. The
 [VLM command adapter](vlm-conditioning.md#command-spans) implements it for Ministral 3 and Neso-4B.
 
-`CommandFlowExpertPolicy` (`command_policy.py`) is the policy over such an adapter, with a `CommandFlowExpertConfig`:
+`CommandFlowExpertPolicy` (`command_policy.py`) is the policy over such an adapter, with a `CommandFlowExpertConfig`,
+whose `max_command_steps` bounds the steps a rollout carries one sampled command for. Its default, 88 steps, is at
+least the 90th percentile of the demonstrations' reach and carry segments over the LIBERO-Object and LIBERO-Spatial
+train splits, cut where each command completes: 58 and 74 steps.
 
 - Given target actions, the forward returns `span_cross_entropy` plus `flow_loss_weight` times the flow-matching
   loss, both from one encode (`supervised_loss`). The cross-entropy is the mean negative log-likelihood at T=1 over
@@ -125,8 +128,9 @@ span, with `span_ids`, `span_mask`, `span_sampled [B]` and, unless encoded with 
 - The flow-matching loss reaches the expert, the input embeddings (tied to the head), the projector, the vision tower
   and the decoder layers below the read. It sends exactly zero to the layers at and above the read and to the final
   norm, which only the cross-entropy reaches.
-- `sample_span(observations, temperature=T, generator=...)` draws each row's span from the softmax over the span
-  vocabulary at T, one token per forward, until the row draws the terminator or `max_span_tokens` tokens. It encodes
+- `sample_span(observations, temperature=T, generator=..., max_tokens=None)` draws each row's span from the softmax
+  over the span vocabulary at T, one token per forward, until the row draws the terminator or `max_tokens` tokens, the
+  adapter's `max_span_tokens` unless given; every forward still projects all `max_span_tokens` slots. It encodes
   the frames once, then every forward encodes the whole decision at one shape and draws slot `j` from the whole
   `[B, M, V]` log-softmax, so an update's encode of the finished span at that batch shape gives the recorded
   log-probabilities bit for bit, where a KV cache would round them apart. A batch takes its longest span plus one
@@ -188,8 +192,10 @@ A family is a `LiberoFlowFamilyBase` (`halo/robotics/policies/libero_flow_family
   instead, as the [VLM family](vlm-conditioning.md#saving-and-loading) does.
 
 The base's `resolve(model)` gives the saved expert's directory without a load, refusing another family's record.
-`LIBERO_FLOW_FAMILIES` holds the [VLM family](vlm-conditioning.md#native-libero) (`vlm`: Ministral 3, Neso-4B) and
-[GEM-4's](README.md#flow-matching-expert) (`gem4`: its LIBERO releases).
+`LIBERO_FLOW_FAMILIES` holds the [VLM family](vlm-conditioning.md#native-libero) (`vlm`: Ministral 3, Neso-4B), its
+[command family](vlm-conditioning.md#command-decisions-on-native-libero) (`vlm_command`), and
+[GEM-4's](README.md#flow-matching-expert) (`gem4`: its LIBERO releases). `is_command_flow_family` tells a family
+whose decisions write a command span first.
 
 `scripts/training/libero_flow_sft.py` (`halo launch libero-flow-sft`) trains the family `flow_family` names on LIBERO
 demonstrations ([LIBERO demonstrations](demonstrations.md#libero-demonstrations)):
@@ -229,9 +235,11 @@ Every family saves its expert one way (`halo/robotics/policies/flow_expert/check
 - `load_flow_heads(policy, directory, dtype)` refuses saved weights that are not exactly the rebuilt policy's outside
   the backbone, in either direction, and loads them on the backbone's device at the recorded dtype.
 
-`collect_rollouts.py --policy flow_expert --model <expert>` runs a saved expert of any family:
+`collect_rollouts.py --policy flow_expert --model <expert>` runs a saved expert of any family that writes no command:
 `load_libero_flow_expert` (`halo/robotics/rollouts/policy_loading.py`) resolves the family from the record, loads the
-policy, binds it and builds its `FlowModelWorker` over the family's `observations`.
+policy, binds it and builds its `FlowModelWorker` over the family's `observations`. `--policy command_flow_expert`
+runs a command family's expert through `load_libero_command_flow_expert`
+([Closed-loop rollouts](rollouts.md#running-it)).
 
 `tests/cpu/robotics/test_libero_flow_family.py` holds the roster and the record lookup; the SFT and rollout tests run
 on the VLM family ([VLM conditioning → Training](vlm-conditioning.md#training)).

@@ -5,12 +5,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
 
+from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig
 from halo.robotics.policies.gem4.flow_libero import Gem4LiberoFlowFamily
 from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, read_flow_expert_format
+from halo.robotics.policies.vlm_conditioning.command_libero import VlmCommandLiberoFlowFamily
 from halo.robotics.policies.vlm_conditioning.libero import VlmLiberoFlowFamily
 
 LIBERO_FLOW_FAMILIES: Mapping[str, LiberoFlowFamilyBase] = MappingProxyType(
-    {family.name: family for family in (VlmLiberoFlowFamily(), Gem4LiberoFlowFamily())}
+    {family.name: family for family in (VlmLiberoFlowFamily(), VlmCommandLiberoFlowFamily(), Gem4LiberoFlowFamily())}
 )
 
 
@@ -21,6 +23,11 @@ def require_libero_flow_family(name: str) -> LiberoFlowFamilyBase:
             f"no LIBERO flow family is named {name!r}; LIBERO_FLOW_FAMILIES holds {sorted(LIBERO_FLOW_FAMILIES)}"
         )
     return LIBERO_FLOW_FAMILIES[name]
+
+
+def is_command_flow_family(family: LiberoFlowFamilyBase) -> bool:
+    """Whether ``family``'s policies write a command span before their flow expert acts."""
+    return issubclass(family.expert_config_class, CommandFlowExpertConfig)
 
 
 def resolve_libero_flow_family(directory: str | Path) -> LiberoFlowFamilyBase:

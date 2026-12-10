@@ -29,16 +29,18 @@ terms other than `task_success` earn, so a run that learned only its shaping ter
 
 ## Recomputing recorded likelihoods
 
-`recorded_likelihoods.py` rebuilds a decision's context from the trajectory, the action executed just before it
-included, as the rollout built it. The rebuilt input must hash to the digest the rollout recorded, or the trainer
-would score another input than the policy acted on. A chat policy must also render it to the prompt ids the decision
+`recorded_likelihoods.py` rebuilds a decision's context from the trajectory, the action executed just before it and
+the observation each earlier decision was made on included, as the rollout built it. The rebuilt input must hash to
+the digest the rollout recorded and carry the command of the decision its `command_from` names, under the recorded
+`replan_reason`, or the trainer would score another input than the policy acted on. A chat policy must also render it to the prompt ids the decision
 recorded: the digest covers the messages, frames and tools, not a processor or chat template changed under the same
 model path.
 
 `sampled_decisions` picks every decision whose [`trace_kind`](README.md#sampling-traces) is `categorical`,
-`gaussian` or `flow_sde` and skips `deterministic` ones. A `flow_sde` decision's likelihood is the behavior
-log-density of each denoising transition, a tensor in the trajectory store, so the call takes the store's
-`TensorStore` and raises on a flow decision without it. A chat completion that decoded into no action counts: it
+`gaussian`, `flow_sde` or `command_flow` and skips `deterministic` ones. A `flow_sde` decision's likelihood is the
+behavior log-density of each denoising transition, a tensor in the trajectory store, so the call takes the store's
+`TensorStore` and raises on a flow decision without it; a `command_flow` decision's is its span's token
+log-probabilities followed by those densities. A chat completion that decoded into no action counts: it
 ended its episode as `invalid_action`, and the `valid_outputs` penalty has to reach its tokens.
 
 - A chat decision is scored by teacher forcing the sampled token ids after the prompt the inference worker rendered,

@@ -5,7 +5,8 @@ Evaluation, trajectory collection and RL run RoboCasa and native LIBERO episodes
 
 1. The policy prepares the exact input from a `DecisionContext`, which carries the action that ran last: with
    `executed_steps` shorter than the chunk, that is not the chunk's last action, and a chat policy's robot tools
-   expand under the gripper command it holds.
+   expand under the gripper command it holds. It also carries the observation each earlier decision was made on, and
+   the decision records the earlier one whose command span the input carries (`command_from`).
 2. An inference worker answers it.
 3. The policy interprets the answer.
 4. The first `executed_steps` actions of the chunk run on the simulator, or a
@@ -82,6 +83,17 @@ sampling setting. An episode cancelled while its decision waits drops only its o
   (`halo/robotics/policies/inference_numerics.py`) gives the dtype, attention kernels and batch size both workers'
   numerics share, and `fp32_rounding_numerics` the fp32 matmul precision and cuDNN TF32 setting an fp32 path rounds
   under; `flow_expert_numerics` adds a flow expert's dtype and both to its backbone's.
+- `CommandFlowModelWorker` runs a [command flow expert](vlm-conditioning.md#command-decisions-on-native-libero) under
+  `{"flow_schedule": {...}, "command": {"temperature", "max_tokens"}}` (`build_command_flow_sampling`);
+  `resolve_command_flow_sampling` refuses any other key, a stray `temperature` and a `top_k` or `top_p` among them. A
+  planning decision, whose payload's `span_ids` is None, draws a span with `sample_span` at that temperature and bound,
+  reads it back with `find_tool_command` and denoises its path on the decision with its span; a motor decision
+  re-encodes the span its payload carries on its own observation and denoises, drawing no token. Each kind runs in
+  forwards of its own, each of `max_batch` rows (`load_libero_command_flow_expert` gives 4) padded by repeating the
+  last decision, and one seeded generator draws every token and all noise. A planning answer holds the span's ids,
+  fp32 log-probabilities, text and parsed command, read through the adapter's processor; a span that parsed to none
+  gets no path. The binding renders each decision's prompt ids. A padding row draws a span of its own, so a planning
+  forward runs until the longest of them ends.
 
 `halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id at `--revision`
 or a checkpoint. GEM-4's release is grown by RoboCasa's domain row on load and takes its q01/q99 bounds from a split
@@ -104,6 +116,11 @@ the shared LIBERO payload with `build_gem4_libero_batch`, the worker's `build_ba
 
 `load_smolvla_libero_policy` loads SmolVLA at its stored dtypes and binds it to native LIBERO
 ([SmolVLA → On native LIBERO](smolvla.md#on-native-libero)); its decisions record their paths in the store's tensors.
+
+`load_libero_command_flow_expert` loads a saved expert of a family whose decisions write a command span first
+(`is_command_flow_family`), binds it and builds its `CommandFlowModelWorker` over the family's observations, reading
+spans in the family's tool-call syntax. `load_libero_flow_expert` refuses such an expert, and the command loader any
+other.
 
 Two runs of one cohort start from identical simulator states. NVIDIA EGL on two A100 nodes rendered a few pixels
 of some frames one intensity level apart (about 0.01% of a 256×256 frame), so a policy can see slightly different
@@ -156,6 +173,20 @@ the model loads:
 ```bash
 python scripts/robocasa/collect_rollouts.py --policy smolvla --model HuggingFaceVLA/smolvla_libero \
     --cohort <libero cohort.json> --group-size 8 --seed 1 --sim-endpoints <urls> --store <rollouts>
+```
+
+`--policy command_flow_expert` runs a saved command flow expert the same way, its spans drawn at
+`--command-temperature` (1.0 by default) and bounded by `--command-max-tokens` (by default the span bound its record
+holds), recorded beside the schedule in each decision's sampling settings. A cohort that freezes no span settings takes
+the flags'; one that freezes them refuses flags that differ. `--temperature`, a span bound past the record's, and the
+`--command-*` flags on any other policy stop the run before the model loads, as does an expert of the other kind under
+either flow policy. The summary adds `command_valid_rate`, the share of sampled spans that parsed to a command,
+`commands_per_episode`, the parsed ones, `chunks_per_command`, the decisions each parsed command ran, its own
+included, and `replan_reasons`, how often each reason ended a command:
+
+```bash
+python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <expert> \
+    --cohort <libero cohort.json> --seed 1 --command-temperature 1.0 --sim-endpoints <urls> --store <rollouts>
 ```
 
 On a GPU node, MuJoCo renders through NVIDIA EGL when the server runs with `MUJOCO_GL=egl`, on the GPU CUDA shows

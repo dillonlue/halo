@@ -8,7 +8,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from halo.robotics.schema import ActionSpec, FeedbackEvent, PolicyOutput, RobotObservation, RobotTrajectory
+from halo.robotics.schema import (
+    ActionSpec,
+    FeedbackEvent,
+    PolicyOutput,
+    ReplanReason,
+    RobotObservation,
+    RobotTrajectory,
+)
 
 # The key of a worker's answer under which the rollout hands ``interpret`` the actions a step controller ran.
 CONTROLLED_ACTIONS = "controlled_actions"
@@ -19,27 +26,38 @@ class DecisionContext:
     """What a policy may condition on: the task instruction, the observations it is shown (oldest first, the last one
     current), its own earlier outputs in this episode, the corrections it may show (oldest first), and the action
     executed just before the current observation (None at the first step). A rollout may cut a chunk short, so that
-    action need not be the last of an earlier output."""
+    action need not be the last of an earlier output. ``decision_observations`` holds the observation each earlier
+    output was decided on, beside ``previous_outputs``, or nothing where the context's builder records none."""
 
     instruction: str
     observations: tuple[RobotObservation, ...]
     previous_outputs: tuple[PolicyOutput, ...] = ()
     feedback: tuple[FeedbackEvent, ...] = ()
     previous_action: tuple[float, ...] | None = None
+    decision_observations: tuple[RobotObservation, ...] = ()
 
     def __post_init__(self):
         if not self.observations:
             raise ValueError("a decision is made on at least the current observation")
+        if self.decision_observations and len(self.decision_observations) != len(self.previous_outputs):
+            raise ValueError(
+                f"a context holds the observation of each of its {len(self.previous_outputs)} earlier outputs or "
+                f"none, got {len(self.decision_observations)}"
+            )
 
 
 @dataclass(frozen=True)
 class PreparedDecision:
     """The exact model input for one decision. ``payload`` is what the inference worker receives; ``digest`` hashes
-    the input so training can check it re-renders the same; ``prompt_token_ids`` is set for token policies."""
+    the input so training can check it re-renders the same; ``prompt_token_ids`` is set for token policies;
+    ``command_from`` is the earlier decision whose command span the input carries, and ``replan_reason`` why a
+    decision that samples a new span ended the command in force, as the decision records them."""
 
     digest: str
     payload: dict[str, Any]
     prompt_token_ids: tuple[int, ...] | None = None
+    command_from: int | None = None
+    replan_reason: ReplanReason | None = None
 
 
 class StepControllerBase(ABC):

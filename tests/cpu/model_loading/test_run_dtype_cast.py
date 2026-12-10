@@ -121,6 +121,7 @@ NON_MODEL_BUILDERS = frozenset(
         ("halo/robotics/policies/gem4/checkpoints.py", "resolve_native_libero_release"),
         ("halo/robotics/policies/vlm_conditioning/checkpoints.py", "load_vlm_flow_expert"),
         ("halo/robotics/policies/gem4/flow_expert.py", "load_gem4_flow_expert"),
+        ("halo/robotics/policies/vlm_conditioning/command_libero.py", "load_warm_start_expert"),
         ("halo/rewards/terms.py", "from_config"),
         ("halo/rewards/terms.py", "parse_reward_terms"),
         ("halo/entrypoints/data_setup.py", "prepare_script_preference_data"),

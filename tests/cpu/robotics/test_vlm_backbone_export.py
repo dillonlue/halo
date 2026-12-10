@@ -15,7 +15,7 @@ from torch.distributed.tensor import DTensor
 
 from halo.checkpoint.format import SAFETENSORS_WEIGHTS_FILE
 from halo.distributed.fsdp import IdentityParamSet, apply_fsdp2_per_layer, mixed_precision_policy
-from halo.robotics.artifacts import ImageStore
+from halo.robotics.artifacts import ImageStore, file_sha256
 from halo.robotics.policies.distributions.flow_sde import rescore_flow_trace, sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.fingerprints import weights_fingerprint
@@ -23,7 +23,12 @@ from halo.robotics.policies.flow_expert.checkpoints import FLOW_EXPERT_RECORD_FI
 from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
 from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase
 from halo.robotics.policies.normalization import denormalize
-from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT, SAVED_BACKBONE_DIR
+from halo.robotics.policies.vlm_conditioning import libero as vlm_libero
+from halo.robotics.policies.vlm_conditioning.checkpoints import (
+    BACKBONE_FILE_SHA256,
+    CONDITIONING_FORMAT,
+    SAVED_BACKBONE_DIR,
+)
 from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
 from halo.robotics.policies.vlm_conditioning.libero import vlm_flow_libero_fingerprints
 from halo.robotics.rl.trainable_scope import apply_trainable_scope
@@ -187,17 +192,49 @@ def _flip_sign_bit(path: Path, tensor_name: str) -> None:
         handle.write(bytes([byte ^ 0x80]))
 
 
-def test_a_changed_byte_of_the_saved_backbone_is_refused_by_the_fingerprint_check(tmp_path, images):
+def _trained_child(tmp_path, images) -> Path:
+    """An update of a tiny expert whose backbone trained one step, saved with its backbone."""
     start = save_tiny_vlm_flow_expert(tmp_path / "start")
     policy, _ = FAMILY.load(start, device="cpu")
     _train_one_step(policy, _rows(images, policy.config.chunk_size))
-    child = FAMILY.save_updated_expert(policy, tmp_path / "child", parent=start, backbone_trained=True)
+    return FAMILY.save_updated_expert(policy, tmp_path / "child", parent=start, backbone_trained=True)
+
+
+def test_a_changed_byte_of_the_saved_backbone_is_refused_by_the_fingerprint_check(tmp_path, images):
+    """A flipped sign bit moves the backbone's bf16 weights fingerprint, which refuses the load even where the record's
+    sha256 of the file was rewritten to match it."""
+    child = _trained_child(tmp_path, images)
     FAMILY.load(child, device="cpu")
-    _flip_sign_bit(child / SAVED_BACKBONE_DIR / SAFETENSORS_WEIGHTS_FILE, "model.language_model.embed_tokens.weight")
+    weights = child / SAVED_BACKBONE_DIR / SAFETENSORS_WEIGHTS_FILE
+    _flip_sign_bit(weights, "model.language_model.embed_tokens.weight")
+    record = json.loads((child / FLOW_EXPERT_RECORD_FILE).read_text())
+    (child / FLOW_EXPERT_RECORD_FILE).write_text(json.dumps({**record, BACKBONE_FILE_SHA256: file_sha256(weights)}))
     with pytest.raises(
         ValueError, match=r"otherwise than it trained, in \['backbone\.weights_sha256'\]: load .*/child/backbone@None"
     ):
         FAMILY.load(child, device="cpu")
+
+
+def test_a_change_below_a_bf16_step_is_refused_by_the_file_hash_before_the_backbone_loads(
+    tmp_path, images, monkeypatch
+):
+    """The record holds the sha256 of the saved backbone's file, which a flipped lowest mantissa bit moves while the
+    bf16 weights fingerprint cannot see it: the load refuses, naming the file, before it reads the backbone."""
+    child = _trained_child(tmp_path, images)
+    weights = child / SAVED_BACKBONE_DIR / SAFETENSORS_WEIGHTS_FILE
+    assert read_flow_expert_record(child, CONDITIONING_FORMAT)[BACKBONE_FILE_SHA256] == file_sha256(weights)
+    with open(weights, "r+b") as handle:
+        length = struct.unpack("<Q", handle.read(8))[0]
+        entry = json.loads(handle.read(length))["model.language_model.embed_tokens.weight"]
+        handle.seek(8 + length + entry["data_offsets"][0])
+        byte = handle.read(1)[0]
+        handle.seek(-1, 1)
+        handle.write(bytes([byte ^ 1]))
+    loads = []
+    monkeypatch.setattr(vlm_libero, "load_vlm_backbone", lambda *args, **kwargs: loads.append(args))
+    with pytest.raises(ValueError, match=f"{weights} hashes to .* by less than its bf16 weights fingerprint shows"):
+        FAMILY.load(child, device="cpu")
+    assert not loads, "the backbone loaded before its file was checked"
 
 
 def test_an_update_over_a_frozen_backbone_writes_no_backbone_and_the_record_it_always_wrote(tmp_path):

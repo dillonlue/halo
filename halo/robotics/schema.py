@@ -13,7 +13,7 @@ from typing import Any, ClassVar, Literal, Union, get_args, get_origin, get_type
 
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeKind
 
-SCHEMA_VERSION = (1, 3)
+SCHEMA_VERSION = (1, 4)
 # Every field up to this version is written whatever it holds, so a record is never written at an older one. A field a
 # later minor adds is written only when it differs from its default, so a record that sets none keeps 1.2's bytes.
 _ALWAYS_WRITTEN_VERSION = (1, 2)
@@ -31,8 +31,12 @@ TerminationReason = Literal[
 ]
 TensorDtype = Literal["float32", "float64"]
 # The likelihood a policy output carries: token log-probabilities, a Gaussian sample's densities, a flow-matching
-# path's transition densities, or none, as a mean or noise-free decode records.
-TraceKind = Literal["categorical", "gaussian", "flow_sde", "deterministic"]
+# path's transition densities, a command span's tokens with the path it conditioned, or none, as a mean or noise-free
+# decode records.
+TraceKind = Literal["categorical", "gaussian", "flow_sde", "command_flow", "deterministic"]
+# Why a policy stopped carrying its command and sampled another: a correction arrived, the command ran its step cap,
+# completed, or stalled.
+ReplanReason = Literal["feedback", "step_cap", "completed", "stalled"]
 
 
 def _require_sha256(owner: str, value: str) -> None:
@@ -293,10 +297,11 @@ class PolicyOutput:
     trainer needs to recompute its likelihood. Token policies fill ``token_ids``/``token_logprobs``. Gaussian policies
     fill ``policy_actions``, the chunk as sampled in the policy's own action space (a denormalization need not be
     invertible), and ``action_log_probs``, the log-density of each of its elements. Flow-matching policies fill
-    ``flow_trace``. An output holds the fields of one of these traces at most, and :attr:`trace_kind` names the
-    likelihood it carries. ``fingerprints`` names the files the policy sampled with: any output may carry it, and a
-    flow-matching one must. ``valid`` is False when the output could not be decoded into an action, with the reason
-    in ``error``."""
+    ``flow_trace``. An output holds the fields of one of these traces at most, but for a command span's: its tokens
+    beside the flow path sampled under ``command``, the tool call the span parsed to (``{"reasoning", "name",
+    "arguments"}``). :attr:`trace_kind` names the likelihood an output carries. ``fingerprints`` names the files the
+    policy sampled with: any output may carry it, and a flow-matching one must. ``valid`` is False when the output
+    could not be decoded into an action, with the reason in ``error``."""
 
     policy_id: str
     policy_version: int
@@ -311,6 +316,7 @@ class PolicyOutput:
     policy_actions: tuple[tuple[float, ...], ...] | None = None
     flow_trace: FlowSdeTraceRecord | None = _added_in((1, 3))
     fingerprints: PolicyFingerprints | None = _added_in((1, 3))
+    command: dict[str, Any] | None = _added_in((1, 4))
 
     def __post_init__(self):
         if self.valid == bool(self.error):
@@ -330,10 +336,17 @@ class PolicyOutput:
                 raise ValueError(f"PolicyOutput: {name} must have the shape of action_chunk")
         traces = (("token_ids", "token_logprobs"), ("action_log_probs", "policy_actions"), ("flow_trace",))
         held = [[name for name in trace if getattr(self, name) is not None] for trace in traces]
-        if sum(map(bool, held)) > 1:
+        tokens, gaussian, flow = map(bool, held)
+        if tokens + gaussian + flow > 1 and not (tokens and flow and not gaussian and self.command is not None):
             raise ValueError(
                 f"PolicyOutput holds fields of more than one sampling trace, {[names for names in held if names]}; "
-                "an output records the trace of the one distribution it sampled from"
+                "an output records the trace of the one distribution it sampled from, or a command span's tokens "
+                "beside the flow path sampled under the command it parsed to"
+            )
+        if self.command is not None and not (tokens and flow):
+            raise ValueError(
+                "PolicyOutput: a command is the tool call a sampled span parsed to, recorded beside the span's tokens "
+                "and the flow path sampled under it"
             )
         if self.flow_trace is not None:
             if self.fingerprints is None:
@@ -351,12 +364,14 @@ class PolicyOutput:
     @property
     def trace_kind(self) -> TraceKind:
         """The likelihood the output carries for a policy-gradient update. ``deterministic`` carries none: a mean
-        decode records none, and neither does a flow path sampled under the ``zero`` schedule."""
+        decode records none, and neither does a flow path sampled under the ``zero`` schedule, so a command span
+        beside such a path carries its tokens' alone, ``categorical``."""
+        stochastic_path = self.flow_trace is not None and self.flow_trace.log_densities is not None
         if self.token_logprobs is not None:
-            return "categorical"
+            return "command_flow" if stochastic_path else "categorical"
         if self.action_log_probs is not None:
             return "gaussian"
-        if self.flow_trace is not None and self.flow_trace.log_densities is not None:
+        if stochastic_path:
             return "flow_sde"
         return "deterministic"
 
@@ -390,7 +405,9 @@ class FeedbackEvent:
 class PolicyDecision:
     """A policy call made before step ``step_index``. ``conditioning_digest`` hashes the exact model input, and
     ``prompt_token_ids`` keeps the rendered prompt of a token policy, so training can check that it re-renders the same
-    input. The first ``executed_steps`` actions of the chunk were executed."""
+    input. The first ``executed_steps`` actions of the chunk were executed. ``command_from`` names the earlier decision
+    whose command span this one re-encodes on its own observation, sampling no token of its own, and
+    ``replan_reason`` why a decision that samples a span ended the command in force before it."""
 
     decision_index: int
     step_index: int
@@ -399,6 +416,8 @@ class PolicyDecision:
     executed_steps: int
     feedback_indices: tuple[int, ...] = ()
     prompt_token_ids: tuple[int, ...] | None = None
+    command_from: int | None = _added_in((1, 4))
+    replan_reason: ReplanReason | None = _added_in((1, 4))
 
     def __post_init__(self):
         _require_sha256(f"PolicyDecision {self.decision_index} conditioning_digest", self.conditioning_digest)
@@ -406,6 +425,18 @@ class PolicyDecision:
         if not 0 <= self.executed_steps <= limit:
             raise ValueError(
                 f"PolicyDecision {self.decision_index}: executed {self.executed_steps} steps of a {limit}-action chunk"
+            )
+        if self.replan_reason is not None and self.output.token_ids is None:
+            raise ValueError(
+                f"PolicyDecision {self.decision_index}: replan_reason {self.replan_reason!r} names why a decision "
+                "sampled a new command span, and this one sampled none"
+            )
+        if self.command_from is not None and (
+            not 0 <= self.command_from < self.decision_index or self.output.token_ids is not None
+        ):
+            raise ValueError(
+                f"PolicyDecision {self.decision_index}: re-encodes the command of decision {self.command_from}; a "
+                "decision carries the command an earlier decision sampled, and samples no token of its own"
             )
 
 
@@ -510,6 +541,32 @@ class RobotTrajectory:
                 raise ValueError(
                     f"{owner}: decision {decision.decision_index} executed chunk offsets {offsets}, expected "
                     f"0..{decision.executed_steps - 1}"
+                )
+        self._check_commands(owner)
+
+    def _check_commands(self, owner: str) -> None:
+        """Every decision after a command span and before the next span either samples one, naming why it ended the
+        command in force, or re-encodes that command, naming the decision that sampled it in ``command_from``."""
+        latest = None
+        for decision in self.decisions:
+            output, where = decision.output, f"{owner}: decision {decision.decision_index}"
+            in_force = "no command is in force" if latest is None else f"decision {latest}'s command is in force"
+            if output.token_ids is not None:
+                if (decision.replan_reason is None) != (latest is None):
+                    raise ValueError(
+                        f"{where} samples a span with replan_reason {decision.replan_reason!r} where {in_force}: a "
+                        "span sampled while a command is in force names why it ended that command, and no other does"
+                    )
+                latest = decision.decision_index if output.command is not None else None
+            elif decision.command_from is None and latest is not None and output.flow_trace is not None:
+                raise ValueError(
+                    f"{where} samples a path but no span and names no command in command_from, where {in_force}: "
+                    "a decision carrying the command names the decision that sampled it"
+                )
+            elif decision.command_from is not None and decision.command_from != latest:
+                raise ValueError(
+                    f"{where} re-encodes the command of decision {decision.command_from}, where {in_force}: a "
+                    "decision carries the latest command an earlier decision sampled"
                 )
 
     def _check_feedback(self, owner: str) -> None:

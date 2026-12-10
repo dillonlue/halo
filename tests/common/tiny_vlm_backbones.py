@@ -4,6 +4,7 @@ them, the assistant spans its template writes, and LIBERO decisions to render th
 
 import copy
 import functools
+import math
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,7 @@ from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.libero_policy import build_libero_payload
+from halo.robotics.policies.libero_tool_commands import LIBERO_ROBOT_TOOLS
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS
@@ -133,6 +135,48 @@ def save_tiny_vlm_flow_expert(root: Path, model_type: str = "qwen3_5") -> Path:
     policy = FlowExpertPolicy(tiny_flow_expert_config(chunk_size=4, action_dim=LIBERO_ACTION_DIM), backbone, adapter)
     policy.backbone.requires_grad_(False)
     return save_vlm_flow_expert(policy, expert_dir, backbone_name=str(backbone_dir), backbone_revision=None)
+
+
+def save_tiny_command_flow_expert(root: Path, model_type: str = "qwen3_5", **expert) -> Path:
+    """A tiny command flow expert over the frozen fp32 backbone :func:`save_tiny_vlm_backbone` saves in
+    ``root/backbone``, as the ``vlm_command`` family builds one: ``LIBERO_ROBOT_TOOLS`` listed, a feedback line, the
+    LIBERO span bound and the family's command budget; ``expert`` sets the expert config's fields. Saved by its
+    family's record into ``root/expert`` with the backbone named by its directory."""
+    backbone_dir, expert_dir = save_tiny_vlm_backbone(root / "backbone", model_type), root / "expert"
+    backbone = tiny_vlm_backbone(model_type)
+    adapter = CommandConditioningAdapter(
+        backbone.config,
+        AutoProcessor.from_pretrained(backbone_dir),
+        LIBERO_FLOW_PROMPT,
+        proprio_bounds=LIBERO_STATE_BOUNDS,
+        action_bounds=LIBERO_ACTION_BOUNDS,
+        tools=LIBERO_ROBOT_TOOLS,
+        show_feedback=True,
+    )
+    config = tiny_flow_expert_config(
+        CommandFlowExpertConfig, **{"chunk_size": 4, "action_dim": LIBERO_ACTION_DIM, **expert}
+    )
+    policy = CommandFlowExpertPolicy(config, backbone, adapter)
+    policy.backbone.requires_grad_(False)
+    return save_vlm_flow_expert(policy, expert_dir, backbone_name=str(backbone_dir), backbone_revision=None)
+
+
+def force_command_span(policy: CommandFlowExpertPolicy, span: list[int], temperature: float) -> None:
+    """Raises the logit of ``span[j]`` at span slot ``j`` of every forward that projects the span's logits, so a draw
+    at ``temperature`` writes ``span`` with probability about ``1 - exp(-20)`` per token, and leaves every forward
+    that projects fewer positions as it is."""
+    head = policy.backbone.get_output_embeddings()
+    slots, ids = torch.arange(len(span)), torch.tensor(span)
+    raised = temperature * (math.log(head.out_features) + 20)
+
+    def raise_span(_module, _args, logits: torch.Tensor) -> torch.Tensor:
+        if logits.shape[1] != policy.adapter.max_span_tokens:
+            return logits
+        logits = logits.clone()
+        logits[:, slots, ids] += raised
+        return logits
+
+    head.register_forward_hook(raise_span)
 
 
 def tiny_vlm_adapter(model_type: str, backbone: PreTrainedModel) -> VlmConditioningAdapter:

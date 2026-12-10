@@ -3,9 +3,10 @@ turn rendered with the tool schema and a feedback line, the assistant span (reas
 end of turn) appended as given ids, and one forward that gives the expert's features over prompt and span and the
 logits predicting each span token over the ids a span may hold."""
 
+import json
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 import torch
@@ -22,16 +23,14 @@ from halo.robotics.policies.flow_expert.conditioning import (
     CommandConditioningAdapterBase,
     CommandFlowConditioning,
 )
+from halo.robotics.policies.libero_tool_commands import LIBERO_TOOL_COMMAND_MAX_TOKENS
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.vlm_conditioning.adapter import PROPRIO_INPUT, FlowChatPrompt, VlmConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.families import require_vlm_conditioning_family
 
-# The tokens a sampled span may take, its terminator included: #111's label checker measures the longest LIBERO tool
-# command with its reasoning at 110 tokens on Neso-4B and 87 on Ministral 3.
-MAX_COMMAND_SPAN_TOKENS = 112
 # The tokens every decision is padded to, span included, by family: the longest LIBERO-Object or LIBERO-Spatial
 # instruction under LIBERO_FLOW_PROMPT with ROBOT_TOOLS, the longest rule feedback and a state of -12.3456 in every
-# value renders to 796 for Ministral 3 and 908 for Qwen3.5, which MAX_COMMAND_SPAN_TOKENS takes to 908 and 1020.
+# value renders to 796 for Ministral 3 and 908 for Qwen3.5, which LIBERO_TOOL_COMMAND_MAX_TOKENS takes to 908 and 1020.
 COMMAND_FLOW_TOKEN_BUDGETS: Mapping[str, int] = MappingProxyType({"mistral3": 912, "qwen3_5": 1024})
 # The feedback line of a decision shown no correction.
 NO_FEEDBACK = "none."
@@ -45,8 +44,11 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
     sampler's softmax runs over the rest. ``tools``, when given, is the tool schema the chat
     template lists, and ``show_feedback`` ends every user turn with a feedback line, ``Feedback: none.`` for a
     decision shown no correction; with neither, a prompt renders as the base adapter renders it. A span holds at most
-    ``max_span_tokens`` tokens, and every row is right-padded to ``max_length``, the family's
-    :data:`COMMAND_FLOW_TOKEN_BUDGETS` entry unless given, so every forward of a sampler has one shape."""
+    ``max_span_tokens`` tokens, a LIBERO command's bound unless given, and every row is right-padded to ``max_length``,
+    the family's :data:`COMMAND_FLOW_TOKEN_BUDGETS` entry unless given, so every forward of a sampler has one shape.
+    Its record adds the tool schema, the feedback line, the span bound and the terminator."""
+
+    record_format = "halo-vlm-command-flow/1"
 
     def __init__(
         self,
@@ -58,7 +60,7 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
         action_bounds: BoundsQ99,
         tools: Sequence[Mapping[str, Any]] | None = None,
         show_feedback: bool = False,
-        max_span_tokens: int = MAX_COMMAND_SPAN_TOKENS,
+        max_span_tokens: int = LIBERO_TOOL_COMMAND_MAX_TOKENS,
         max_length: int | None = None,
     ):
         # Raises for a model type no family covers, before the budget table is read.
@@ -98,6 +100,22 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
         self.tools = None if tools is None else tuple(tools)
         self.show_feedback = show_feedback
         self.max_span_tokens = max_span_tokens
+
+    @classmethod
+    def from_record(
+        cls, config: PretrainedConfig, processor: ProcessorMixin, record: Mapping[str, Any], **settings: Any
+    ) -> Self:
+        """The base adapter's rebuild with the record's tool schema, read back in its own key order, feedback line and
+        span bound."""
+        return super().from_record(
+            config,
+            processor,
+            record,
+            tools=None if record["tools"] is None else json.loads(record["tools"]),
+            show_feedback=record["show_feedback"],
+            max_span_tokens=record["max_span_tokens"],
+            **settings,
+        )
 
     @property
     def observation_inputs(self) -> frozenset[str]:
@@ -207,12 +225,14 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
 
     def to_json_dict(self) -> dict[str, Any]:
         """The base adapter's record with the probe decision rendered as this adapter renders it, tools and feedback
-        line included, and the tool schema, whether the feedback line shows, the span bound and the terminator."""
+        line included, and the tool schema as JSON text, whether the feedback line shows, the span bound and the
+        terminator. The schema is text because a chat template's ``tojson`` writes its keys in their own order, which
+        a record stored with sorted keys would lose."""
         probe = self._render_probe(feedback=NO_FEEDBACK if self.show_feedback else None, tools=self.tools)
         return {
             **super().to_json_dict(),
             "rendered_prompt_sha256": sha256_hex(probe.encode()),
-            "tools": None if self.tools is None else list(self.tools),
+            "tools": None if self.tools is None else json.dumps(list(self.tools)),
             "show_feedback": self.show_feedback,
             "max_span_tokens": self.max_span_tokens,
             "span_terminator": self.processor.tokenizer.eos_token,

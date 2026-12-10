@@ -5,12 +5,14 @@ Runs on the simulator a frozen ``--cohort`` was frozen against, or the one servi
 ``--task`` episodes: halo-robocasa for RoboCasa's splits, halo-libero for LIBERO's suites. Launches ``--sim-workers``
 of its servers with ``--sim-python`` (the simulator environment's interpreter), loads the policy's binding to that
 simulator on ``--device`` (chat and GEM-4 on RoboCasa; SmolVLA, saved flow experts and GEM-4's LIBERO releases on
-LIBERO), and writes each episode to ``--store``. Prints one JSON line per episode and a summary with success and throughput."""
+LIBERO), and writes each episode to ``--store``. Prints one JSON line per episode and a summary with success and throughput,
+and for a command flow expert how often its spans parse and how long its commands run."""
 
 import argparse
 import asyncio
 import json
 import time
+from collections import Counter
 from pathlib import Path
 from typing import get_args
 
@@ -27,12 +29,13 @@ from halo.robotics.feedback.feedback_workers import (
 from halo.robotics.frames import FrameOrientation
 from halo.robotics.libero import LIBERO_CAMERAS, LIBERO_FRAME_ORIENTATION, LIBERO_SCENE_CAMERA
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion
+from halo.robotics.policies.flow_expert.checkpoints import read_flow_expert_record
 from halo.robotics.policies.gem4.checkpoints import is_gem4_release, resolve_native_libero_release
 from halo.robotics.policies.gem4.libero import Gem4LiberoPolicy
 from halo.robotics.policies.gem4.native_libero import GEM4_LIBERO_CAMERA_FOR, Gem4NativeLiberoPolicy
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA, Gem4RobotPolicy
-from halo.robotics.policies.libero_flow_families import resolve_libero_flow_family
+from halo.robotics.policies.libero_flow_families import is_command_flow_family, resolve_libero_flow_family
 from halo.robotics.policies.policy_base import RobotPolicyBase
 from halo.robotics.policies.smolvla.libero import SmolVLALiberoPolicy
 from halo.robotics.policies.smolvla.release import get_native_num_steps, resolve_smolvla_checkpoint
@@ -45,20 +48,29 @@ from halo.robotics.rollouts.policy_loading import (
     load_gem4_libero_policy,
     load_gem4_native_libero_policy,
     load_gem4_policy,
+    load_libero_command_flow_expert,
     load_libero_flow_expert,
     load_smolvla_libero_policy,
     read_gem4_bounds,
     resolve_chat_prompt_version,
     write_gem4_bounds,
 )
-from halo.robotics.rollouts.policy_workers import FLOW_SCHEDULE_SAMPLING, build_flow_sampling, resolve_flow_schedule
+from halo.robotics.rollouts.policy_workers import (
+    COMMAND_SAMPLING,
+    FLOW_SCHEDULE_SAMPLING,
+    build_command_flow_sampling,
+    build_flow_sampling,
+    resolve_command_flow_sampling,
+    resolve_flow_schedule,
+)
 from halo.robotics.schema import EpisodeSpec
 from halo.robotics.simulation.backend import SimulatorBackend
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool, build_simulator_pool
 from scripts.cli_arguments import SIMULATOR_BACKENDS, add_flow_schedule_args, resolve_flow_schedule_args
 
-# The flow-matching policies, each on native LIBERO: SmolVLA's release, and a saved expert of any LIBERO flow family.
-_LIBERO_FLOW_POLICIES = ("smolvla", "flow_expert")
+# The flow-matching policies, each on native LIBERO: SmolVLA's release, a saved expert of any LIBERO flow family whose
+# decisions sample no command, and one of a family whose decisions write a command span first.
+_LIBERO_FLOW_POLICIES = ("smolvla", "flow_expert", "command_flow_expert")
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -70,7 +82,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--model",
         required=True,
         help="Hub id or checkpoint directory (GEM-4: release dir or checkpoint; SmolVLA: the release or a saved "
-        "policy; flow_expert: the directory a LIBERO flow family saved the expert to)",
+        "policy; flow_expert and command_flow_expert: the directory a LIBERO flow family saved the expert to)",
     )
     parser.add_argument("--revision", default=None, help="Hub revision of --model")
     parser.add_argument(
@@ -180,6 +192,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     add_flow_schedule_args(parser)
     parser.add_argument(
+        "--command-temperature",
+        type=float,
+        default=None,
+        help="command_flow_expert: temperature its command spans are drawn at from the full softmax (default 1.0)",
+    )
+    parser.add_argument(
+        "--command-max-tokens",
+        type=int,
+        default=None,
+        help="command_flow_expert: tokens a command span may take, its terminator included (default: the span bound "
+        "the expert's record holds)",
+    )
+    parser.add_argument(
         "--max-new-tokens",
         type=int,
         default=512,
@@ -223,13 +248,21 @@ def _resolve_policy_class(args: argparse.Namespace, backend: SimulatorBackend) -
     """The class binding the flags' policy to ``backend``, known before any model loads; ``_load_policy`` builds that
     class. Of the policy's bindings it is the one emitting the action vector ``backend`` executes: chat's on RoboCasa,
     SmolVLA's and a saved flow expert's (its family's, read from its record) on LIBERO, and GEM-4's on either, natively
-    on LIBERO and through ``--gem4-adapter`` on RoboCasa. Exits for a policy with no binding there, and for
-    ``--gem4-adapter`` on LIBERO."""
-    if args.policy == "flow_expert":
+    on LIBERO and through ``--gem4-adapter`` on RoboCasa. Exits for a policy with no binding there, for
+    ``--gem4-adapter`` on LIBERO, and for a saved expert whose family samples a command under ``--policy flow_expert``
+    or none under ``--policy command_flow_expert``."""
+    if args.policy in ("flow_expert", "command_flow_expert"):
         try:
-            bindings = (resolve_libero_flow_family(args.model).binding_class,)
+            family = resolve_libero_flow_family(args.model)
         except ValueError as error:
-            raise SystemExit(f"--policy flow_expert --model {args.model}: {error}") from None
+            raise SystemExit(f"--policy {args.policy} --model {args.model}: {error}") from None
+        if is_command_flow_family(family) != (args.policy == "command_flow_expert"):
+            other = "flow_expert" if args.policy == "command_flow_expert" else "command_flow_expert"
+            raise SystemExit(
+                f"--model {args.model} holds a {family.name!r} expert, whose decisions sample "
+                f"{'a command span and ' if is_command_flow_family(family) else ''}a flow path: give --policy {other}"
+            )
+        bindings = (family.binding_class,)
     else:
         gem4_on_robocasa = Gem4LiberoPolicy if args.gem4_adapter == "libero" else Gem4RobotPolicy
         bindings = {
@@ -303,6 +336,15 @@ def _load_policy(
             store.tensors,
             device=args.device,
             revision=args.revision,
+            policy_version=args.policy_version,
+            seed=args.seed,
+        )
+    if args.policy == "command_flow_expert":
+        return load_libero_command_flow_expert(
+            args.model,
+            store.images,
+            store.tensors,
+            device=args.device,
             policy_version=args.policy_version,
             seed=args.seed,
         )
@@ -454,9 +496,17 @@ def _reject_gem4_flags(
 
 
 def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> None:
-    """Raises, before any model loads, for a flow schedule given to a chat or GEM-4 policy, and for what a flow
-    policy's run cannot honour: GEM-4's bounds, a temperature, no --seed, a --revision of a saved flow expert, whose
-    record names its backbone's, and an episode that does not render a LIBERO camera."""
+    """Raises, before any model loads, for a flow schedule given to a chat or GEM-4 policy, span settings given to
+    another policy than a command flow expert, and what a flow policy's run cannot honour: GEM-4's bounds, a
+    temperature, no --seed, a --revision of a saved flow expert, whose record names its backbone's, and an episode that
+    does not render a LIBERO camera."""
+    if args.policy != "command_flow_expert" and (
+        args.command_temperature is not None or args.command_max_tokens is not None
+    ):
+        raise SystemExit(
+            "--command-temperature and --command-max-tokens set how a command flow expert draws its spans; give "
+            "--policy command_flow_expert"
+        )
     if args.policy not in _LIBERO_FLOW_POLICIES:
         if any(value is not None for value in (args.flow_schedule, args.flow_scale, args.flow_steps)):
             raise SystemExit(
@@ -469,8 +519,10 @@ def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> No
             f"--policy {args.policy} draws its noise from --seed; give each collection its own, since two collections "
             "of one cohort under one seed draw from one noise stream"
         )
-    if args.policy == "flow_expert" and args.revision is not None:
-        raise SystemExit("--policy flow_expert loads the backbone revision its expert's record names; drop --revision")
+    if args.policy != "smolvla" and args.revision is not None:
+        raise SystemExit(
+            f"--policy {args.policy} loads the backbone revision its expert's record names; drop --revision"
+        )
     given = [
         flag
         for flag, value in (
@@ -517,13 +569,29 @@ def _native_num_steps(args: argparse.Namespace) -> int | None:
         raise SystemExit(f"--model {args.model}: {error}") from None
 
 
+def _record_span_bound(args: argparse.Namespace) -> int:
+    """The span bound the command flow expert's record holds, read before any model loads."""
+    return read_flow_expert_record(args.model, resolve_libero_flow_family(args.model).record_format)["max_span_tokens"]
+
+
+def _command_settings(args: argparse.Namespace) -> dict:
+    """A command flow expert's span settings as the flags name them: --command-temperature, 1.0 by default, and
+    --command-max-tokens, by default the span bound the expert's record holds."""
+    return {
+        "temperature": 1.0 if args.command_temperature is None else args.command_temperature,
+        "max_tokens": _record_span_bound(args) if args.command_max_tokens is None else args.command_max_tokens,
+    }
+
+
 def _flags_sampling(args: argparse.Namespace) -> dict:
-    """The sampling settings the flags name without a cohort: a flow policy's schedule, which it must be given, or
-    another policy's temperature, by default RolloutSettings'."""
+    """The sampling settings the flags name without a cohort: a flow policy's schedule, which it must be given, with a
+    command flow expert's span settings, or another policy's temperature, by default RolloutSettings'."""
     if args.policy in _LIBERO_FLOW_POLICIES:
         schedule = resolve_flow_schedule_args(args, _native_num_steps(args))
         if schedule is None:
             raise SystemExit(f"--policy {args.policy} samples under --flow-schedule; give it")
+        if args.policy == "command_flow_expert":
+            return build_command_flow_sampling(schedule, **_command_settings(args))
         return build_flow_sampling(schedule)
     sampling = dict(RolloutSettings().sampling) if args.temperature is None else {"temperature": args.temperature}
     if args.gem4_action_std is not None:
@@ -532,9 +600,10 @@ def _flags_sampling(args: argparse.Namespace) -> dict:
 
 
 def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None) -> RolloutSettings:
-    """The cohort's settings, refusing a flag that asks for others; without a cohort, the flags'. Exits when the
-    sampling settings do not fit the policy: a flow policy samples under a Flow-SDE schedule alone, and no other
-    policy under one."""
+    """The cohort's settings, refusing a flag that asks for others; without a cohort, the flags'. A command flow
+    expert takes the flags' span settings beside a cohort that freezes none. Exits when the sampling settings do not
+    fit the policy: a flow policy samples under a Flow-SDE schedule alone, a command flow expert with its span
+    settings, and no other policy under one."""
     if cohort is None:
         sampling = _flags_sampling(args)
         executed_steps = args.executed_steps
@@ -550,6 +619,12 @@ def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None)
                 frozen.sampling.get(FLOW_SCHEDULE_SAMPLING),
             ),
         }
+        if COMMAND_SAMPLING in frozen.sampling:
+            asked["--command-temperature"] = (
+                args.command_temperature,
+                frozen.sampling[COMMAND_SAMPLING]["temperature"],
+            )
+            asked["--command-max-tokens"] = (args.command_max_tokens, frozen.sampling[COMMAND_SAMPLING]["max_tokens"])
         conflicts = [f"{flag} {given}" for flag, (given, kept) in asked.items() if given is not None and given != kept]
         if conflicts:
             raise SystemExit(
@@ -557,11 +632,21 @@ def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None)
                 "flag, or freeze another cohort with those settings."
             )
         sampling, executed_steps = dict(frozen.sampling), frozen.executed_steps
+        if args.policy == "command_flow_expert" and COMMAND_SAMPLING not in sampling:
+            sampling[COMMAND_SAMPLING] = _command_settings(args)
     if args.policy in _LIBERO_FLOW_POLICIES:
+        resolve = resolve_command_flow_sampling if args.policy == "command_flow_expert" else resolve_flow_schedule
         try:
-            resolve_flow_schedule(sampling)
+            resolve(sampling)
         except ValueError as error:
             raise SystemExit(f"--policy {args.policy} cannot sample with {sampling}: {error}") from None
+        if args.policy == "command_flow_expert":
+            asked, bound = sampling[COMMAND_SAMPLING]["max_tokens"], _record_span_bound(args)
+            if asked > bound:
+                raise SystemExit(
+                    f"--policy command_flow_expert draws spans of at most {asked} tokens, past the {bound} its "
+                    "expert's record bounds every span at: give --command-max-tokens up to that"
+                )
         if executed_steps is None:
             raise SystemExit(
                 f"--policy {args.policy} runs a chunk's first --executed-steps actions; give them, or a cohort that "
@@ -650,6 +735,22 @@ async def _collect(
             await worker.close()
 
 
+def _command_summary(trajectories: list) -> dict:
+    """How a command flow expert's commands went: the share of its sampled spans that parsed to a command, the parsed
+    commands per episode, the chunks each ran, its own and those carrying it, and how often each re-plan reason ended
+    one."""
+    decisions = [decision for trajectory in trajectories for decision in trajectory.decisions]
+    spans = [decision for decision in decisions if decision.output.token_ids is not None]
+    commands = sum(decision.output.command is not None for decision in spans)
+    carried = sum(decision.command_from is not None for decision in decisions)
+    return {
+        "command_valid_rate": commands / len(spans) if spans else None,
+        "commands_per_episode": commands / len(trajectories),
+        "chunks_per_command": (commands + carried) / commands if commands else None,
+        "replan_reasons": dict(Counter(decision.replan_reason for decision in spans if decision.replan_reason)),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     cohort = None if args.cohort is None else read_cohort(args.cohort)
@@ -697,6 +798,7 @@ def main(argv: list[str] | None = None) -> int:
         "feedback": args.feedback,
         "feedback_events": sum(len(t.feedback) for t in trajectories),
         "embodiment_adapter": policy.embodiment_adapter,
+        **(_command_summary(trajectories) if args.policy == "command_flow_expert" else {}),
     }
     print(json.dumps(summary), flush=True)
     return 0

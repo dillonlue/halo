@@ -1,7 +1,7 @@
 """Policy plus inference worker for each supported model, from a Hub id or a checkpoint directory: Qwen3.5 and
 Ministral 3 as chat policies, GEM-4-VLA from its release (grown by RoboCasa's domain), a fine-tuned checkpoint, or a
-LIBERO release run as trained on native LIBERO or through the LIBERO adapter, and SmolVLA and the VLM flow experts on
-native LIBERO."""
+LIBERO release run as trained on native LIBERO or through the LIBERO adapter, and SmolVLA and the VLM flow experts,
+command-writing ones among them, on native LIBERO."""
 
 import functools
 import json
@@ -29,7 +29,7 @@ from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, bu
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints
 from halo.robotics.policies.gem4.release import LiberoRelease, load_release, read_release_meta
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
-from halo.robotics.policies.libero_flow_families import resolve_libero_flow_family
+from halo.robotics.policies.libero_flow_families import is_command_flow_family, resolve_libero_flow_family
 from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.smolvla.libero import (
@@ -41,7 +41,12 @@ from halo.robotics.policies.smolvla.libero import (
 from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint, load_smolvla_tokenizer
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
-from halo.robotics.rollouts.policy_workers import ChatModelWorker, FlowModelWorker, Gem4ModelWorker
+from halo.robotics.rollouts.policy_workers import (
+    ChatModelWorker,
+    CommandFlowModelWorker,
+    FlowModelWorker,
+    Gem4ModelWorker,
+)
 
 # Written into a rollout store: the bounds its GEM-4 decisions were normalized with.
 GEM4_BOUNDS_FILE = "robocasa_bounds.json"
@@ -51,6 +56,9 @@ CHAT_PROMPT_RECORD_FILE = "robocasa_prompt.json"
 # batch up to 8, so waiting for the other episodes' simulator steps, tens of milliseconds, costs less than a forward of
 # its own.
 FLOW_BATCH_WINDOW_S = 0.1
+# The rows of a command flow worker's forwards, the micro-batch its update scores them at: fewer than a frozen-backbone
+# expert's 8, as that update also holds the backbone's activations for its backward.
+COMMAND_FLOW_MAX_BATCH = 4
 
 
 def resolve_chat_prompt_version(model_name: str, requested: ChatPromptVersion | None) -> ChatPromptVersion:
@@ -304,11 +312,54 @@ def load_libero_flow_expert(
     ``max_batch`` rows, which each rollout records with the rest of the family's numerics, and draws its noise from
     ``seed``."""
     family = resolve_libero_flow_family(expert)
+    if is_command_flow_family(family):
+        raise ValueError(
+            f"{expert} holds a {family.name!r} expert, whose decisions sample a command span before the flow: load it "
+            "with load_libero_command_flow_expert"
+        )
     model, checkpoint_dir = family.load(expert, device=device)
     policy = family.binding(expert, model, checkpoint_dir, images, tensors)
     worker = FlowModelWorker(
         model,
         family.observations(model, device=device),
+        latent_shape=policy.latent_shape,
+        describe_numerics=functools.partial(family.numerics, model),
+        policy_version=policy_version,
+        seed=seed,
+        max_batch=max_batch,
+        batch_window_s=FLOW_BATCH_WINDOW_S,
+    )
+    return policy, worker
+
+
+def load_libero_command_flow_expert(
+    expert: str | Path,
+    images: ImageStore,
+    tensors: TensorStore,
+    *,
+    device: str,
+    policy_version: int = 0,
+    max_batch: int = COMMAND_FLOW_MAX_BATCH,
+    seed: int = 0,
+) -> tuple[LiberoFlowPolicyBase, CommandFlowModelWorker]:
+    """A saved command flow expert on native LIBERO, from the directory its family saved it to and over the backbone
+    its record names. The binding records each decision's span and path, the path in ``tensors``, with the
+    fingerprints of the files it loaded. The worker builds every forward's inputs as the family's training collator
+    does, on ``max_batch`` rows, which each rollout records with the rest of the family's numerics, reads each span in
+    the family's tool-call syntax and draws its tokens and noise from ``seed``. Raises for an expert of a family whose
+    decisions sample no command."""
+    family = resolve_libero_flow_family(expert)
+    if not is_command_flow_family(family):
+        raise ValueError(
+            f"{expert} holds a {family.name!r} expert, which samples no command span: load it with "
+            "load_libero_flow_expert"
+        )
+    model, checkpoint_dir = family.load(expert, device=device)
+    policy = family.binding(expert, model, checkpoint_dir, images, tensors)
+    worker = CommandFlowModelWorker(
+        model,
+        family.observations(model, device=device),
+        tool_call_syntax=TOOL_CALL_SYNTAXES[model.adapter.model_type],
         latent_shape=policy.latent_shape,
         describe_numerics=functools.partial(family.numerics, model),
         policy_version=policy_version,

@@ -17,6 +17,7 @@ from halo.checkpoint.hub_layout import revert_to_load_layout
 from halo.distributed.fsdp import reshard_fsdp2_modules
 from halo.model_loading.dtype import cast_parameters_to_run_dtype
 from halo.model_loading.finalization import finalize_loaded_model
+from halo.robotics.artifacts import file_sha256
 from halo.robotics.policies.fingerprints import weights_fingerprint
 from halo.robotics.policies.flow_expert.checkpoints import (
     differing_record_keys,
@@ -25,21 +26,23 @@ from halo.robotics.policies.flow_expert.checkpoints import (
     read_flow_expert_record,
     save_flow_expert,
 )
-from halo.robotics.policies.flow_expert.conditioning import CommandConditioningAdapterBase
-from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
-from halo.robotics.policies.normalization import BoundsQ99
-from halo.robotics.policies.vlm_conditioning.adapter import FlowChatPrompt, VlmConditioningAdapter
+from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
+from halo.robotics.policies.vlm_conditioning.commands import CommandConditioningAdapter
 from halo.runtime.consensus import barrier_on_exit
 from halo.runtime.dtensor import gather_full_tensors
 from halo.runtime.filesystem import is_fs_save_rank
 
-# Bumped when the conditioning record changes meaning, so an older record is refused instead of misread.
-CONDITIONING_FORMAT = "halo-vlm-flow-expert/3"
+# The record formats of an expert over each adapter.
+CONDITIONING_FORMAT = VlmConditioningAdapter.record_format
+COMMAND_CONDITIONING_FORMAT = CommandConditioningAdapter.record_format
 # The directory inside a saved expert that holds the backbone saved with it; its record names it by this relative path.
 SAVED_BACKBONE_DIR = "backbone"
+# The record entry of an expert saved with its backbone holding the sha256 of the backbone's weights file: the weights
+# fingerprint rounds to bf16, so it cannot tell an fp32 step below a bf16 rounding step from none.
+BACKBONE_FILE_SHA256 = "backbone_file_sha256"
 # The record entries of an expert saved with its backbone, which no loaded backbone or processor can rebuild.
-_SAVED_BACKBONE_KEYS = ("processor", "derived_from")
+_SAVED_BACKBONE_KEYS = ("processor", "derived_from", BACKBONE_FILE_SHA256)
 
 
 def has_saved_backbone(record: Mapping[str, Any]) -> bool:
@@ -131,16 +134,11 @@ def save_vlm_flow_expert(
     ``backbone_name`` at ``backbone_revision`` is the release the backbone was loaded from or, once trained, derives
     from. Without ``derived_from`` the backbone is the one that release loads, and the record names it there. With it,
     from :func:`build_derived_from`, the backbone is saved with the expert: its weights are first written into
-    :data:`SAVED_BACKBONE_DIR`, which the record names, and the record adds ``derived_from`` and, as the processor's
-    source, the release. Raises for another adapter, a command adapter's among them."""
+    :data:`SAVED_BACKBONE_DIR`, which the record names, and the record adds ``derived_from``, as the processor's
+    source the release, and the weights file's sha256 as :data:`BACKBONE_FILE_SHA256`. The record's ``format`` is the
+    adapter's ``record_format``. Raises for another adapter."""
     if not isinstance(policy.adapter, VlmConditioningAdapter):
         raise ValueError(f"save_vlm_flow_expert saves a VlmConditioningAdapter's expert, got {type(policy.adapter)}")
-    if isinstance(policy.adapter, CommandConditioningAdapterBase):
-        raise ValueError(
-            f"save_vlm_flow_expert writes the {CONDITIONING_FORMAT} record, which holds no tool schema, feedback line "
-            "or span bound, so it would load a command expert as a plain one; a command expert has no save path "
-            "until #114 adds its record"
-        )
     directory = Path(directory)
     source, lineage = (backbone_name, backbone_revision), {}
     if derived_from is not None:
@@ -150,11 +148,14 @@ def save_vlm_flow_expert(
             "processor": {"name": backbone_name, "revision": backbone_revision},
             "derived_from": dict(derived_from),
         }
+        # Only the save rank writes the record, so only it reads the file back.
+        if is_fs_save_rank():
+            lineage[BACKBONE_FILE_SHA256] = file_sha256(directory / SAVED_BACKBONE_DIR / SAFETENSORS_WEIGHTS_FILE)
     return save_flow_expert(
         policy,
         directory,
         lambda: {
-            "format": CONDITIONING_FORMAT,
+            "format": policy.adapter.record_format,
             **policy.adapter.to_json_dict(),
             "backbone": _backbone_record(policy.backbone, *source),
             "flow_heads_dtype": flow_heads_dtype(policy),
@@ -184,27 +185,44 @@ def load_vlm_backbone(
     return backbone, AutoProcessor.from_pretrained(processor_name, revision=processor_revision)
 
 
+def verify_saved_backbone_file(directory: str | Path, record: Mapping[str, Any]) -> None:
+    """Raises, naming the file, when the backbone weights file saved in ``directory`` does not hash to the
+    :data:`BACKBONE_FILE_SHA256` its expert's ``record`` holds, or when the record holds none."""
+    path = Path(directory) / SAVED_BACKBONE_DIR / SAFETENSORS_WEIGHTS_FILE
+    expected = record.get(BACKBONE_FILE_SHA256)
+    if expected is None:
+        raise ValueError(
+            f"{directory}'s record names no {BACKBONE_FILE_SHA256} for {path}, so nothing shows the file is the one "
+            "saved: save the expert again"
+        )
+    digest = file_sha256(path)
+    if digest != expected:
+        raise ValueError(
+            f"{path} hashes to {digest}, and its expert's record names {expected}: the backbone changed since the "
+            "save, by less than its bf16 weights fingerprint shows; load the expert as saved"
+        )
+
+
 def load_vlm_flow_expert(
-    directory: str | Path, backbone: PreTrainedModel, processor: ProcessorMixin
+    directory: str | Path,
+    backbone: PreTrainedModel,
+    processor: ProcessorMixin,
+    *,
+    adapter_class: type[VlmConditioningAdapter] = VlmConditioningAdapter,
+    policy_class: type[FlowExpertPolicy] = FlowExpertPolicy,
 ) -> FlowExpertPolicy:
-    """The policy :func:`save_vlm_flow_expert` wrote, over ``backbone`` and ``processor``: the adapter takes the saved
-    bounds and prompt, and the expert and value head their saved dtype, on the backbone's device. Raises, naming the
-    keys, when the record is of another format, when the saved weights are not exactly the rebuilt policy's outside
-    the backbone, or when this backbone and processor would condition the expert otherwise than in training: other
-    weights, dtype or attention, another model type, family setting, read layer or width, another processor or
-    another rendering of a decision."""
-    record = read_flow_expert_record(directory, CONDITIONING_FORMAT)
+    """The ``policy_class`` :func:`save_vlm_flow_expert` wrote, over ``backbone`` and ``processor``: the
+    ``adapter_class`` rebuilt from its record (``from_record``), and the expert and value head at their saved dtype,
+    on the backbone's device. Raises, naming the keys, when the record is not of the adapter's ``record_format``, when
+    the saved weights are not exactly the rebuilt policy's outside the backbone, or when this backbone and processor
+    would condition the expert otherwise than in training: other weights, dtype or attention, another model type,
+    family setting, read layer or width, another processor or another rendering of a decision. A backbone saved with
+    the expert is verified against its file's sha256 (:func:`verify_saved_backbone_file`) by whoever loads it."""
+    record = read_flow_expert_record(directory, adapter_class.record_format)
     saved = record["backbone"]
-    adapter = VlmConditioningAdapter(
-        backbone.config,
-        processor,
-        FlowChatPrompt.from_json_dict(record["prompt"]),
-        proprio_bounds=BoundsQ99.from_stats_block(record["proprio_bounds"]),
-        action_bounds=BoundsQ99.from_stats_block(record["action_bounds"]),
-        max_length=record["max_length"],
-    )
+    adapter = adapter_class.from_record(backbone.config, processor, record)
     rebuilt = {
-        "format": CONDITIONING_FORMAT,
+        "format": adapter.record_format,
         **adapter.to_json_dict(),
         "backbone": _backbone_record(backbone, saved["name"], saved["revision"]),
         "flow_heads_dtype": record["flow_heads_dtype"],
@@ -218,5 +236,5 @@ def load_vlm_flow_expert(
             f"than it trained, in {differing}: load {name}@{revision} with the weights it was saved over, at "
             f"{saved['dtype']} under {saved['attn_implementation']}, and its processor"
         )
-    policy = FlowExpertPolicy(FlowExpertConfig.from_pretrained(directory), backbone, adapter)
+    policy = policy_class(policy_class.config_class.from_pretrained(directory), backbone, adapter)
     return load_flow_heads(policy, directory, getattr(torch, record["flow_heads_dtype"]))

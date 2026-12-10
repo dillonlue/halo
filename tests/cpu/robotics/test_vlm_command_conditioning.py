@@ -20,13 +20,9 @@ from halo.robotics.policies.flow_expert.conditioning import SPAN_IDS_INPUT, SPAN
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.objective import flow_matching_loss
 from halo.robotics.policies.libero_policy import read_libero_frames
+from halo.robotics.policies.libero_tool_commands import LIBERO_TOOL_COMMAND_MAX_TOKENS
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS
-from halo.robotics.policies.vlm_conditioning.checkpoints import save_vlm_flow_expert
-from halo.robotics.policies.vlm_conditioning.commands import (
-    COMMAND_FLOW_TOKEN_BUDGETS,
-    MAX_COMMAND_SPAN_TOKENS,
-    NO_FEEDBACK,
-)
+from halo.robotics.policies.vlm_conditioning.commands import COMMAND_FLOW_TOKEN_BUDGETS, NO_FEEDBACK
 from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
 from halo.robotics.policies.vlm_conditioning.libero import LIBERO_FLOW_TOKEN_BUDGETS, build_libero_flow_observations
 from tests.common.tiny_vlm_backbones import (
@@ -222,9 +218,9 @@ def test_the_prompt_lists_the_tools_and_ends_the_user_turn_at_the_feedback_line(
 
 def test_the_tools_prompt_with_the_longest_feedback_leaves_room_for_the_span_bound(model_type):
     """The longest instruction under the robot tools, with the longest rule feedback and a state of -12.3456 in every
-    value, leaves MAX_COMMAND_SPAN_TOKENS positions in the family's budget; a budget one short refuses it."""
+    value, leaves LIBERO_TOOL_COMMAND_MAX_TOKENS positions in the family's budget; a budget one short refuses it."""
     backbone = tiny_vlm_backbone(model_type)
-    adapter = tiny_command_adapter(model_type, backbone, max_span_tokens=MAX_COMMAND_SPAN_TOKENS)
+    adapter = tiny_command_adapter(model_type, backbone, max_span_tokens=LIBERO_TOOL_COMMAND_MAX_TOKENS)
     side = LIBERO_FRAME_SIDE
     frames = {camera: np.zeros((2, side, side, 3), dtype=np.uint8) for camera in LIBERO_CAMERAS}
     states = torch.full((2, adapter.proprio_dim), -12.3456)
@@ -233,11 +229,14 @@ def test_the_tools_prompt_with_the_longest_feedback_leaves_room_for_the_span_bou
     budget = COMMAND_FLOW_TOKEN_BUDGETS[model_type]
     assert adapter.max_length == budget == observations["input_ids"].shape[1]
     longest = int(observations["attention_mask"].sum(dim=1).max())
-    assert longest + MAX_COMMAND_SPAN_TOKENS <= budget
+    assert longest + LIBERO_TOOL_COMMAND_MAX_TOKENS <= budget
     short = tiny_command_adapter(
-        model_type, backbone, max_span_tokens=MAX_COMMAND_SPAN_TOKENS, max_length=longest + MAX_COMMAND_SPAN_TOKENS - 1
+        model_type,
+        backbone,
+        max_span_tokens=LIBERO_TOOL_COMMAND_MAX_TOKENS,
+        max_length=longest + LIBERO_TOOL_COMMAND_MAX_TOKENS - 1,
     )
-    with pytest.raises(ValueError, match=f"leaves fewer than max_span_tokens {MAX_COMMAND_SPAN_TOKENS} "):
+    with pytest.raises(ValueError, match=f"leaves fewer than max_span_tokens {LIBERO_TOOL_COMMAND_MAX_TOKENS} "):
         short.build_observations(*decisions, feedback=list(RULE_FEEDBACK))
 
 
@@ -577,7 +576,7 @@ def test_a_span_never_holds_a_frame_placeholder_or_an_id_past_the_tokenizer(mode
             policy.adapter.with_spans(observations, ids, lengths, sampled=torch.ones(2, dtype=torch.bool))
 
 
-def test_malformed_spans_feedback_and_settings_raise(policy, model_type, images, tmp_path):
+def test_malformed_spans_feedback_and_settings_raise(policy, model_type, images):
     adapter = policy.adapter
     observations = _observations(adapter, images, libero_contexts(images, INSTRUCTIONS[:2]))
     ids, lengths = span_tensors(_spans(model_type)[:2], adapter.max_span_tokens)
@@ -611,9 +610,6 @@ def test_malformed_spans_feedback_and_settings_raise(policy, model_type, images,
         )
     with pytest.raises(ValueError, match="flow_loss_weight must be a finite number >= 0"):
         CommandFlowExpertConfig(flow_loss_weight=-1.0)
-    with pytest.raises(ValueError, match="a command expert has no save path until #114"):
-        save_vlm_flow_expert(policy, tmp_path / "expert", backbone_name="tiny", backbone_revision=None)
-    assert not (tmp_path / "expert").exists()
 
 
 if __name__ == "__main__":

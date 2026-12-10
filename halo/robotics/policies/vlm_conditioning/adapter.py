@@ -6,7 +6,7 @@ every image and text token handed to the flow expert beside the normalized state
 import inspect
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, ClassVar, Self
 
 import numpy as np
 import torch
@@ -117,7 +117,10 @@ class VlmConditioningAdapter(ConditioningAdapterBase):
     ``max_length``, when set, pads every row to that many tokens, so a forward's shape does not depend on its rows.
     ``proprio_bounds`` normalize the state, in the prompt's layout, into the expert's proprioception; ``action_bounds``
     map demonstrated actions to the expert's targets and back. The language-model head stays as loaded, and no text
-    is generated."""
+    is generated. ``record_format`` is the ``format`` of the record an expert over this adapter saves."""
+
+    # Bumped when the conditioning record changes meaning, so an older record is refused instead of misread.
+    record_format: ClassVar[str] = "halo-vlm-flow-expert/3"
 
     def __init__(
         self,
@@ -140,6 +143,22 @@ class VlmConditioningAdapter(ConditioningAdapterBase):
         self.proprio_bounds = proprio_bounds
         self.action_bounds = action_bounds
         self.max_length = max_length
+
+    @classmethod
+    def from_record(
+        cls, config: PretrainedConfig, processor: ProcessorMixin, record: Mapping[str, Any], **settings: Any
+    ) -> Self:
+        """The adapter over ``config`` and ``processor`` that a saved :meth:`to_json_dict` ``record`` describes: its
+        prompt, bounds and ``max_length``, with ``settings``, a subclass's own."""
+        return cls(
+            config,
+            processor,
+            FlowChatPrompt.from_json_dict(record["prompt"]),
+            proprio_bounds=BoundsQ99.from_stats_block(record["proprio_bounds"]),
+            action_bounds=BoundsQ99.from_stats_block(record["action_bounds"]),
+            max_length=record["max_length"],
+            **settings,
+        )
 
     @property
     def observation_inputs(self) -> frozenset[str]:

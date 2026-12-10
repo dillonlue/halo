@@ -6,22 +6,30 @@ import asyncio
 import base64
 import io
 import logging
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import torch
 from PIL import Image
 
+from halo.robotics.policies.chat_policy import ToolCallSyntax
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertPolicy
+from halo.robotics.policies.flow_expert.conditioning import SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT
 from halo.robotics.policies.gem4.processing import build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_numerics
+from halo.robotics.policies.libero_tool_commands import find_tool_command
 
 logger = logging.getLogger(__name__)
 
 # The one sampling setting of a flow-matching decision: its Flow-SDE schedule, as ``FlowSdeSchedule.to_json_dict``.
 FLOW_SCHEDULE_SAMPLING = "flow_schedule"
+# The sampling setting a command flow decision adds: how its span is drawn, as ``{"temperature", "max_tokens"}``.
+COMMAND_SAMPLING = "command"
 
 
 class PolicyWorkerBase(ABC):
@@ -284,6 +292,38 @@ def resolve_flow_schedule(sampling: Mapping[str, Any]) -> FlowSdeSchedule:
     return FlowSdeSchedule(**fields)
 
 
+def _denoised_answers(
+    model,
+    conditioning: Any,
+    schedule: FlowSdeSchedule,
+    generator: torch.Generator,
+    *,
+    latent_shape: tuple[int, ...],
+    batch: int,
+    answered: int,
+) -> list[dict[str, Any]]:
+    """The first ``answered`` rows of one Flow-SDE chain over ``conditioning``'s ``batch`` decisions, each row's initial
+    noise ``[*latent_shape]`` and its transition noise drawn from ``generator``: its decoded chunk, its path, the grid
+    and, under a stochastic schedule, each transition's log-density."""
+    noise = torch.randn((batch, *latent_shape), generator=generator, dtype=torch.float32, device=model.device)
+    trace = sample_flow_trace(lambda x, tau: model.velocity(x, tau, conditioning), schedule, noise, generator)
+    actions = model.decode_actions(trace.states[:, -1]).cpu().numpy()
+    states = trace.states.cpu().numpy()
+    log_densities = None if trace.log_densities is None else trace.log_densities.cpu().numpy()
+    return [
+        {
+            "actions": actions[row],
+            "flow_states": states[row],
+            "flow_times": trace.times.numpy(),
+            "flow_diffusion": trace.diffusion.numpy(),
+            "flow_log_densities": None if log_densities is None else log_densities[row],
+            "schedule_kind": schedule.kind,
+            "schedule_fingerprint": trace.schedule_fingerprint,
+        }
+        for row in range(answered)
+    ]
+
+
 class FlowModelWorker(PolicyWorkerBase):
     """A flow-matching policy (:class:`~halo.robotics.policies.flow_policy.FlowPolicy`) answering a batch of decisions
     in one denoising chain. ``build_observations(payloads)`` builds the observation tensors on the policy's device,
@@ -323,27 +363,161 @@ class FlowModelWorker(PolicyWorkerBase):
         # The batch shape rounds the bf16 velocity, so a recorded density holds only at the shape it was computed at.
         rows = payloads + [payloads[-1]] * (self.max_batch - len(payloads))
         conditioning = self.model.encode_observation(self.build_observations(rows))
-        noise = torch.randn(
-            (len(rows), *self.latent_shape),
-            generator=self.generator,
-            dtype=torch.float32,
-            device=self.model.device,
+        return _denoised_answers(
+            self.model,
+            conditioning,
+            schedule,
+            self.generator,
+            latent_shape=self.latent_shape,
+            batch=len(rows),
+            answered=len(payloads),
         )
-        trace = sample_flow_trace(
-            lambda x, tau: self.model.velocity(x, tau, conditioning), schedule, noise, self.generator
+
+
+@dataclass(frozen=True)
+class CommandFlowSampling:
+    """How a command flow decision samples: its span at ``temperature`` over at most ``max_tokens`` tokens, its path
+    under ``schedule``."""
+
+    schedule: FlowSdeSchedule
+    temperature: float
+    max_tokens: int
+
+
+def build_command_flow_sampling(schedule: FlowSdeSchedule, *, temperature: float, max_tokens: int) -> dict[str, Any]:
+    """The sampling settings a command flow rollout decides with and records: the Flow-SDE schedule its denoising
+    follows, and the temperature and token bound its spans are drawn at."""
+    return {
+        **build_flow_sampling(schedule),
+        COMMAND_SAMPLING: {"temperature": temperature, "max_tokens": max_tokens},
+    }
+
+
+def resolve_command_flow_sampling(sampling: Mapping[str, Any]) -> CommandFlowSampling:
+    """The schedule and span settings ``sampling`` names. Raises on settings holding anything but
+    :data:`FLOW_SCHEDULE_SAMPLING` and :data:`COMMAND_SAMPLING`, a stray ``temperature`` among them, on a command entry
+    holding anything but its temperature and token bound, such as ``top_k`` or ``top_p``, which would draw a span from
+    another distribution than the update scores, on a temperature that is not a positive finite number, on a bound
+    that is not an int from 1, and on a schedule :func:`resolve_flow_schedule` refuses."""
+    if set(sampling) != {FLOW_SCHEDULE_SAMPLING, COMMAND_SAMPLING}:
+        raise ValueError(
+            f"a command flow policy samples its span under {COMMAND_SAMPLING!r} and its path under "
+            f"{FLOW_SCHEDULE_SAMPLING!r}; these sampling settings hold {sorted(sampling)}. Sample with "
+            "build_command_flow_sampling"
         )
-        actions = self.model.decode_actions(trace.states[:, -1]).cpu().numpy()
-        states = trace.states.cpu().numpy()
-        log_densities = None if trace.log_densities is None else trace.log_densities.cpu().numpy()
-        return [
-            {
-                "actions": actions[row],
-                "flow_states": states[row],
-                "flow_times": trace.times.numpy(),
-                "flow_diffusion": trace.diffusion.numpy(),
-                "flow_log_densities": None if log_densities is None else log_densities[row],
-                "schedule_kind": schedule.kind,
-                "schedule_fingerprint": trace.schedule_fingerprint,
-            }
-            for row in range(len(payloads))
-        ]
+    command = sampling[COMMAND_SAMPLING]
+    if not isinstance(command, Mapping) or set(command) != {"temperature", "max_tokens"}:
+        raise ValueError(
+            f"a command span is drawn from the full softmax at a temperature over a token bound, given as "
+            f"{{'temperature', 'max_tokens'}}; got {command}, and top-k or top-p would draw it from another "
+            "distribution than the update scores"
+        )
+    temperature, max_tokens = command["temperature"], command["max_tokens"]
+    if isinstance(temperature, bool) or not isinstance(temperature, int | float) or not 0 < temperature < math.inf:
+        raise ValueError(f"a command span is drawn at a positive, finite temperature, got {temperature!r}")
+    if type(max_tokens) is not int or max_tokens < 1:
+        raise ValueError(f"a command span's token bound is an int from 1, got {max_tokens!r}")
+    schedule = resolve_flow_schedule({FLOW_SCHEDULE_SAMPLING: sampling[FLOW_SCHEDULE_SAMPLING]})
+    return CommandFlowSampling(schedule=schedule, temperature=float(temperature), max_tokens=max_tokens)
+
+
+class CommandFlowModelWorker(PolicyWorkerBase):
+    """A :class:`~halo.robotics.policies.flow_expert.command_policy.CommandFlowExpertPolicy` answering a batch of
+    decisions under :func:`resolve_command_flow_sampling`'s settings. A planning decision, whose payload's ``span_ids``
+    is None, draws a span with ``sample_span``, reads it back with ``find_tool_command`` through the adapter's processor
+    in ``tool_call_syntax`` and runs the Flow-SDE chain on its encode. A motor decision, whose payload carries an
+    earlier decision's ``span_ids``, re-encodes that span on its own observation and runs the chain, drawing no token.
+    ``build_observations(payloads)`` builds the observation tensors on the policy's device, each payload's span carried.
+    Each kind runs in forwards of its own, every one of ``max_batch`` rows, its padding repeating the last decision, so
+    an update scores each row at the shape it was sampled at; ``describe_numerics(batch_size=max_batch)`` names how they
+    compute. One generator, seeded by ``seed``, draws every span token, initial noise and transition noise. A planning
+    answer holds the span's ids, each token's fp32 log-probability, the span's text and the command it parsed to; every
+    answer but for a span that parsed to none holds the decoded chunk and the path."""
+
+    def __init__(
+        self,
+        model: CommandFlowExpertPolicy,
+        build_observations: Callable[[Sequence[Mapping[str, Any]]], Mapping[str, torch.Tensor]],
+        *,
+        tool_call_syntax: ToolCallSyntax,
+        latent_shape: tuple[int, ...],
+        describe_numerics: Callable[..., dict[str, Any]],
+        policy_version: int,
+        seed: int = 0,
+        **batching,
+    ):
+        super().__init__(policy_version=policy_version, **batching)
+        self.model = model.eval()
+        self.build_observations = build_observations
+        self.tool_call_syntax = tool_call_syntax
+        self.latent_shape = tuple(latent_shape)
+        self.describe_numerics = describe_numerics
+        self.generator = torch.Generator(device=model.device).manual_seed(seed)
+
+    @property
+    def numerics(self) -> dict[str, Any]:
+        return self.describe_numerics(batch_size=self.max_batch)
+
+    @torch.no_grad()
+    def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
+        if len(payloads) > self.max_batch:
+            raise ValueError(
+                f"CommandFlowModelWorker answers at most max_batch={self.max_batch} decisions per forward"
+            )
+        settings = resolve_command_flow_sampling(sampling)
+        planning = [row for row, payload in enumerate(payloads) if payload["span_ids"] is None]
+        motor = [row for row, payload in enumerate(payloads) if payload["span_ids"] is not None]
+        answers = {}
+        if planning:
+            answers.update(zip(planning, self._plan([payloads[row] for row in planning], settings), strict=True))
+        if motor:
+            answers.update(zip(motor, self._carry([payloads[row] for row in motor], settings), strict=True))
+        return [answers[row] for row in range(len(payloads))]
+
+    def _forward_rows(self, payloads: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
+        """The observations of ``payloads`` padded to ``max_batch`` rows by repeating the last."""
+        return dict(self.build_observations(payloads + [payloads[-1]] * (self.max_batch - len(payloads))))
+
+    def _plan(self, payloads: list[dict[str, Any]], settings: CommandFlowSampling) -> list[dict[str, Any]]:
+        observations = self._forward_rows(payloads)
+        spans = self.model.sample_span(
+            observations, temperature=settings.temperature, generator=self.generator, max_tokens=settings.max_tokens
+        )
+        paths = _denoised_answers(
+            self.model,
+            spans.conditioning,
+            settings.schedule,
+            self.generator,
+            latent_shape=self.latent_shape,
+            batch=self.max_batch,
+            answered=len(payloads),
+        )
+        ids, lengths = spans.observations[SPAN_IDS_INPUT].cpu(), spans.observations[SPAN_LENGTHS_INPUT].tolist()
+        processor = self.model.adapter.processor
+        answers = []
+        for row, path in enumerate(paths):
+            span = ids[row, : lengths[row]].tolist()
+            command = find_tool_command(processor, span, self.tool_call_syntax)
+            answers.append(
+                {
+                    "span_ids": span,
+                    "span_log_probs": spans.log_probs[row, : lengths[row]].cpu().tolist(),
+                    "text": processor.tokenizer.decode(span, skip_special_tokens=False),
+                    "command": command,
+                    **({} if command is None else path),
+                }
+            )
+        return answers
+
+    def _carry(self, payloads: list[dict[str, Any]], settings: CommandFlowSampling) -> list[dict[str, Any]]:
+        observations = self._forward_rows(payloads)
+        conditioning = self.model.adapter.encode(self.model.backbone, observations, span_logits=False)
+        return _denoised_answers(
+            self.model,
+            conditioning,
+            settings.schedule,
+            self.generator,
+            latent_shape=self.latent_shape,
+            batch=self.max_batch,
+            answered=len(payloads),
+        )

@@ -118,8 +118,8 @@ plain content before `[TOOL_CALLS]`, and Neso-4B before `<tool_call>`, since the
   a decision renders bit for bit as `VlmConditioningAdapter` renders it.
 - Budget: `COMMAND_FLOW_TOKEN_BUDGETS` pads every row to 912 tokens for Ministral 3 and 1024 for Qwen3.5, room for
   the longest LIBERO-Object or LIBERO-Spatial prompt with `ROBOT_TOOLS` and the longest rule feedback, then a span of
-  `MAX_COMMAND_SPAN_TOKENS` (112). `build_observations` raises when a prompt leaves fewer than `max_span_tokens`
-  positions.
+  `LIBERO_TOOL_COMMAND_MAX_TOKENS` (112), the default `max_span_tokens` ([Commands](#commands)). `build_observations`
+  raises when a prompt leaves fewer than `max_span_tokens` positions.
 - Terminator: a span ends at the tokenizer's `eos_token`, `</s>` for Ministral 3 and `<|im_end|>` for Qwen3.5, the
   token each template writes after an assistant turn. The adapter refuses a processor whose template ends the turn
   otherwise, such as a Qwen3.5 tokenizer whose eos is `<|endoftext|>`.
@@ -145,7 +145,8 @@ own observation and holds no token of its own. As with prompts alone, a row's fe
 alone and batched, and bit for bit alike in every slot of one batch shape.
 
 `to_json_dict` adds the tools, `show_feedback`, `max_span_tokens` and the terminator to the record, and its rendered
-probe includes the tools and the feedback line. The policy over this adapter, its loss and its span sampler are in
+probe includes the tools and the feedback line. The tools are JSON text: Ministral 3's template writes the schema
+with `tojson`, in its keys' own order, which a record stored with sorted keys would lose. The policy over this adapter, its loss and its span sampler are in
 [Flow-matching action expert](flow-expert.md#command-spans). `tests/cpu/robotics/test_vlm_command_conditioning.py`
 holds both.
 
@@ -174,15 +175,23 @@ then holds:
 - `backbone.name` as the relative path `backbone` and `revision` null, beside the trained weights' fingerprint;
 - `processor`, the name and revision of the release the backbone derives from, since the processor never trains;
 - `derived_from`, from `build_derived_from`: the parent expert's backbone name, revision and weights fingerprint, and
-  the parent's checkpoint fingerprint, the one its rollouts record.
+  the parent's checkpoint fingerprint, the one its rollouts record;
+- `backbone_file_sha256`, the sha256 of `backbone/model.safetensors`, since the weights fingerprint misses an fp32 step
+  below a bf16 rounding step. The family's load calls `verify_saved_backbone_file` before it reads the backbone, which
+  refuses a file that no longer hashes to it, naming the file, and a record that holds none; the checkpoint
+  fingerprint includes it.
 
 An expert over a frozen backbone writes no `backbone/` and none of these entries.
 
-`load_vlm_flow_expert(directory, backbone, processor)` rebuilds the adapter from the saved bounds and prompt and loads
-the expert and value head at their saved dtype. It refuses, naming the keys, a backbone or processor that would
+The record's `format` is its adapter's `record_format`: `halo-vlm-flow-expert/3` for `VlmConditioningAdapter`, and
+`halo-vlm-command-flow/1` for a `CommandConditioningAdapter`, whose `to_json_dict` adds the command interface.
+
+`load_vlm_flow_expert(directory, backbone, processor, adapter_class=..., policy_class=...)` rebuilds the adapter from
+the record with the adapter class's `from_record`, and the expert and value head at their saved dtype in a
+`policy_class` of the saved config. It refuses, naming the keys, a backbone or processor that would
 condition the expert otherwise: other weights, dtype or attention, another model type, family setting, read layer or
 width, another processor or another rendering of a decision. Two releases of one architecture, such as Neso-4B and
-Qwen3.5-4B, differ only in the weights fingerprint. It refuses a record whose format is not `halo-vlm-flow-expert/3`:
+Qwen3.5-4B, differ only in the weights fingerprint. It refuses a record of another format than the adapter class's:
 a `/2` record holds a chat prompt format, which this adapter no longer writes. A record holding `derived_from` names a
 backbone inside its own directory; `resolve_backbone_source` joins the path to the directory, so deleting the parent
 leaves nothing dangling, and `resolve_processor_source` reads the processor from the release.
@@ -208,7 +217,63 @@ since `rl_rounds.py` deletes older rounds; otherwise it saves the expert alone o
 `tests/cpu/robotics/test_vlm_backbone_export.py` trains a tiny backbone one step, and the reload gives every weight
 and a decision's transition log-densities bit for bit. It also saves the update from two gloo ranks under a bf16 FSDP2
 wrap and reloads it unsharded, and shows that a flipped sign bit in `backbone/model.safetensors` is refused; a change
-below a bf16 rounding step would load.
+below a bf16 rounding step would load, but for a command expert's.
+
+## Command decisions on native LIBERO
+
+`VlmCommandLiberoFlowFamily` (`command_libero.py`, `vlm_command`) is the family of experts that write a
+[command](#commands) before they act. It takes the `vlm` family's prompt, bounds and saves, adds `LIBERO_ROBOT_TOOLS`
+and the feedback line, and pads every decision to the family's `COMMAND_FLOW_TOKEN_BUDGETS` entry:
+
+- `build_policy` loads the backbone in fp32, the dtype an update trains it in, refusing any other, and freezes it as
+  every family's SFT policy is.
+- `load_warm_start_expert(policy, init_expert)` loads every weight outside the backbone from a `vlm` expert. It
+  refuses, naming the keys, an expert over other backbone weights, another model type, read layer or width, other
+  state or action bounds, or other expert sizes.
+- `save_expert` and `save_updated_expert` save as the `vlm` family does, the backbone with the expert once it trained,
+  into the command record.
+
+`VlmCommandFlowLiberoPolicy` binds an expert to native LIBERO with `feedback_shown = 1`, holding its adapter, which
+holds no weight, to render each decision's prompt ids, which the decision records. Each decision either plans or
+carries the command in force:
+
+- A planning decision's payload carries no span. The [`CommandFlowModelWorker`](rollouts.md#inference-workers) draws
+  one, reads it back with `find_tool_command` and samples the path on the decision with its span. The output holds the
+  span's ids, fp32 log-probabilities and text, the parsed `command` and the path (`command_flow`); a span that parses
+  to none is recorded as an invalid output with its tokens and no path, and ends the episode `invalid_action`.
+- A motor decision's payload carries the planning decision's span ids, which the worker re-encodes on the current
+  observation, drawing no token; the decision records that planning decision as `command_from`.
+- A planning decision that ends a command records why in `replan_reason`.
+- The payload adds the latest correction's text, shown as `Feedback: <text>`, and the digest covers the text, the span,
+  `command_from` and the reason, so `prepare_recorded` rebuilds both kinds.
+
+An episode's first decision plans. A later one plans again when `CommandReplanRule.resolve_replan` gives a reason, in
+this order: a correction issued since the span, `max_steps` steps executed under it (the expert config's
+`max_command_steps`, counted from the observations' step indices, so `executed_steps` does not change it),
+completion, then a stall. It reads three native LIBERO states, the planning decision's, the last decision's and the
+current one, through LIBERO's `read_end_effector_pose` and `read_gripper_gap` (`halo/robotics/libero.py`), and the
+gripper commands the last chunk executed, read from the last output's chunk:
+
+| Command | Completed | Stalled |
+|---|---|---|
+| `move_by` | the [executor](#executing-commands)'s `is_pose_reached` at `resolve_move_by_target` of the planning decision's pose: within 5 mm, and 0.05 rad when it turns | the last chunk brought it less than 0.5 mm closer and turned it less than 0.005 rad closer, a tenth of each tolerance |
+| `set_gripper` | every gripper command of the last chunk went the command's way, and `is_gripper_settled` over the chunk's two ends: moved less than 1 mm, at least 0.07 m apart for `open` | the gap moved less than 0.5 mm the commanded way |
+| `move_to` | never: LIBERO records no base position to place its base-frame target | the end effector moved less than 0.5 mm |
+
+A gap already steady before a chunk says nothing of a close or open the policy never ran, so the policy's rule also
+asks for the commands; the executor runs its own commands and checks the gap alone. The step cap is a re-plan, not an
+end: the policy then plans the rest of the move.
+
+`vlm_command_libero_fingerprints` adds the command interface to the processor fingerprint: the tool schema's sha256,
+the span bound and terminator, the budget, the feedback line, `feedback_shown`, the rule's settings and the executor's
+completion tolerances.
+
+`tests/cpu/robotics/test_vlm_command_flow_libero.py` collects two members of an episode on the fake LIBERO server on
+each tiny tower, their spans forced to one `move_to`, and re-encodes every planning and motor decision beside another
+at the worker's two rows. That re-encode gives the recorded token log-probabilities and transition log-densities bit
+for bit. It also pins the decisions a chunk cap of 3 and one correction give, the re-plan conditions the binding reads
+off synthetic states, each rule condition at its threshold, an invalid span's record and the save, reload and warm
+start.
 
 ## Commands
 
@@ -369,4 +434,5 @@ Ministral 3's barely do.
 - Halo's FSDP2 wrap finds no decoder-layer list under `backbone`, so it shards the policy as one group, all-gathered
   for the whole forward.
 - LoRA and full fine-tuning of these backbones have not run on the real checkpoints.
-- A command expert has no save path: `save_vlm_flow_expert` refuses a `CommandConditioningAdapter`.
+- A command flow worker's padding rows draw spans of their own, so a planning forward runs until the longest of them
+  ends.
