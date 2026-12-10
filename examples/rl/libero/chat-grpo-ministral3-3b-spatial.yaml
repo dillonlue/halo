@@ -1,0 +1,64 @@
+# Environmental GRPO on native LIBERO-Spatial for Ministral 3 3B as a chat policy in Neso-18K's tool transcript, from
+# recovery-75 (checkpoint 250 of the Neso-18K SFT plus 75 updates): each decision shows the task, the last robot tool
+# call and its result (the end effector's state as JSON, then the main and wrist frames), and the policy answers with
+# its reasoning and one mcp__robot.move_by or set_gripper call, which runs closed loop until it completes or has run
+# max_command_steps. Each cohort episode is one start state its 8 generations share; the reward is task success, plus a
+# small share for answers that run. Agent page: agent-docs/robotics/rl.md
+# Simulators (halo-libero environment, one session each): MUJOCO_GL=egl LIBERO_CONFIG_PATH=<config>
+#   halo-libero-server --port 8100 --max-sessions 1, one server per simulator_endpoints entry below. The top-drawer
+#   task starts elsewhere on a simulator that already ran it (#103), so give each of its episodes a fresh server.
+# Start states, frozen against those servers at the native 220-step horizon (cohorts/LIBERO_CANONICAL.md):
+#   python scripts/robocasa/build_cohort.py --name libero-spatial-canonical-chat-10x10 --backend libero
+#   --scene-split libero_spatial --tasks <the suite's ten tasks> --episodes-per-task 10 --first-seed 0
+#   --temperature 1.0 --sim-endpoints <50 fresh servers> --out <cohort.json>
+# vLLM (halo:vllm-0.32.0, GPU 1), the release through its HF config with no tool parser, as the environment reads each
+# call from the sampled ids; two frames a turn:
+#   VLLM_CUDA_DEVICES=1 VLLM_MODEL=<release snapshot> VLLM_TOOL_CALLING_FLAGS= VLLM_GPU_MEM=0.6
+#   VLLM_EXTRA_ARGS="--config-format hf --load-format safetensors --tokenizer-mode hf --dtype bfloat16
+#   --limit-mm-per-prompt '{\"image\": 2}' --max-model-len 16384"
+#   docker compose -f docker-compose.vllm.yml up vllm-server
+# Trainer (GPU 0): torchrun --nproc_per_node=1 scripts/training/grpo/robocasa_chat.py <this config>
+#   --episode_cohort=<cohort.json>
+
+# --- Model: recovery-75, whose chat template renders the images of a tool result ---
+model_name_or_path: princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75
+model_revision: 27222d0cd7ae7aece552d91ec1099fbf71f7fe10
+episode_cohort: /path/to/cohorts/libero-spatial-canonical-chat-10x10.json
+use_liger_kernel: false        # Liger has no applier for this class
+use_peft: false
+
+# --- Environment ---
+environment_type: libero_chat
+max_turns: 40                  # commands: a 220-step horizon at 10 to 40 steps each, with slack
+environment_kwargs:
+  simulator_endpoints: ["http://127.0.0.1:8100"]
+  image_store: /path/to/scratch/libero-chat-frames   # every frame of every episode lands here: node-local scratch
+  chunk_steps: 8               # a set_gripper completes once the fingers held still over this many steps
+  max_command_steps: 64
+  shaping_weights:
+    valid_outputs: 0.1         # the share of decisions that run a command, beside task success at weight 1
+
+# --- Rollouts ---
+rollout_actor_budget: 8        # each actor runs many episodes; the simulators bound the concurrency
+rollout_max_tokens: 1536       # the reasoning, a preamble and one call; a turn the cap cuts writes no command
+rollout_temperature: 1.0
+rollout_top_p: 1.0            # vLLM's log-probs after a top-p cut sit above the trainer's at every uncertain token
+
+# --- GRPO: one start state of 8 episodes per step, each decision its own row ---
+num_generations: 8
+per_device_train_batch_size: 1
+steps_per_generation: 8
+gradient_accumulation_steps: 8
+beta: 0.0
+learning_rate: 1.0e-06
+lr_scheduler_type: constant
+max_steps: 200
+
+# --- Output ---
+output_dir: checkpoints/ministral3-3b-libero-spatial-chat-grpo
+save_steps: 50
+save_total_limit: 2
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true

@@ -1,12 +1,12 @@
 #!/usr/bin/env python
-"""Environmental GRPO for a chat VLM robot policy (Qwen3.5, Ministral 3) on RoboCasa: each episode one simulator
-session whose decisions show the current camera frames as images, sampled by Halo's vLLM image and trained on its own
-token ids beside the frames.
+"""Environmental GRPO for a chat VLM robot policy (Qwen3.5, Ministral 3) on RoboCasa or native LIBERO: each episode
+one simulator session whose decisions show the current camera frames as images, sampled by Halo's vLLM image and
+trained on its own token ids beside the frames.
 
 Every episode of ``episode_cohort`` (scripts/robocasa/build_cohort.py) is one start state that ``num_generations``
-episodes play. The ``halo-robocasa`` servers and the vLLM servers run beside the trainer; each recipe's header gives
-their launch lines. Runs on ``ImageEnvironmentalGRPOTrainer`` under plain FSDP2 data parallelism; launch with
-``torchrun``:
+episodes play, and the simulator the cohort was frozen against picks the environment: ``robocasa_chat`` or
+``libero_chat``. The simulator servers and the vLLM servers run beside the trainer; each recipe's header gives their
+launch lines. Runs on ``ImageEnvironmentalGRPOTrainer`` under plain FSDP2 data parallelism; launch with ``torchrun``:
 
     torchrun --nproc_per_node=1 scripts/training/grpo/robocasa_chat.py \\
         examples/rl/robocasa/chat-grpo-qwen3.5-4b-action-tokens.yaml
@@ -51,14 +51,14 @@ from halo.model_loading.parallel.frozen_models import (
 from halo.model_loading.parallel.model_source import probe_checkpoint
 from halo.model_loading.parallel.peft_setup import configure_adapter_training
 from halo.models.introspection.context_window import resolve_model_context_window
-from halo.robotics.evaluation.cohorts import read_cohort
+from halo.robotics.evaluation.cohorts import EvaluationCohort, read_cohort
 from halo.robotics.rl.chat_environment import (
-    ROBOCASA_CHAT_ENVIRONMENT,
+    RoboCasaChatEnvironment,
+    RobotChatEnvironmentBase,
     cohort_prompt_rows,
     decision_prompt_tokens,
-    register_robocasa_chat_environment,
 )
-from halo.robotics.rollouts.policy_loading import resolve_chat_prompt_version
+from halo.robotics.rl.libero_chat_environment import LiberoChatEnvironment
 from halo.runtime.collectives import barrier
 from halo.trainers.grpo.environmental.image_trainer import (
     ImageEnvironmentalGRPOTrainer,
@@ -82,6 +82,22 @@ from scripts.training.grpo.environmental import (
 
 logger = logging.getLogger(__name__)
 
+# The chat environments, one per simulator backend.
+_CHAT_ENVIRONMENTS: tuple[type[RobotChatEnvironmentBase], ...] = (RoboCasaChatEnvironment, LiberoChatEnvironment)
+
+
+def _resolve_chat_environment(cohort: EvaluationCohort) -> type[RobotChatEnvironmentBase]:
+    """The chat environment of the simulator ``cohort`` was frozen against. Raises unless its identity names exactly
+    one."""
+    named = [cls for cls in _CHAT_ENVIRONMENTS if cls.backend.server_name in cohort.simulator]
+    if len(named) != 1:
+        raise ValueError(
+            f"episode_cohort was frozen against {sorted(cohort.simulator)}, which names "
+            f"{[cls.backend.server_name for cls in named] or 'none'} of the chat simulators "
+            f"{[cls.backend.server_name for cls in _CHAT_ENVIRONMENTS]}; freeze it with scripts/robocasa/build_cohort.py"
+        )
+    return named[0]
+
 
 def main():
     args, env_config, async_config, grpo_config, model_config, dist_args = parse_script_args(
@@ -95,35 +111,38 @@ def main():
     # The rows come from episode_cohort and the environment writes every prompt; the weight sync forwards the
     # composite's parameter names, which a text-only load would not hold.
     reject_unsupported_args(
-        "RoboCasa chat GRPO",
+        "Robot chat GRPO",
         dataset_ratio=args.dataset_ratio,
         test_size=args.test_size,
         text_only_model=args.text_only_model,
         **template_column_kwargs(args),
     )
-    reject_non_default_args("RoboCasa chat GRPO", args, "dataset")
-    if env_config.environment_type != ROBOCASA_CHAT_ENVIRONMENT:
-        raise ValueError(
-            f"environment_type={env_config.environment_type!r}: this script plays episode_cohort's start states, which "
-            f"only the {ROBOCASA_CHAT_ENVIRONMENT!r} environment reads."
-        )
+    reject_non_default_args("Robot chat GRPO", args, "dataset")
     reject_image_rollout_config(async_config)
-    register_robocasa_chat_environment()
     if grpo_config.max_completion_length not in (GRPOConfig.max_completion_length, async_config.rollout_max_tokens):
         raise ValueError(
             f"max_completion_length={grpo_config.max_completion_length} is not a knob here: each decision samples up "
             f"to rollout_max_tokens ({async_config.rollout_max_tokens}), which the script writes into it."
         )
     cohort = read_cohort(Path(args.episode_cohort))
+    environment_class = _resolve_chat_environment(cohort)
+    if env_config.environment_type != environment_class.environment_type:
+        raise ValueError(
+            f"environment_type={env_config.environment_type!r}: this script plays episode_cohort's start states, "
+            f"frozen against {environment_class.backend.server_name}, which only the "
+            f"{environment_class.environment_type!r} environment reads."
+        )
+    environment_class.register()
     if "simulator_identity" in env_config.environment_kwargs:
         raise ValueError(
             "environment_kwargs.simulator_identity is episode_cohort's own: every server must run the simulator the "
             "cohort was frozen against. Remove it from environment_kwargs."
         )
     env_config.environment_kwargs["simulator_identity"] = cohort.simulator
-    # The prompt the checkpoint was fine-tuned on; a prompt_version in the YAML must agree with it.
-    env_config.environment_kwargs["prompt_version"] = resolve_chat_prompt_version(
-        model_config.model_name_or_path, env_config.environment_kwargs.get("prompt_version")
+    env_config.environment_kwargs.update(
+        environment_class.resolve_checkpoint_kwargs(
+            model_config.model_name_or_path, model_config.model_revision, env_config.environment_kwargs
+        )
     )
     env_settings = env_config.to_env_config()
     probe_env = build_environment(env_config.environment_type, env_settings)
@@ -179,11 +198,13 @@ def main():
         async_config.model_name = model_config.model_name_or_path
 
     verify_rollout_template(async_config, probe_env, tokenizer)
-    # The view is Markovian, so one decision and its answer are a turn's whole context.
+    # The view is Markovian, so one decision, the earlier answers it carries and its own answer are a turn's whole
+    # context.
     widest = max(cohort.episodes, key=lambda episode: episode.image_height * episode.image_width)
+    answers = async_config.rollout_max_tokens * (1 + probe_env.carried_answers)
     verify_context_window(
         async_config.get_server_urls(),
-        single_turn_tokens=decision_prompt_tokens(probe_env, processor, widest) + async_config.rollout_max_tokens,
+        single_turn_tokens=decision_prompt_tokens(probe_env, processor, widest) + answers,
         backend=async_config.rollout_backend,
         connection_timeout=async_config.rollout_connection_timeout,
     )
@@ -218,7 +239,7 @@ def main():
         backend=async_config.rollout_backend,
         connection_timeout=async_config.rollout_connection_timeout,
     )
-    verify_backend_on_rank0(probe_env.verify_backend, "The halo-robocasa simulator servers")
+    verify_backend_on_rank0(probe_env.verify_backend, f"The {environment_class.backend.server_name} simulator servers")
     ref_model = load_reference_model_for_on_policy_grpo(
         args,
         model_config,
@@ -253,7 +274,7 @@ def main():
     run_trainer(
         trainer,
         context,
-        method_name="RoboCasa chat GRPO",
+        method_name="Robot chat GRPO",
         extra_start_log=rollout_start_log(env_settings, async_config),
     )
 

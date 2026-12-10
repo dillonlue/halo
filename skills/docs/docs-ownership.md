@@ -215,7 +215,7 @@ changes.
 | `halo/robotics/` | `agent-docs/robotics/README.md` |
 | `halo/robotics/simulation/`, `packages/halo-robocasa/`, `packages/halo-simulator-server/` | `agent-docs/robotics/robocasa-simulator.md` |
 | `halo/robotics/libero.py`, `halo/robotics/frames.py`, `halo/robotics/policies/libero_policy.py`, `packages/halo-libero/` | `agent-docs/robotics/libero-simulator.md` |
-| `halo/robotics/policies/{policy_base,chat_policy,chat_training_rows,action_tokens,robot_tools}.py` | `agent-docs/robotics/chat-policies.md` |
+| `halo/robotics/policies/{policy_base,chat_policy,chat_training_rows,action_tokens,robot_tools,libero_chat_policy}.py` | `agent-docs/robotics/chat-policies.md` |
 | `halo/robotics/update_receipts.py` | `agent-docs/robotics/robocasa-sft.md` |
 | `halo/robotics/policies/distributions/` | `agent-docs/robotics/flow-sde.md` |
 | `halo/robotics/policies/smolvla/` | `agent-docs/robotics/smolvla.md` |

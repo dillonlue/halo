@@ -721,30 +721,33 @@ of its batching, sharding or weight sync.
 ## Chat policies under environmental GRPO
 
 `scripts/training/grpo/robocasa_chat.py` (`halo launch robocasa-chat`) trains Qwen3.5 or Ministral 3 with
-[async environmental GRPO](../training-methods/async-grpo/README.md), sampled by Halo's vLLM image. Each episode of
-`episode_cohort` (`build_cohort.py`) is one prompt row, so a generation group starts from the one scene the cohort
-froze ([RoboCasaChatGRPOScriptArguments](../reference/configuration-reference.md#robocasachatgrposcriptarguments)).
-The recipes are `examples/rl/robocasa/chat-grpo-*.yaml`; each header gives the simulator, cohort, vLLM and trainer
-launch lines. Image rows train under plain FSDP2 data parallelism.
+[async environmental GRPO](../training-methods/async-grpo/README.md) on RoboCasa or native LIBERO, sampled by Halo's
+vLLM image. Each episode of `episode_cohort` (`build_cohort.py`) is one prompt row, so a generation group starts from
+the one scene the cohort froze
+([RoboCasaChatGRPOScriptArguments](../reference/configuration-reference.md#robocasachatgrposcriptarguments)). The
+simulator the cohort was frozen against picks the environment, `robocasa_chat` or `libero_chat`, which the YAML's
+`environment_type` must name. The recipes are `examples/rl/robocasa/chat-grpo-*.yaml` and
+`examples/rl/libero/chat-grpo-*.yaml`; each header gives the simulator, cohort, vLLM and trainer launch lines. Image
+rows train under plain FSDP2 data parallelism.
 
 ### The environment
 
-`RoboCasaChatEnvironment` (`chat_environment.py`) is `environment_type: robocasa_chat`, which the script registers
-before its first build. Each episode holds one simulator session, opened round-robin on the servers with a free slot
-under an id the environment names, and closed when the episode is released or its start fails. Before training,
-`verify_backend` checks every server against the simulator `episode_cohort` was frozen against, which the script hands
-the environment as `simulator_identity`: round-robin would otherwise play one group's episodes under different
-RoboCasa revisions. A session must also resolve the kitchen its cohort episode pins and, where the cohort pins one,
-start from its digest: an episode that starts elsewhere fails at its reset, its session closed.
+`RobotChatEnvironmentBase` (`chat_environment.py`) holds what both simulators share, and each subclass names its
+backend, state layout and chat policy. The script registers the cohort's environment before its first build. Each
+episode holds one simulator session, opened round-robin on the servers with a free slot under an id the environment
+names, and closed when the episode is released or its start fails. Before training, `verify_backend` checks every
+server against the simulator `episode_cohort` was frozen against, which the script hands the environment as
+`simulator_identity`: round-robin would otherwise play one group's episodes under different simulator revisions. A
+session must also resolve the scene its cohort episode pins and, where the cohort pins one, start from its digest: an
+episode that starts elsewhere fails at its reset, its session closed. The horizon is the cohort entry's, which
+`build_cohort.py` reads from the server's registry, and the server ends the episode there.
 
-- A turn is one decision, written by the chat policy's `decision_messages` with each frame as a PNG `image_url` data
-  URI. The view is Markovian: the engine reads the system turn and the latest decision alone
-  (`rewrites_history_in_view`), so rows are per turn.
-- An answer decodes through the chat policy's codecs: action tokens from the text, robot tool calls from the
-  server's parsed calls or else the text. The first `executed_steps` actions run clipped, through the closed-loop
-  runner's `execute_decision`. An answer that decodes to no action ends the episode as `invalid_action`. The next
-  turn's context carries the action that ran last, as the runner's does, so robot tools expand under the gripper
-  command in force.
+- A turn is one decision, written by the chat policy with each frame as a PNG `image_url` data URI. The view is
+  Markovian: the engine reads the latest decision's prompt alone (`rewrites_history_in_view`), so rows are per turn.
+- A turn runs as the closed-loop runner runs a decision: under the step controller the policy builds for it, or as
+  the chunk the answer decodes to, its first `executed_steps` actions clipped (`execute_decision`). An answer that
+  decodes to no action ends the episode as `invalid_action`. The next turn's context carries the action that ran last
+  and the observation each earlier answer was decided on, as the runner's does.
 - Task success is the grade's objective, weighted by the run's `environment` reward term. `shaping_weights` adds other
   `episode_reward` terms, each its own reward component. An episode the turn or token budget cuts ends `aborted`.
 - Each environment instance keeps its live episodes' frames in a directory of its own under `image_store` (point it
@@ -753,6 +756,13 @@ start from its digest: an episode that starts elsewhere fails at its reset, its 
   episode holds every simulator step's frames, at most horizon times cameras PNGs of about 50 KB for a 256x256 RoboCasa
   frame: 900 frames, about 45 MB, at the recipes' 300-step horizon and three cameras. A step's disk peak is that times
   the episodes live at once, which the simulators' session slots bound.
+
+### RoboCasa turns
+
+`RoboCasaChatEnvironment` (`robocasa_chat`) shows the system turn and the latest decision's user turn, written by the
+chat policy's `decision_messages`. An answer decodes through the chat policy's codecs: action tokens from the text,
+robot tool calls from the server's parsed calls or else the text. Robot tools expand under the gripper command in
+force. `tests/common/goldens/robocasa_chat_turns.json` pins what it shows and runs under both action formats.
 
 | `environment_kwargs` key | Default | Meaning |
 |---|---|---|
@@ -765,6 +775,36 @@ start from its digest: an episode that starts elsewhere fails at its reset, its 
 | `executed_steps` | `null` | actions of each chunk run before the next decision; `null` runs the whole chunk |
 | `shaping_weights` | `{}` | `valid_outputs`, `actions_in_bounds` or `action_smoothness` by weight; `task_success` is refused |
 | `request_timeout_s`, `session_wait_s` | 300, 600 | a simulator request's deadline, and how long a reset waits out busy servers |
+
+### LIBERO turns
+
+`LiberoChatEnvironment` (`libero_chat_environment.py`, `libero_chat`) writes each turn in Neso-18K's transcript form
+([LIBERO chat turns](chat-policies.md#libero-chat-turns)): the system turn, the task, the last robot tool call and that
+call's result, the end effector's state as JSON followed by the main and wrist frames. A turn carries one earlier
+answer, rebuilt from the sampled ids that wrote it. The engine runs no tool parser and the request sends no tools:
+the environment reads each answer's span with the checkpoint's processor (`find_tool_command`, Neso's `mcp__robot.`
+names included), and `ToolCommandExecution` runs its command closed loop until it completes or has run
+`max_command_steps`. A turn the engine returned without its sampled ids raises. A span that writes no single LIBERO
+tool call ending at its turn end, a cut one, or a `move_to` ends the episode as `invalid_action`: LIBERO records no robot base position to place a base-frame target, and the
+state shown is world-frame. The checkpoint's chat template must render images in a tool result, as a Ministral 3
+fine-tuned on Neso-18K ships; the environment refuses one that writes the result as text. Beside the shared metrics,
+each episode logs `episode/decisions`, `episode/parsed_decision_frac` (spans that parsed to a LIBERO tool call,
+`move_to` included), `episode/ran_decision_frac` and `episode/completed_command_frac` (commands that completed before
+their step cap).
+
+| `environment_kwargs` key | Default | Meaning |
+|---|---|---|
+| `simulator_endpoints` | required | the `halo-libero` servers |
+| `image_store` | required | as on RoboCasa |
+| `simulator_identity` | set by the script | as on RoboCasa |
+| `processor_name_or_path`, `processor_revision` | set by the script | the trained checkpoint (`model_name_or_path`, `model_revision`), whose processor reads the spans and whose family names the tool-call syntax; the script refuses either in the YAML |
+| `chunk_steps`, `max_command_steps` | 8, 64 | a `set_gripper` completes once the fingers held still over `chunk_steps` steps; a command stops at `max_command_steps`. `executed_steps` is refused: no command is cut |
+| `shaping_weights`, `request_timeout_s`, `session_wait_s` | as on RoboCasa | as on RoboCasa |
+
+Chat cohorts of LIBERO-Spatial and LIBERO-Object over init states 0 to 9 freeze with `--temperature 1.0` and no
+`--executed-steps`, as each command runs to its own end. Spatial's top-drawer task starts elsewhere on a simulator
+that already ran it, so its episodes need fresh servers ([State and
+reproducibility](libero-simulator.md#state-and-reproducibility)).
 
 ### The trainer
 
@@ -794,7 +834,7 @@ batch holding no image raises where its reduces could not pair with a peer's
 
 ### Serving
 
-- `--limit-mm-per-prompt '{"image": 3}'` admits three cameras; raise it with `history`.
+- `--limit-mm-per-prompt '{"image": 3}'` admits three cameras; raise it with `history`. A LIBERO turn shows two.
 - Qwen3.5 takes 64 tokens for a 256x256 frame, 504 for a three-camera prompt. Ministral 3 resizes each frame to
   280x280: 110 tokens a frame, 631 a prompt.
 - Serve Ministral 3 with its HF config and tokenizer at `--max-model-len 16384`, the most that config serves. A
@@ -803,7 +843,7 @@ batch holding no image raises where its reduces could not pair with a peer's
   ([Dense mistral3 towers](../infrastructure/rollout-servers.md#dense-mistral3-towers)).
 - The trainer relies on vLLM returning the expanded image placeholders in `prompt_token_ids`; the id check fails the
   first step where it does not.
-- Robot tools need the family's tool parser: `--enable-auto-tool-choice --tool-call-parser qwen3_xml` on Qwen3.5
+- RoboCasa's robot tools need the family's tool parser: `--enable-auto-tool-choice --tool-call-parser qwen3_xml` on Qwen3.5
   ([Running it](../infrastructure/rollout-servers.md#running-it)). vLLM 0.32.0's parser coerces each argument to the
   tool schema's type, so vectors and distances reach the codec as numbers. A call the engine cut at
   `rollout_max_tokens` decodes to nothing.
@@ -820,6 +860,14 @@ step carried a gradient. Its trainer and engine log-probs differ by 0.147 nats p
 One measured difference: vLLM resizes a 256-pixel Pixtral frame slightly differently from the trainer's processor,
 while at 280 pixels the two agree. Whether it accounts for the gap is untested, and Ministral 3's ratios are not to be
 trusted until the gap is explained.
+
+On LIBERO-Spatial, recovery-75 has run the preflight and two steps of four episodes against the same image, on two
+H200s. Every turn's expanded view matched the engine's prompt ids, the tool-result frames and the carried call among
+them. The trainer's log-probs sat 0.015 nats per token from the engine's on the first step and the IS ratio averaged
+0.999. An unchanged push left the served log-probs bit-identical, and the push after the first step moved them. The
+release wrote a Neso-style call in 8 of its first 10 answers. Each that ran was a `move_by`, and two episodes reached
+the 220-step horizon. No episode succeeded. After one update at a learning rate of 1e-5, the second step's answers
+dropped their reasoning, which `find_tool_command` refuses.
 
 `tests/gpu/trainers/other/test_entry_scripts.py --method grpo/robocasa-chat` runs the script end to end on the `vlm`
 server pass ([Tests](../contributing/README.md#tests)), against the fake halo-robocasa server reporting RoboCasa's

@@ -1,7 +1,8 @@
 # Chat policies
 
 Qwen3.5-4B and Ministral 3 3B act on RoboCasa as chat models: each decision is one chat turn, rendered by the
-model's own processor and chat template, and answered with an action chunk. `halo/robotics/policies/` holds the
+model's own processor and chat template, and answered with an action chunk. On native LIBERO a chat policy answers
+in Neso-18K's tool transcript instead ([LIBERO chat turns](#libero-chat-turns)). `halo/robotics/policies/` holds the
 policy interface, the two action formats and the training view. SFT rows and rollout prompts are built by the same
 function, so a policy trains on exactly the conditioning it acts on.
 
@@ -94,3 +95,30 @@ format Halo's VLM SFT path reads. A `policy_rollout` is refused as an SFT source
 known to be correct. Under `robot_tools`, a decision whose calls would pass the 64-step budget raises, naming its
 trajectory and step; fewer `actions_per_decision` fixes it. At the default of 8, a chunk with every part at full
 scale on every step still fits.
+
+## LIBERO chat turns
+
+`LiberoChatPolicy` (`libero_chat_policy.py`) writes each decision on native LIBERO the way Neso-18K's transcripts
+show a robot episode, which recovery-75 and other Ministral 3 checkpoints fine-tuned on them learned:
+
+- a system turn naming the robot tools, then the task as a user turn in Neso's first wording;
+- the last call as an assistant turn: its reasoning as content and one `mcp__robot.`-named call with JSON arguments.
+  Before the first decision this is Neso's opening `mcp__robot.init`, shown as already made;
+- the call's result as a tool turn: `Wall time: <steps / 20 Hz> seconds`, then `Output:` and JSON holding
+  `task_success` and the state, then the `agentview` and `robot0_eye_in_hand` frames as the server renders them,
+  unturned. The init's result states `environment_info` in place of `task_success`.
+
+The state is `eef_position`, `eef_rotation_deg` and `gripper` at five decimals: `robot0_eef_pos`, the fixed-axis XYZ
+Euler degrees of `robot0_eef_quat`, and the finger gap. Neso's positions are in the robot base frame. LIBERO records
+no base position, so these are world-frame, as `environment_info` says, and `move_to` is refused. The base sits
+unrotated, so a `move_by` delta means the same in both frames. The base positions read off LIBERO's environments, in
+metres at y = 0, are not one per suite:
+
+- Spatial, Goal and LIBERO-10's kitchen scenes: x = -0.66, z = 0.912;
+- Object: x = -0.6, z = 0;
+- LIBERO-10's living-room scenes: x = -0.51, z = 0.42, and its study scene: x = -0.75, z = 0.912.
+
+The answer is one span of reasoning and a call ending at the turn's end, read back by `find_tool_command` and run as
+[`LiberoToolCommandPolicy`](vlm-conditioning.md#executing-commands) runs it. The policy renders each decision's prompt
+ids with its processor, and `verify_tool_result_images` refuses a template that writes a tool result as text. A
+Ministral 3 fine-tuned on Neso-18K renders the result's images, and the base Ministral 3 template does not.

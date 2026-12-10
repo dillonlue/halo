@@ -32,6 +32,7 @@ _SCRIPT_RULES = (
     ("examples/rl/libero", "ministral3-", "robot_policy_rl.py"),
     ("examples/rl/libero", "neso-", "robot_policy_rl.py"),
     ("examples/rl/robocasa", "chat-grpo-", "grpo/robocasa_chat.py"),
+    ("examples/rl/libero", "chat-grpo-", "grpo/robocasa_chat.py"),
     ("examples/classification", "", "classification.py"),
     ("examples/embedding", "", "embedding.py"),
     ("examples/reward", "", "reward/reward_model.py"),

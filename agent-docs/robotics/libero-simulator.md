@@ -192,7 +192,9 @@ A seeded start reports two digests:
 
 Neither digest is compared with a tolerance. Start digests match between a login node (AMD EPYC 9654) and an H200
 node under one identity, and settled digests differ between them. A seeded start gives the same digest and pixels in
-a reused simulator and in a fresh one, and two sessions served concurrently over HTTP give what one thread gives. A
+a reused simulator and in a fresh one, but for LIBERO-Spatial's top-drawer task, whose cabinet and stove land
+elsewhere on a second start in one process (issue #103): run its episodes on servers that have not started it. Two
+sessions served concurrently over HTTP give what one thread gives. A
 snapshot restored on another simulator, or started as a new session's `initial_state`, continues bit for bit
 (state, proprio and frames), through steps with exactly zero rotation and with a lit burner. LIBERO's own flat state
 does not move when a fixture does, while the start digest changes. Pixels are renderer-specific, so frames compare

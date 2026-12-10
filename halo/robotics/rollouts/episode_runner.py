@@ -143,7 +143,7 @@ async def execute_decision(
     return transitions, batch
 
 
-async def _execute_controlled_decision(
+async def execute_controlled_decision(
     client: SimulatorClient,
     session: SimulatorSession,
     controller: StepControllerBase,
@@ -231,7 +231,7 @@ async def run_policy_episode(
                 raise StalePolicyError(f"decision at step {step} came from version {version}, newest is {newest}")
         controller = policy.build_step_controller(prepared, raw, context)
         if controller is not None:
-            executed, batch = await _execute_controlled_decision(
+            executed, batch = await execute_controlled_decision(
                 client, session, controller, spec, len(decisions), observations[-1], version
             )
             controller_outcomes.append({"decision_index": len(decisions), "outcome": controller.outcome})

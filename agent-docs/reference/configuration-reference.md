@@ -817,7 +817,7 @@ The fields of [CommonScriptArguments](#commonscriptarguments), whose `dataset` k
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `episode_cohort` | `str` | `"/path/to/cohort.json"` | Episode cohort `build_cohort.py` wrote; each episode is one prompt row, a start state `num_generations` episodes play. |
+| `episode_cohort` | `str` | `"/path/to/cohort.json"` | Episode cohort `build_cohort.py` wrote; each episode is one prompt row, a start state `num_generations` episodes play. Its simulator picks the environment: `robocasa_chat` on halo-robocasa, `libero_chat` on halo-libero. |
 
 ### Other script arguments
 
