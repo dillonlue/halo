@@ -9,7 +9,7 @@ from transformers import TrainingArguments
 from halo.config_validation import ValidatedConfig, reject_non_default_args, require_finite, require_int
 
 AdvantageEstimator = Literal["group", "value"]
-LogprobLevel = Literal["chunk", "action", "element", "transition", "path"]
+LogprobLevel = Literal["chunk", "action", "element", "transition", "path", "factor"]
 OldLogProbSource = Literal["behavior", "trainer"]
 LossReduction = Literal["decision", "trajectory", "fixed"]
 DiscountUnit = Literal["primitive_step", "decision"]
@@ -46,7 +46,8 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
             "help": "What one ratio covers. GEM-4's Gaussian: 'chunk' sums the log-densities over a decision's "
             "executed steps and action dimensions, 'action' over one step's dimensions, 'element' keeps each element "
             "(RLinf's logprob_type). A Flow-SDE policy: 'transition', one denoising transition; 'path', a decision's "
-            "whole path. Unset takes the policy's first: 'chunk' for GEM-4, 'transition' for a flow policy."
+            "whole path. A command flow policy: 'factor', each span token and each transition. Unset takes the "
+            "policy's first: 'chunk' for GEM-4, 'transition' for a flow policy, 'factor' for a command flow policy."
         },
     )
     old_log_prob_source: OldLogProbSource = field(

@@ -35,6 +35,12 @@ class RLPolicyBinding:
     def key(self) -> tuple[str, str, str]:
         return self.policy, self.action_expert, self.environment
 
+    @property
+    def is_flow(self) -> bool:
+        """Whether its policy is a flow policy, one a flow family or a native flow loading loads, whose decisions
+        sample a Flow-SDE path, alone or under a command span, from seeded noise."""
+        return self.flow_family is not None or self.policy in _NATIVE_FLOW_LOADINGS
+
 
 RL_POLICY_BINDINGS = (
     RLPolicyBinding("gem4", "regression_head", "robocasa", "gaussian", "gem4"),
@@ -43,6 +49,18 @@ RL_POLICY_BINDINGS = (
     RLPolicyBinding("ministral", "flow_expert", "libero", "flow_sde", "flow_expert", "vlm", "mistral3"),
     RLPolicyBinding("neso", "flow_expert", "libero", "flow_sde", "flow_expert", "vlm", "qwen3_5"),
     RLPolicyBinding("gem4", "flow_expert", "libero", "flow_sde", "flow_expert", "gem4", "gem4_vla"),
+    RLPolicyBinding(
+        "ministral",
+        "command_flow_expert",
+        "libero",
+        "command_flow_sde",
+        "command_flow_expert",
+        "vlm_command",
+        "mistral3",
+    ),
+    RLPolicyBinding(
+        "neso", "command_flow_expert", "libero", "command_flow_sde", "command_flow_expert", "vlm_command", "qwen3_5"
+    ),
 )
 
 
@@ -93,7 +111,7 @@ _NATIVE_FLOW_LOADINGS = {"smolvla": SMOLVLA_LIBERO_LOADING}
 def resolve_flow_loading(binding: RLPolicyBinding) -> LiberoFlowLoading:
     """How the flow policy ``binding`` trains loads for its update: its flow family's, or a native policy's own;
     raises for a binding of another distribution."""
-    if binding.distribution != "flow_sde":
+    if not binding.is_flow:
         raise ValueError(f"{binding} trains no flow policy, the bindings a LiberoFlowLoading loads")
     if binding.flow_family is not None:
         return require_libero_flow_family(binding.flow_family)

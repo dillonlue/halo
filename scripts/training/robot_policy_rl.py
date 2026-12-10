@@ -29,8 +29,7 @@ from halo.entrypoints.script import (
     with_distributed_teardown,
 )
 from halo.model_loading.dtype import resolve_training_dtype
-from halo.robotics.artifacts import TrajectoryStore, canonical_json
-from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_blocks,
     gem4_bounds_from_blocks,
@@ -44,7 +43,10 @@ from halo.robotics.policies.gem4.native_libero import Gem4NativeLiberoPolicy, bu
 from halo.robotics.policies.gem4.processing import Gem4Rows, build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_fingerprints, gem4_numerics
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
-from halo.robotics.policies.libero_flow_families import require_libero_flow_family
+from halo.robotics.policies.libero_flow_families import require_libero_flow_family, resolve_libero_flow_family
+from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
+from halo.robotics.rl.command_flow_evaluation import CommandFlowSdeEvaluator
+from halo.robotics.rl.command_flow_update_rows import CommandFlowUpdateCollator, command_flow_update_rows
 from halo.robotics.rl.episode_rewards import episode_reward
 from halo.robotics.rl.flow_evaluation import FlowSdeEvaluator
 from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_bootstrap_row, flow_update_rows
@@ -55,13 +57,23 @@ from halo.robotics.rl.gem4_update_rows import (
     gem4_update_rows,
 )
 from halo.robotics.rl.outer_targets import attach_gae_inputs, attach_group_advantages
-from halo.robotics.rl.policy_bindings import RLPolicyBinding, resolve_flow_loading, resolve_rl_binding
+from halo.robotics.rl.policy_bindings import (
+    LiberoFlowLoading,
+    RLPolicyBinding,
+    resolve_flow_loading,
+    resolve_rl_binding,
+)
 from halo.robotics.rl.policy_evaluation import PolicyEvaluatorBase
-from halo.robotics.rl.recorded_likelihoods import recorded_numerics, sampled_action_std, verify_behavior_policy
+from halo.robotics.rl.recorded_likelihoods import (
+    recorded_numerics,
+    recorded_sampling,
+    sampled_action_std,
+    verify_behavior_policy,
+)
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rl.trainable_scope import apply_trainable_scope
 from halo.robotics.rollouts.policy_loading import GEM4_BOUNDS_FILE, read_gem4_bounds
-from halo.robotics.rollouts.policy_workers import resolve_flow_schedule
+from halo.robotics.rollouts.policy_workers import resolve_command_flow_sampling, resolve_flow_schedule
 from halo.robotics.schema import PolicyFingerprints
 from halo.runtime.consensus import reject_across_ranks
 from halo.runtime.ranks import is_global_main_process
@@ -379,28 +391,16 @@ def _gem4_libero_update(
     return _gem4_gaussian_update(args, config, context, trajectories, model, tokenizer, bounds, bind, build_batch)
 
 
-def _recorded_schedule(trajectories) -> FlowSdeSchedule:
-    """The one Flow-SDE schedule the rollouts' decisions sampled under; raises on rollouts of several."""
-    sampled = {canonical_json(d.output.sampling): d.output.sampling for t in trajectories for d in t.decisions}
-    if len(sampled) != 1:
-        raise ValueError(
-            f"the rollouts sampled under {len(sampled)} settings {list(sampled.values())[:3]}; an update scores one "
-            "Flow-SDE schedule, so collect one store per schedule"
-        )
-    return resolve_flow_schedule(next(iter(sampled.values())))
-
-
 def _flow_rows(
-    args, config: ContinuousPolicyConfig, trajectories, store: TrajectoryStore, policy
+    args, config: ContinuousPolicyConfig, trajectories, store: TrajectoryStore, policy, rows_of: Callable[..., list]
 ) -> tuple[list[dict], list[dict]]:
-    """Every sampled decision of the store as a Flow-SDE row with its rollout's GRPO advantage, or, under PPO, the
-    per-step rewards and end GAE reads; and under ``truncation: bootstrap`` the value-only row of the observation each
-    rollout its horizon cut stopped on."""
+    """Every sampled decision of the store as a row ``rows_of`` makes (``flow_update_rows``' signature) with its
+    rollout's GRPO advantage, or, under PPO, the per-step rewards and end GAE reads; and under ``truncation:
+    bootstrap`` the value-only row of the observation each rollout its horizon cut stopped on."""
     flat, rewards, advantages, kept = _rollout_targets(args, config, trajectories)
     trained = [trajectory for trajectory, keep in zip(flat, kept.tolist(), strict=True) if keep]
     rollout_rows = [
-        flow_update_rows(trajectory, store.tensors, policy, policy_version=args.policy_version)
-        for trajectory in trained
+        rows_of(trajectory, store.tensors, policy, policy_version=args.policy_version) for trajectory in trained
     ]
     if advantages is not None:
         return attach_group_advantages(rollout_rows, advantages[kept]), []
@@ -436,23 +436,61 @@ def _reject_mixed_compute(policy: nn.Module, config: ContinuousPolicyConfig, wor
         )
 
 
-def _libero_flow_update(
-    binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
-) -> _PolicyUpdate:
-    """A flow policy's Flow-SDE update on native LIBERO, loaded through ``binding``'s loading as its worker did: the
-    checkpoint at its stored dtypes, training its ``trainable_scope`` (the action expert unless set) in fp32 beside a
-    frozen remainder, its rollouts' recorded paths scored by :class:`FlowSdeEvaluator` under the schedule they sampled
-    with, and the frozen ``reference_model_name_or_path`` under ``kl_coef``, loaded in the dtype the policy computes
-    in. A flow expert's update exports through its family, with the backbone when the backbone trained. Raises, before
-    any weight loads, on a ``model_revision`` (a flow policy loads the release at its pinned one or a saved
-    directory), for DataLoader workers or pinned memory, which cannot hold the observations built on the training
-    device as the worker built them, for a parallelism other than data parallelism, and for a scope training the
-    backbone of a flow family that cannot save it; and once loaded, for a scope not stored in fp32, trained parameters
-    off the compute dtype and, under ``kl_coef``, a policy stored in more than one dtype. PPO continues each rollout
-    its horizon cut from a value-only row of where it stopped."""
+@dataclass(frozen=True)
+class _LoadedFlowPolicy:
+    """A flow policy loaded for its update: the module that trains, the LIBERO binding its rollouts were prepared
+    through, the sampling settings they recorded as the update resolves them, how it loads, and its family's export
+    once training ends, None for a native policy."""
+
+    model: nn.Module
+    rollout_binding: LiberoFlowPolicyBase
+    sampling: Any
+    loading: LiberoFlowLoading
+    export: Callable[[Any], None] | None
+
+
+def _load_flow_policy(
+    binding: RLPolicyBinding,
+    args,
+    config,
+    model_config,
+    context,
+    device: str,
+    store: TrajectoryStore,
+    trajectories,
+    *,
+    scope: str,
+    resolve_sampling: Callable[[dict[str, Any]], Any],
+) -> _LoadedFlowPolicy:
+    """The flow policy ``binding`` trains, loaded through its loading as its worker did, at its stored dtypes, with
+    ``scope`` trained in fp32 beside a frozen remainder and, under PPO, a value head; checked against the numerics the
+    rollouts were sampled at; and the one setting they sampled under, through ``resolve_sampling``. Raises, before any
+    weight loads, on a ``model_revision`` (a flow policy loads the release at its pinned one or a saved directory), on
+    a checkpoint another flow family saved, for an expert on another backbone than ``binding`` names, on rollouts
+    ``resolve_sampling`` refuses or sampled under several settings, for a trainer checkpoint of a
+    flow expert, for DataLoader workers or pinned memory, which cannot hold the observations built on the training
+    device as the worker built them, for a parallelism other than data parallelism, for ``kl_coef`` and
+    ``reference_model_name_or_path`` given apart, and for a scope training the backbone of a flow family that cannot
+    save it; and once loaded, for a scope not stored in fp32 and trained parameters off the compute dtype."""
     reject_non_default_args("a Flow-SDE update", model_config, "model_revision")
     family = None if binding.flow_family is None else require_libero_flow_family(binding.flow_family)
-    scope = args.trainable_scope or "action_expert"
+    parent = None
+    if family is not None:
+        saved_by = resolve_libero_flow_family(context.model_source)
+        if saved_by is not family:
+            raise ValueError(
+                f"{model_config.model_name_or_path} holds a {saved_by.name!r} flow expert, and action_expert "
+                f"{binding.action_expert!r} trains the {family.name!r} family's: set action_expert to the one that "
+                f"trains {saved_by.name!r} experts"
+            )
+        parent = family.resolve(context.model_source)
+        sits_on = family.backbone_model_type(parent)
+        if binding.backbone_model_type is not None and sits_on != binding.backbone_model_type:
+            raise ValueError(
+                f"policy {binding.policy!r} trains a flow expert over a {binding.backbone_model_type!r} backbone, and "
+                f"{model_config.model_name_or_path} sits on a {sits_on!r} one: set policy to its model"
+            )
+    sampling = resolve_sampling(recorded_sampling(trajectories))
     if family is not None and config.save_strategy != "no":
         raise ValueError(
             f"save_strategy={config.save_strategy!r}: a flow expert's update saves the policy as its family saves it "
@@ -486,13 +524,6 @@ def _libero_flow_update(
         )
     loading = resolve_flow_loading(binding)
     flow_policy, _ = loading.load(context.model_source, device=device)
-    if binding.backbone_model_type is not None:
-        sits_on = flow_policy.backbone.config.model_type
-        if sits_on != binding.backbone_model_type:
-            raise ValueError(
-                f"policy {binding.policy!r} trains a flow expert over a {binding.backbone_model_type!r} backbone, and "
-                f"{model_config.model_name_or_path} sits on a {sits_on!r} one: set policy to its model"
-            )
     # The worker ran the policy as it loaded, before any value head this update attaches.
     numerics = loading.numerics(flow_policy, batch_size=config.per_device_train_batch_size)
     apply_trainable_scope(flow_policy, scope)
@@ -508,6 +539,39 @@ def _libero_flow_update(
     policy = loading.binding(model_config.model_name_or_path, flow_policy, sampled_from, store.images, store.tensors)
     # The evaluator checks each flow row's fingerprints against the files the rollouts were sampled from.
     _verify_sampling_policy(config, trajectories, None, numerics)
+    export = None
+    if family is not None:
+        backbone_trained = flow_policy.has_trainable_backbone()
+
+        def export(trainer) -> None:
+            directory = Path(config.output_dir) / f"checkpoint-{trainer.state.global_step}"
+            family.save_updated_expert(flow_policy, directory, parent=parent, backbone_trained=backbone_trained)
+
+    return _LoadedFlowPolicy(flow_policy, policy, sampling, loading, export)
+
+
+def _libero_flow_update(
+    binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
+) -> _PolicyUpdate:
+    """A flow policy's Flow-SDE update on native LIBERO (:func:`_load_flow_policy`), training its ``trainable_scope``,
+    the action expert unless set: its rollouts' recorded paths scored by :class:`FlowSdeEvaluator` under the schedule
+    they sampled with, and the frozen ``reference_model_name_or_path`` under ``kl_coef``, loaded in the dtype the
+    policy computes in. A flow expert's update exports through its family, with the backbone when the backbone trained.
+    Raises under ``kl_coef`` on a policy stored in more than one dtype. PPO continues each rollout its horizon cut from
+    a value-only row of where it stopped."""
+    loaded = _load_flow_policy(
+        binding,
+        args,
+        config,
+        model_config,
+        context,
+        device,
+        store,
+        trajectories,
+        scope=args.trainable_scope or "action_expert",
+        resolve_sampling=resolve_flow_schedule,
+    )
+    flow_policy, loading = loaded.model, loaded.loading
     reference = None
     if config.kl_coef > 0:
         compute_dtype = resolve_training_dtype(config)
@@ -524,20 +588,72 @@ def _libero_flow_update(
     collator = FlowUpdateCollator(
         loading.observations(flow_policy, device=device), decisions_per_batch=config.per_device_train_batch_size
     )
-    evaluator = FlowSdeEvaluator(_recorded_schedule(trajectories), policy.fingerprints)
-    rows, bootstrap_rows = _flow_rows(args, config, trajectories, store, policy)
-    export = None
-    if family is not None:
-        parent = family.resolve(context.model_source)
-        backbone_trained = flow_policy.has_trainable_backbone()
-
-        def export(trainer) -> None:
-            directory = Path(config.output_dir) / f"checkpoint-{trainer.state.global_step}"
-            family.save_updated_expert(flow_policy, directory, parent=parent, backbone_trained=backbone_trained)
-
+    evaluator = FlowSdeEvaluator(loaded.sampling, loaded.rollout_binding.fingerprints)
+    rows, bootstrap_rows = _flow_rows(args, config, trajectories, store, loaded.rollout_binding, flow_update_rows)
     return _PolicyUpdate(
-        flow_policy, rows, bootstrap_rows, collator, evaluator, reference_model=reference, export=export
+        flow_policy, rows, bootstrap_rows, collator, evaluator, reference_model=reference, export=loaded.export
     )
+
+
+def _reject_joint_settings(args, config: ContinuousPolicyConfig, context) -> None:
+    """Raises on what a command flow update cannot train: a scope other than ``full``, under which the span's tokens
+    would count as units no parameter they read trains; PPO, whose critic pools every feature position and so would
+    read the sampled span, a baseline depending on the action it scores; ``kl_coef``, the evaluator holding no KL for a
+    span token; and a trained dtype other than fp32, where a step moves a weight by whole bf16 ulps."""
+    if args.trainable_scope not in (None, "full"):
+        raise ValueError(
+            f"trainable_scope={args.trainable_scope!r} freezes the backbone, which writes the command span: its tokens "
+            "would count as units no trained parameter reads. A command flow update trains the whole policy; drop "
+            "trainable_scope"
+        )
+    if config.advantage_estimator == "value":
+        raise ValueError(
+            "advantage_estimator: value attaches a critic that pools every feature position, the sampled command "
+            "span's included, so its baseline would depend on the action it scores: train a command flow policy with "
+            "advantage_estimator: group"
+        )
+    if config.kl_coef > 0 or args.reference_model_name_or_path is not None:
+        raise ValueError(
+            f"kl_coef={config.kl_coef}: a command flow update scores the reward-only joint objective, and its "
+            "evaluator holds no closed-form KL to a reference for a span token; set kl_coef: 0 and no "
+            "reference_model_name_or_path"
+        )
+    if resolve_training_dtype(config) != torch.float32 or context.parallelism_config.bf16_optimizer:
+        raise ValueError(
+            "a command flow update trains the backbone with the expert, stored and stepped in fp32: a bf16 step moves "
+            "a weight by whole ulps, which every span token's and transition's ratio magnifies. Set bf16: false and "
+            "bf16_optimizer: false"
+        )
+
+
+def _libero_command_flow_update(
+    binding: RLPolicyBinding, args, config, model_config, context, device: str, store: TrajectoryStore, trajectories
+) -> _PolicyUpdate:
+    """A command flow expert's joint update on native LIBERO (:func:`_load_flow_policy`), training the whole policy in
+    fp32: each decision's sampled span tokens and its path's transitions scored by :class:`CommandFlowSdeEvaluator` at
+    the temperature and under the schedule the rollouts recorded, with GRPO's group advantages. It exports through its
+    family, the backbone with the expert. Raises before any weight loads on another scope, under PPO, ``kl_coef`` or a
+    trained dtype other than fp32 (:func:`_reject_joint_settings`)."""
+    _reject_joint_settings(args, config, context)
+    loaded = _load_flow_policy(
+        binding,
+        args,
+        config,
+        model_config,
+        context,
+        device,
+        store,
+        trajectories,
+        scope="full",
+        resolve_sampling=resolve_command_flow_sampling,
+    )
+    collator = CommandFlowUpdateCollator(
+        loaded.loading.observations(loaded.model, device=device),
+        decisions_per_batch=config.per_device_train_batch_size,
+    )
+    evaluator = CommandFlowSdeEvaluator(loaded.sampling, loaded.rollout_binding.fingerprints)
+    rows, _ = _flow_rows(args, config, trajectories, store, loaded.rollout_binding, command_flow_update_rows)
+    return _PolicyUpdate(loaded.model, rows, [], collator, evaluator, export=loaded.export)
 
 
 # One update builder per RL binding, by its (policy, action_expert, environment); the keys are RL_POLICY_BINDINGS'.
@@ -548,6 +664,8 @@ _UPDATE_BUILDERS = {
     ("ministral", "flow_expert", "libero"): _libero_flow_update,
     ("neso", "flow_expert", "libero"): _libero_flow_update,
     ("gem4", "flow_expert", "libero"): _libero_flow_update,
+    ("ministral", "command_flow_expert", "libero"): _libero_command_flow_update,
+    ("neso", "command_flow_expert", "libero"): _libero_command_flow_update,
 }
 
 

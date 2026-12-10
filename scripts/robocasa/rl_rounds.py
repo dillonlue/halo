@@ -7,11 +7,12 @@ Round ``r`` samples with ``--policy-version r``, so its update trains only on it
 Gaussian (temperature 1), round 0 at ``--action-std``, else the recipe's ``action_std``, and later rounds at the
 standard deviation the updates saved; its ``--task`` episodes start at ``--seed + r * --episodes``, so every round sees
 new initial states. A LIBERO round runs a frozen ``--cohort`` instead, whose episodes and Flow-SDE schedule every
-round shares, a flow policy's noise seeded at ``--seed + r``. ``--collect-args`` goes to ``collect_rollouts.py`` unchanged
-(simulator endpoints, executed steps, a release's bounds flags). The update is ``scripts/training/robot_policy_rl.py``
-under torchrun with ``--config``; the round's newest checkpoint under ``<out>/round-<r>/policy`` is the next round's
-policy, and ``--eval-cohort`` runs it on a deterministic cohort before the next round. Only the last
-``--keep-policies`` rounds keep their weights, and ``<out>/rounds.jsonl`` holds one line per round."""
+round shares, a flow policy's noise (a command flow policy's span tokens too) seeded at ``--seed + r``.
+``--collect-args`` goes to ``collect_rollouts.py`` unchanged (simulator endpoints, executed steps, a release's bounds
+flags). The update is ``scripts/training/robot_policy_rl.py`` under torchrun with ``--config``; the round's newest
+checkpoint under ``<out>/round-<r>/policy`` is the next round's policy, and ``--eval-cohort`` runs it on a
+deterministic cohort before the next round. Only the last ``--keep-policies`` rounds keep their weights, and
+``<out>/rounds.jsonl`` holds one line per round."""
 
 import argparse
 import json
@@ -144,7 +145,7 @@ def _episode_flags(args: argparse.Namespace, round_index: int) -> list[str]:
     """collect_rollouts.py's episodes and sampler for round ``round_index``: GEM-4's ``--task`` episodes from a new
     seed at temperature 1, or a LIBERO cohort with a flow policy's noise at a new seed."""
     if args.cohort is not None:
-        flow_noise = [f"--seed={args.seed + round_index}"] if args.binding.distribution == "flow_sde" else []
+        flow_noise = [f"--seed={args.seed + round_index}"] if args.binding.is_flow else []
         return [f"--cohort={args.cohort}", *flow_noise]
     return [
         f"--task={args.task}",
@@ -159,7 +160,7 @@ def _episode_flags(args: argparse.Namespace, round_index: int) -> list[str]:
 def _evaluate(args: argparse.Namespace, checkpoint: str, round_index: int, round_dir: Path) -> dict:
     """The summary of ``checkpoint`` run once on ``--eval-cohort``, its rollouts under ``<round>/eval``. A flow
     policy's noise is seeded at ``--seed`` every round, so two rounds' evaluations differ by their weights alone."""
-    seed = [f"--seed={args.seed}"] if args.binding.distribution == "flow_sde" else []
+    seed = [f"--seed={args.seed}"] if args.binding.is_flow else []
     command = [sys.executable, str(COLLECT), f"--policy={args.binding.collect_policy}", f"--model={checkpoint}"]
     command += [f"--cohort={args.eval_cohort}", *seed, f"--policy-version={round_index + 1}"]
     return _summary(_run(COLLECT, [*command, f"--store={round_dir / 'eval'}", *shlex.split(args.collect_args)]))

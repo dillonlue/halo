@@ -13,7 +13,7 @@ from halo.robotics.artifacts import TensorStore
 from halo.robotics.policies.distributions.flow_sde import FlowSdeTrace
 from halo.robotics.policies.policy_base import RobotPolicyBase
 from halo.robotics.rl.gem4_update_rows import UPDATE_TARGETS
-from halo.robotics.rl.recorded_likelihoods import prepare_after_last_step, prepare_recorded
+from halo.robotics.rl.recorded_likelihoods import prepare_after_last_step, prepare_recorded, require_policy_version
 from halo.robotics.schema import FlowSdeTraceRecord, RobotTrajectory
 
 
@@ -45,13 +45,8 @@ def flow_update_rows(
     policy saw."""
     rows = []
     for decision in trajectory.decisions:
-        output = decision.output
+        output = require_policy_version(trajectory, decision, policy_version)
         where = f"{trajectory.trajectory_id} decision {decision.decision_index}"
-        if output.policy_version != policy_version:
-            raise ValueError(
-                f"{where} was sampled by policy version {output.policy_version}, not {policy_version}: a synchronous "
-                "round trains only on its own rollouts"
-            )
         if output.trace_kind != "flow_sde":
             raise ValueError(
                 f"{where} recorded a {output.trace_kind} trace, not a flow_sde one: collect flow rollouts under a "

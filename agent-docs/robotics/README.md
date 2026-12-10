@@ -12,7 +12,10 @@ policy acts on the simulator through one loop: [Closed-loop rollouts](rollouts.m
 [RL](rl.md). A flow policy's noisy denoising steps and their densities are the
 [Flow-SDE action distributions](flow-sde.md), and SmolVLA is their reference [flow policy](smolvla.md). Backbones
 with no flow head of their own share one [flow-matching action expert](flow-expert.md), which Ministral 3 and Neso-4B
-drive through one [VLM conditioning adapter](vlm-conditioning.md).
+drive through one [VLM conditioning adapter](vlm-conditioning.md). The RL combinations that train are registered as
+[RL bindings](rl.md#rl-bindings) and tabled in [Robot-policy RL](../../human-docs/robot-rl.md#what-you-choose); a command
+flow expert's tool-call tokens and flow transitions train together under
+[joint token-and-flow GRPO](rl.md#joint-token-and-flow-grpo).
 
 ## Episode records
 

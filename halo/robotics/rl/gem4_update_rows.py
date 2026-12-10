@@ -11,7 +11,7 @@ from transformers import PreTrainedTokenizerBase
 
 from halo.robotics.policies.gem4.processing import build_gem4_batch
 from halo.robotics.policies.policy_base import RobotPolicyBase
-from halo.robotics.rl.recorded_likelihoods import prepare_after_last_step, prepare_recorded
+from halo.robotics.rl.recorded_likelihoods import prepare_after_last_step, prepare_recorded, require_policy_version
 from halo.robotics.schema import RobotTrajectory
 
 # What the trainer and the advantage estimator attach to a row before training; the collator stacks what rows carry.
@@ -24,12 +24,7 @@ def gem4_update_rows(trajectory: RobotTrajectory, policy: RobotPolicyBase, *, po
     rows. Raises on a decision another policy version sampled, or one recorded without its sample."""
     rows = []
     for decision in trajectory.decisions:
-        output = decision.output
-        if output.policy_version != policy_version:
-            raise ValueError(
-                f"{trajectory.trajectory_id} decision {decision.decision_index} was sampled by policy version "
-                f"{output.policy_version}, not {policy_version}: a synchronous round trains only on its own rollouts"
-            )
+        output = require_policy_version(trajectory, decision, policy_version)
         if output.policy_actions is None or output.action_log_probs is None:
             raise ValueError(
                 f"{trajectory.trajectory_id} decision {decision.decision_index} recorded no sample: collect with "

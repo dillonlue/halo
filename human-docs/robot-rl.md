@@ -9,12 +9,12 @@ synchronous round at a time. The reference is [RL on robot rollouts ↗](../agen
 | Choice | Where | Values |
 |---|---|---|
 | Model | recipe `policy` | `gem4`, `smolvla`, `ministral`, `neso` |
-| Action expert | recipe `action_expert` | `native_flow`, `flow_expert`, `regression_head`; unset takes the model's one |
+| Action expert | recipe `action_expert` | `native_flow`, `flow_expert`, `command_flow_expert`, `regression_head`; unset takes the model's one |
 | Simulator | recipe `environment` | `libero` (native LIBERO), `robocasa` |
-| Action distribution | recipe `distribution` | `flow_sde` for a flow expert, per denoising transition; `gaussian` for GEM-4's regression head |
+| Action distribution | recipe `distribution` | `flow_sde` for a flow expert, per denoising transition; `command_flow_sde` for a command flow expert, per span token and transition; `gaussian` for GEM-4's regression head |
 | GRPO or PPO | recipe `advantage_estimator` | `group` (GRPO) or `value` (PPO) |
 | Starting checkpoint | `rl_rounds.py --model` | a Hub id or a saved checkpoint; a flow policy's from `prepare-flow-rl` |
-| What trains | recipe `trainable_scope` | `action_expert` (unset) or `full`, each in fp32 |
+| What trains | recipe `trainable_scope` | `action_expert` (unset) or `full`, each in fp32; a command flow expert always trains `full` |
 | Group size | `rl_rounds.py --group-size` | rollouts per start state |
 | Flow-SDE settings | the cohort you freeze | `--flow-schedule` (`sqrt_tau`, `sqrt_odds`), `--flow-scale`, `--flow-steps` |
 
@@ -28,6 +28,8 @@ These combinations train today:
 | Ministral 3 3B | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/ministral3-3b-flow-grpo.yaml` |
 | Neso-4B | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/neso-4b-flow-grpo.yaml` |
 | GEM-4-VLA | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/gem4-flow-grpo.yaml` |
+| Ministral 3 3B | shared flow expert under a tool-call span | native LIBERO | span tokens and Flow-SDE | `examples/rl/libero/ministral3-3b-joint-grpo.yaml` |
+| Neso-4B | shared flow expert under a tool-call span | native LIBERO | span tokens and Flow-SDE | none yet; start from the Ministral 3 recipe with `policy: neso` |
 
 Any other combination stops before loading a model, with an error listing these.
 
@@ -104,6 +106,36 @@ folder beside the expert, so deleting an older round breaks nothing. The backbon
 train the expert with `bf16: false`, which loads the backbone in fp32; an expert trained over a bf16 backbone is
 refused. GEM-4-VLA's expert can't train its backbone: its checkpoint has nowhere to keep one, so the update stops before
 it loads anything.
+
+## Joint token-and-flow GRPO
+
+A command flow expert writes a short reasoning sentence and a robot tool call, then its flow expert acts under that
+command for one or more chunks ([Command decisions ↗](../agent-docs/robotics/vlm-conditioning.md#command-decisions-on-native-libero)).
+Its update trains the tool-call tokens and the flow transitions together, backbone and expert in one loss
+([Joint token-and-flow GRPO ↗](../agent-docs/robotics/rl.md#joint-token-and-flow-grpo)). Freeze a Flow-SDE cohort as
+above and run the rounds from the saved command expert:
+
+```bash
+halo run robocasa/rl-rounds --config examples/rl/libero/ministral3-3b-joint-grpo.yaml --model <saved command expert> \
+    --out rl/joint --rounds 4 --cohort train.json --group-size 8 --seed 11 --eval-cohort eval.json \
+    --collect-args "--sim-endpoints <urls>"
+```
+
+The expert must be stored in fp32 with its backbone, as the `vlm_command` family saves it, because the update trains
+every weight and steps it with fp32 AdamW: keep `bf16: false` and `bf16_optimizer: false`, or the update stops before
+it loads anything. It also stops on PPO, whose critic would read the command it baselines, and on `kl_coef`.
+
+Before a long run, check where the gradient goes on one batch of a round's rollouts:
+
+```bash
+halo run robocasa/check-joint-gradients --model <saved command expert> --store rl/joint/round-0/rollouts
+```
+
+It scores a batch of decisions at the shape the worker sampled them, and prints how far each part's log-densities sit
+from the recorded ones and the token, flow and joint gradient norms per part of the model. It fails if a score drifts
+past the update's tolerance, if the joint gradient is not the sum of the other two, if either part reaches layers it
+should not (the flow loss never reaches the layers past the one the expert reads) or misses layers it must reach, and if
+a decision carrying a command sends no gradient through that command's tokens.
 
 ## GEM-4-VLA on native LIBERO
 

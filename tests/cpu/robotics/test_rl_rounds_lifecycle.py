@@ -33,9 +33,9 @@ from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint
 from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT
 from halo.robotics.rl.flow_update_rows import flow_bootstrap_row, read_flow_trace
 from halo.robotics.rl.policy_bindings import RL_POLICY_BINDINGS
-from halo.robotics.rl.recorded_likelihoods import verify_behavior_policy
+from halo.robotics.rl.recorded_likelihoods import recorded_sampling, verify_behavior_policy
 from halo.robotics.rollouts import policy_loading
-from halo.robotics.rollouts.policy_workers import build_flow_sampling
+from halo.robotics.rollouts.policy_workers import build_flow_sampling, resolve_flow_schedule
 from tests.common.gem4_policy import (
     PROMPT_WORDS,
     TINY_LIBERO_RELEASE_META,
@@ -50,7 +50,7 @@ from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.simulator_servers import LIBERO_FAKE
 from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_tiny_libero_smolvla
 from tests.common.tiny_models import word_level_tokenizer
-from tests.common.tiny_vlm_backbones import save_tiny_vlm_flow_expert
+from tests.common.tiny_vlm_backbones import save_tiny_command_flow_expert, save_tiny_vlm_flow_expert
 from tests.cpu.robotics.test_gem4_native_libero import FAKE_TASK, SPATIAL_META
 
 ROUNDS = load_script_module("scripts/robocasa/rl_rounds.py")
@@ -305,6 +305,7 @@ def test_every_shipped_rl_recipe_passes_every_check_up_to_training(
     gem4_libero_rounds,
     vlm_flow_rounds,
     ministral_flow_store,
+    ministral_command_flow_store,
     gem4_flow_store,
     monkeypatch,
     tmp_path,
@@ -319,6 +320,8 @@ def test_every_shipped_rl_recipe_passes_every_check_up_to_training(
         model, store = rounds.start, rounds.out / "round-0" / "rollouts"
     elif policy == "neso":
         model, store = vlm_flow_rounds[0], vlm_flow_rounds[1] / "round-0" / "rollouts"
+    elif fields.get("action_expert") == "command_flow_expert":
+        model, store = ministral_command_flow_store
     elif policy == "ministral":
         model, store = ministral_flow_store
     elif fields.get("action_expert") == "flow_expert":
@@ -463,6 +466,21 @@ def ministral_flow_store(tmp_path_factory) -> tuple[Path, Path]:
         flags += ["--group-size", "2", "--sim-endpoints", url, "--device", "cpu", "--store", str(store)]
         with contextlib.redirect_stdout(io.StringIO()):
             assert COLLECT.main(flags) == 0
+    return expert, store
+
+
+@pytest.fixture(scope="module")
+def ministral_command_flow_store(tmp_path_factory) -> tuple[Path, Path]:
+    """A tiny Ministral 3 command flow expert and the grouped rollouts it recorded on a frozen cohort, every span cut
+    at two tokens."""
+    root = tmp_path_factory.mktemp("ministral-command-flow")
+    expert, store = save_tiny_command_flow_expert(root, "mistral3"), root / "rollouts"
+    with LIBERO_FAKE.running() as url:
+        _freeze(url, root / "sde.json", "sqrt_tau")
+        flags = ["--policy", "command_flow_expert", "--model", str(expert), "--cohort", str(root / "sde.json")]
+        flags += ["--seed", "1", "--group-size", "2", "--command-max-tokens", "2", "--sim-endpoints", url]
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert COLLECT.main([*flags, "--device", "cpu", "--store", str(store)]) == 0
     return expert, store
 
 
@@ -735,13 +753,14 @@ def test_the_smolvla_update_scores_one_recorded_schedule(rounds):
     store = TrajectoryStore(rounds.out / "round-0" / "rollouts")
     trajectories = list(store)
     frozen = read_cohort(rounds.out.parent / "sde.json").settings.sampling
-    assert build_flow_sampling(UPDATE._recorded_schedule(trajectories)) == frozen
+    assert build_flow_sampling(resolve_flow_schedule(recorded_sampling(trajectories))) == frozen
     evaluated = list(TrajectoryStore(rounds.out / "round-0" / "eval"))
-    with pytest.raises(ValueError, match="sampled under 2 settings"):
-        UPDATE._recorded_schedule([*trajectories, *evaluated])
+    with pytest.raises(ValueError, match="sampled under 2 settings") as raised:
+        recorded_sampling([*trajectories, *evaluated])
+    assert "temperature" not in str(raised.value)
 
 
-def _driven(monkeypatch, tmp_path, *extra: str) -> list[list[str]]:
+def _driven(monkeypatch, tmp_path, *extra: str, recipe_text: str = RECIPE) -> list[list[str]]:
     commands = []
 
     def run(script, command):
@@ -750,8 +769,8 @@ def _driven(monkeypatch, tmp_path, *extra: str) -> list[list[str]]:
 
     monkeypatch.setattr(ROUNDS, "_run", run)
     monkeypatch.setattr(ROUNDS, "_newest", lambda round_dir: str(round_dir / "policy" / "checkpoint-1"))
-    recipe = tmp_path / "smolvla-grpo.yaml"
-    recipe.write_text(RECIPE)
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text(recipe_text)
     flags = ["--config", str(recipe), "--model", "start", "--out", str(tmp_path), "--rounds", "2", "--group-size", "8"]
     assert ROUNDS.main([*flags, *extra]) == 0
     return commands
@@ -776,6 +795,23 @@ def test_smolvla_rounds_seed_each_collection_anew_and_every_evaluation_alike(mon
         "--model_name_or_path=start",
         f"--model_name_or_path={tmp_path / 'round-0' / 'policy' / 'checkpoint-1'}",
     ]
+
+
+def test_command_flow_rounds_seed_each_collection_s_spans_and_noise_anew(monkeypatch, tmp_path):
+    """A command flow expert draws its span tokens and its noise from --seed, so each round collects from a seed of its
+    own and each evaluation from the same one."""
+    recipe = "policy: ministral\naction_expert: command_flow_expert\n"
+    commands = _driven(
+        monkeypatch, tmp_path, "--cohort", "sde.json", "--seed", "5", "--eval-cohort", "ode.json", recipe_text=recipe
+    )
+    collects = [c for c in commands if str(ROUNDS.COLLECT) in c]
+    assert [next(f for f in c if f.startswith("--seed=")) for c in collects] == [
+        "--seed=5",
+        "--seed=5",
+        "--seed=6",
+        "--seed=5",
+    ]
+    assert all("--policy=command_flow_expert" in c for c in collects)
 
 
 @pytest.mark.parametrize(

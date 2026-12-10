@@ -6,7 +6,7 @@ or with other files than the policy loaded is refused."""
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from typing import Any
 
 import torch
@@ -26,15 +26,24 @@ from halo.robotics.schema import PolicyFingerprints
 VELOCITY_INPUTS = ("noisy_actions", "timesteps")
 
 
-def _verify_sampled_with(
-    batch: Mapping[str, Any], schedule: FlowSdeSchedule, fingerprints: PolicyFingerprints
-) -> None:
-    """Raises unless every row was sampled under ``schedule``, by the files ``fingerprints`` names, on one time grid."""
+@dataclass(frozen=True, eq=False)
+class RescoredPaths:
+    """A batch's recorded paths under the policy being trained: the ``conditioning`` its one encode gave, which every
+    velocity call read, its ``transitions`` rescored, and the critic's fp32 ``values [N]``, or None."""
+
+    conditioning: Any
+    transitions: RescoredTrace
+    values: torch.Tensor | None
+
+
+def verify_sampled_with(batch: Mapping[str, Any], schedule: FlowSdeSchedule, fingerprints: PolicyFingerprints) -> None:
+    """Raises unless every row of a batch holding ``schedule_fingerprints``, ``policy_fingerprints``, ``flow_times``
+    and ``flow_diffusion`` was sampled under ``schedule``, by the files ``fingerprints`` names, on one time grid."""
     recorded = zip(batch["schedule_fingerprints"], batch["policy_fingerprints"], strict=True)
     for row, (schedule_fingerprint, files) in enumerate(recorded):
         if schedule_fingerprint != schedule.fingerprint:
             raise ValueError(
-                f"evaluate_flow_rows: row {row} was sampled under schedule {schedule_fingerprint[:12]}, not "
+                f"row {row} was sampled under schedule {schedule_fingerprint[:12]}, not "
                 f"{schedule.fingerprint[:12]} ({schedule.to_json_dict()}); score it under the schedule it recorded"
             )
         differing = [
@@ -44,14 +53,14 @@ def _verify_sampled_with(
         ]
         if differing:
             raise ValueError(
-                f"evaluate_flow_rows: row {row} was sampled with another {' and '.join(differing)} than the policy "
+                f"row {row} was sampled with another {' and '.join(differing)} than the policy "
                 "being trained loaded; load the checkpoint, processor and normalization statistics its rollouts were "
                 "collected with"
             )
     for name in ("flow_times", "flow_diffusion"):
         grid = batch[name]
         if not bool((grid == grid[:1]).all()):
-            raise ValueError(f"evaluate_flow_rows: the rows record different {name}; one schedule samples one grid")
+            raise ValueError(f"the rows record different {name}; one schedule samples one grid")
 
 
 @contextmanager
@@ -68,7 +77,7 @@ def _watched_forwards(policy: nn.Module) -> Iterator[list[dict[str, torch.dtype 
         }
         if any(dtype not in (None, torch.float32) for dtype in received.values()):
             raise ValueError(
-                f"evaluate_flow_rows: {type(module).__name__}'s forward received the velocity inputs as {received}; "
+                f"rescore_recorded_paths: {type(module).__name__}'s forward received the velocity inputs as {received}; "
                 "Flow-SDE densities need both in fp32 (bf16 rounds τ=0.7 to 0.6992). Turn off the wrap's "
                 "forward-input cast, MixedPrecisionPolicy.cast_forward_inputs, which Halo's FSDP2 wrap sets unless "
                 "a layer class declares FP32_INTERLAYER_RESIDUAL_ATTR"
@@ -88,7 +97,7 @@ def _require_one_forward(
     """The one forward ``method`` ran since ``calls`` held ``before`` entries; raises when it ran none or several."""
     if len(calls) != before + 1:
         raise ValueError(
-            f"evaluate_flow_rows: {type(policy).__name__}.{method} ran {len(calls) - before} forwards of the module, "
+            f"rescore_recorded_paths: {type(policy).__name__}.{method} ran {len(calls) - before} forwards of the module, "
             "not one: run it as a single call of the module itself, self(...), so FSDP2's hooks unshard the "
             "parameters it reads"
         )
@@ -105,11 +114,14 @@ def _critic_values(policy: nn.Module, observations: Mapping[str, Any]) -> torch.
     return values
 
 
-def _rescored(
-    policy: nn.Module, batch: Mapping[str, Any], schedule: FlowSdeSchedule, with_values: bool
-) -> tuple[RescoredTrace, torch.Tensor | None]:
-    """The batch's recorded transitions under ``policy``, and under ``with_values`` its critic's values, each method a
-    single watched call of the module."""
+def rescore_recorded_paths(
+    policy: nn.Module, batch: Mapping[str, Any], schedule: FlowSdeSchedule, *, with_values: bool = False
+) -> RescoredPaths:
+    """The recorded paths of a batch holding the policy's ``observations``, ``flow_states [N, K + 1, *latent]``, their
+    ``flow_times`` and ``flow_diffusion`` and the ``rollout_log_probs [N, K]``, under ``policy``: each observation
+    encoded once, the critic valuing it under ``with_values``, and the velocity run once per step on the recorded
+    states, each method a single watched call of the module. Raises when a method runs other than one forward, and when
+    the velocity's forward receives either input in another dtype than fp32 or not by keyword."""
     trace = FlowSdeTrace(
         states=batch["flow_states"],
         times=batch["flow_times"][0],
@@ -131,12 +143,12 @@ def _rescored(
             received = _require_one_forward(calls, before, policy, "velocity")
             if None in received.values():
                 raise ValueError(
-                    f"evaluate_flow_rows: {type(policy).__name__}.velocity passed the module {received}: pass "
+                    f"rescore_recorded_paths: {type(policy).__name__}.velocity passed the module {received}: pass "
                     f"{' and '.join(VELOCITY_INPUTS)} to its call by keyword, so their dtype at the forward is checked"
                 )
             return predicted
 
-        return rescore_flow_trace(velocity, trace, schedule), values
+        return RescoredPaths(conditioning, rescore_flow_trace(velocity, trace, schedule), values)
 
 
 def _path_units(terms: torch.Tensor | None) -> torch.Tensor | None:
@@ -188,15 +200,17 @@ def evaluate_flow_rows(
     runs other than one forward, when the velocity's forward receives either input in another dtype than fp32 or not by
     keyword, and on a row sampled under another schedule, on another grid or with another checkpoint, processor or
     normalization than ``fingerprints`` names."""
-    _verify_sampled_with(batch, schedule, fingerprints)
-    rescored, values = _rescored(policy, batch, schedule, with_values)
-    log_probs = rescored.log_densities[..., None]
+    verify_sampled_with(batch, schedule, fingerprints)
+    rescored = rescore_recorded_paths(policy, batch, schedule, with_values=with_values)
+    transitions = rescored.transitions
+    log_probs = transitions.log_densities[..., None]
     old = batch.get("old_log_probs")
     reference_kl = None
     if "reference_means" in batch:
         reference = batch["reference_means"].float()
         reference_kl = torch.stack(
-            [transition_kl(rescored.means[:, k], reference[:, k], std) for k, std in enumerate(rescored.stds)], dim=1
+            [transition_kl(transitions.means[:, k], reference[:, k], std) for k, std in enumerate(transitions.stds)],
+            dim=1,
         )[..., None]
     return PolicyEvaluation(
         log_probs=_grouped(log_probs, level),
@@ -204,7 +218,7 @@ def evaluate_flow_rows(
         term_mask=_flow_term_mask(batch, level),
         decision_mask=batch["decision_mask"],
         old_log_probs=_grouped(None if old is None else old.float()[..., None], level),
-        values=values,
+        values=rescored.values,
         reference_kl=_grouped(reference_kl, level),
     )
 
@@ -264,7 +278,7 @@ class FlowSdeEvaluator(PolicyEvaluatorBase):
         recorded states, its methods called and checked as the policy's are; its files are not the rows'. The
         reference computes in its own dtype, unwrapped: the trainer holds it to the policy's compute dtype."""
         with torch.no_grad():
-            return _rescored(model, batch, self.schedule, with_values=False)[0].means
+            return rescore_recorded_paths(model, batch, self.schedule).transitions.means
 
     def snapshot_settings(self) -> dict[str, Any]:
         return {"schedule": self.schedule.fingerprint}

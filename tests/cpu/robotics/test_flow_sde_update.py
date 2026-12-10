@@ -23,6 +23,7 @@ from halo.distributed import fsdp, mesh
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.robotics.artifacts import TensorStore
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.rl.command_flow_evaluation import CommandFlowSdeEvaluator
 from halo.robotics.rl.flow_evaluation import FlowSdeEvaluator, evaluate_flow_rows
 from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_bootstrap_row, flow_update_rows
 from halo.robotics.rl.gem4_evaluation import Gem4GaussianEvaluator
@@ -141,7 +142,11 @@ def _losses(history: list[dict]) -> list[dict]:
 
 
 def test_every_likelihood_unit_belongs_to_one_evaluator_and_a_level_it_lacks_is_refused(tmp_path):
-    levels = (*Gem4GaussianEvaluator.LOGPROB_LEVELS, *FlowSdeEvaluator.LOGPROB_LEVELS)
+    levels = (
+        *Gem4GaussianEvaluator.LOGPROB_LEVELS,
+        *FlowSdeEvaluator.LOGPROB_LEVELS,
+        *CommandFlowSdeEvaluator.LOGPROB_LEVELS,
+    )
     assert sorted(levels) == sorted(get_args(LogprobLevel))
     policy = ReachingFlowPolicy(seed=0)
     tensors, trajectories = _rollouts(policy, tmp_path)

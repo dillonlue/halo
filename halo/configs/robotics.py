@@ -9,12 +9,12 @@ from halo.config_validation import present, require_int
 from halo.configs.script_arguments import CommonScriptArguments, VisionTrainingArguments
 
 # What a robot-policy RL run selects, each a column of the RL bindings: the policy's model, the action expert it decides
-# through (its own flow head, Halo's shared flow expert, or GEM-4's regression head), the simulator it acts in, and the
-# action distribution the update scores.
+# through (its own flow head, Halo's shared flow expert, that expert under a command span the backbone writes, or
+# GEM-4's regression head), the simulator it acts in, and the action distribution the update scores.
 RobotRLPolicy = Literal["gem4", "smolvla", "ministral", "neso"]
-RobotActionExpert = Literal["native_flow", "flow_expert", "regression_head"]
+RobotActionExpert = Literal["native_flow", "flow_expert", "command_flow_expert", "regression_head"]
 RobotRLEnvironment = Literal["libero", "robocasa"]
-RobotActionDistribution = Literal["flow_sde", "gaussian"]
+RobotActionDistribution = Literal["flow_sde", "command_flow_sde", "gaussian"]
 # The parameters a flow policy's update trains: its action expert beside a frozen trunk, or the whole policy.
 RobotTrainableScope = Literal["action_expert", "full"]
 
@@ -117,7 +117,8 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
         default=None,
         metadata={
             "help": "The action expert the policy decides through: 'native_flow', its own flow head; 'flow_expert', "
-            "Halo's shared flow expert; 'regression_head', GEM-4's. Unset takes the policy's one RL binding."
+            "Halo's shared flow expert; 'command_flow_expert', that expert under a command span the backbone writes; "
+            "'regression_head', GEM-4's. Unset takes the policy's one RL binding."
         },
     )
     environment: RobotRLEnvironment | None = field(
@@ -131,7 +132,8 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
         default=None,
         metadata={
             "help": "The action distribution the update scores: 'flow_sde', a flow expert's denoising transitions; "
-            "'gaussian', GEM-4's regression head. Unset takes the binding's own."
+            "'command_flow_sde', a command span's tokens and the transitions under it; 'gaussian', GEM-4's regression "
+            "head. Unset takes the binding's own."
         },
     )
     trainable_scope: RobotTrainableScope | None = field(
@@ -139,7 +141,8 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
         metadata={
             "help": "What a flow policy's update trains, each parameter in fp32 as the checkpoint stores it: "
             "'action_expert' (unset), the expert and its projections beside a frozen trunk; 'full', the whole "
-            "policy. prepare_flow_rl.py stores a checkpoint's scope in fp32. Flow-SDE policies only."
+            "policy, which a command_flow_sde update always trains. prepare_flow_rl.py stores a checkpoint's scope in "
+            "fp32. Flow policies only."
         },
     )
     reference_model_name_or_path: str | None = field(

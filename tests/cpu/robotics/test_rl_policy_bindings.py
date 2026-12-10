@@ -67,6 +67,26 @@ def test_a_policy_of_several_bindings_needs_the_fields_that_pick_one():
     assert picked.key == ("gem4", "regression_head", "libero")
 
 
+@pytest.mark.parametrize(("policy", "backbone"), [("ministral", "mistral3"), ("neso", "qwen3_5")])
+def test_a_vlm_trains_its_flow_expert_or_its_command_flow_expert_by_the_action_expert_set(policy, backbone):
+    """Ministral 3 and Neso-4B each train a plain flow expert and one that writes a command first; the command flow
+    binding scores both its span's tokens and its transitions, the vlm_command family's experts over that backbone,
+    whose noise and span draws a round seeds."""
+    joint = resolve_rl_binding(policy, action_expert="command_flow_expert")
+    assert (joint.distribution, joint.collect_policy, joint.flow_family) == (
+        "command_flow_sde",
+        "command_flow_expert",
+        "vlm_command",
+    )
+    assert joint.backbone_model_type == backbone and joint.is_flow
+    assert resolve_rl_binding(policy, distribution="command_flow_sde") == joint
+    assert resolve_rl_binding(policy, action_expert="flow_expert").flow_family == "vlm"
+    with pytest.raises(ValueError, match=f"policy={policy} matches 2 RL bindings"):
+        resolve_rl_binding(policy)
+    assert not resolve_rl_binding("gem4", environment="robocasa").is_flow
+    assert resolve_rl_binding("smolvla").is_flow and resolve_rl_binding("gem4", action_expert="flow_expert").is_flow
+
+
 def test_the_script_arguments_refuse_a_value_outside_their_choices():
     with pytest.raises(ValueError, match="action_expert 'diffusion_head' is not one of"):
         RobotPolicyRLScriptArguments(action_expert="diffusion_head")

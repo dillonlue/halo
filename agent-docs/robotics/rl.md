@@ -82,7 +82,9 @@ any `save_strategy` but `no`: the trainer's checkpoint would write the whole pol
 training ends, every rank calls the family's `save_updated_expert` with the expert the update loaded and whether any
 backbone parameter trained. It writes into `<output_dir>/checkpoint-<step>`, where `rl_rounds.py` takes the next round's
 policy from, so the next round loads the export through the family. Both the worker and the update load through
-`load_flow_heads`, which pins fp32 matmul and cuDNN precision as every other loader does, so their numerics agree.
+`load_flow_heads`, which pins fp32 matmul and cuDNN precision as every other loader does, so their numerics agree. A
+`command_flow_expert` row trains the `vlm_command` family's experts, their spans and paths together:
+[Joint token-and-flow GRPO](#joint-token-and-flow-grpo).
 
 ## The policy update
 
@@ -276,8 +278,9 @@ the step's divisor counts, and the trainer raises on a micro-batch whose evaluat
 beside the targets, and the trainer refuses any field it froze unnamed.
 
 An evaluator whose units come from different parts of the policy, such as command tokens and flow transitions, names
-those parts in `BRANCHES` and labels every evaluation's units with `unit_branch`. GEM-4's and the Flow-SDE evaluator
-declare none and label nothing, and the objective raises on an evaluation that does not match its evaluator. A labeled
+those parts in `BRANCHES` and labels every evaluation's units with `unit_branch`, as `CommandFlowSdeEvaluator` does
+([Joint token-and-flow GRPO](#joint-token-and-flow-grpo)). GEM-4's and the Flow-SDE evaluator declare none and label
+nothing, and the objective raises on an evaluation that does not match its evaluator. A labeled
 unit clips at its branch's `[low, high]` from `branch_clip_epsilons`, or at `clip_epsilon_low` and
 `clip_epsilon_high` where its branch is not named. The trainer refuses a key that names no branch of the evaluator.
 Each branch's metrics are logged beside the pooled ones ([The policy update](#the-policy-update)).
@@ -516,7 +519,10 @@ Before any weight loads, the update refuses:
 - PPO under `truncation: bootstrap`: no Flow-SDE row values the observation a horizon cut a rollout on;
 - tensor, context, pipeline or expert parallelism: a Flow-SDE update runs data parallel only, under FSDP2;
 - a scope that trains the backbone of a flow family whose `saves_trained_backbone` is False, GEM-4-VLA's: no save of
-  it holds a trained release, so no round could load the export.
+  it holds a trained release, so no round could load the export;
+- a checkpoint another flow family saved than the binding's `action_expert` trains, or whose record names another
+  backbone than `policy`;
+- rollouts sampled under more than one setting, or under settings the policy's distribution does not take.
 
 `tests/cpu/robotics/test_rl_rounds_lifecycle.py` runs two rounds of a tiny SmolVLA, saved at the release's dtypes, on
 the fake LIBERO server through `rl_rounds.py`, every stage in-process. Each update's first step logs `ratio` 1 and
@@ -526,6 +532,71 @@ the reference, logs a first-step `reference_kl` of exactly 0. A tiny VLM expert 
 updated under `full` exports a backbone and an expert that both moved; the family loads the export, whose
 `derived_from` names the checkpoint fingerprint its rollouts record.
 
+## Joint token-and-flow GRPO
+
+A [command flow expert](vlm-conditioning.md#command-decisions-on-native-libero) writes a tool-call span at a planning
+decision and samples the Flow-SDE path under it; a motor decision samples only a path, under the span it carries. Its
+binding, `action_expert: command_flow_expert` with `distribution: command_flow_sde` and family `vlm_command` (Ministral 3
+and Neso-4B), trains both in one loss: every sampled span token and every transition is a unit of one term under its
+rollout's group advantage, the policy factors the joint objective sums.
+
+`command_flow_update_rows` (`command_flow_update_rows.py`) makes one row per decision of either kind, rebuilt and held
+to its digest and to the prompt ids its decision recorded:
+
+- a planning decision's row encodes its span as sampled, with each token's behavior log-probability;
+- a motor decision's row encodes the span of the decision its `command_from` names, the span the digest covers;
+- a span that parsed to no command has no path, and its row holds zeros on the schedule's grid in the path's place.
+
+A plain `flow_sde` path or one under the `zero` schedule is refused. `CommandFlowUpdateCollator` builds the
+observations through the family's builder and marks each sampled span.
+
+`CommandFlowSdeEvaluator(sampling, fingerprints)` (`command_flow_evaluation.py`) scores at `logprob_level: factor`, `M +
+K` units per decision with `M` the adapter's span bound, from one encode of each decision's prompt and span:
+
+- slot `j` is `log_softmax(span_logits / T)` at its recorded token, as `sample_span` drew it, so at the worker's batch
+  shape the first step's ratio is exactly 1. It counts on a decision that sampled its span, for `j` below the span's
+  length, the terminator included.
+- transition `k` is rescored on the recorded path under that encode's conditioning through `rescore_recorded_paths`,
+  which `FlowSdeEvaluator` shares. It counts where the decision sampled a path.
+
+Each unit is labeled `command` or `flow` (`BRANCHES`), so each branch clips at its `branch_clip_epsilons` range and logs
+its `<metric>/<branch>`, `rollout_gap/<branch>` among them ([The evaluation seam](#the-evaluation-seam)). The evaluator
+freezes `old_log_probs [M + K]` and refuses rows sampled at another temperature, schedule, grid or files.
+
+The flow branch reaches the expert and the backbone up to the read layer, the vision tower and the embeddings, a motor
+decision's through its carried span's positions too. Only the token branch reaches the layers at or above the read
+layer and the final norm.
+
+The update trains the whole policy and exports backbone and expert through the family. Before any weight loads it
+refuses:
+
+- a `trainable_scope` other than `full`: a frozen backbone writes the span, so its tokens would count as units no
+  trained parameter reads;
+- PPO: a value head pools every feature position, the span's among them, so its baseline would depend on the action it
+  scores;
+- `kl_coef` or a reference: the evaluator holds no KL for a token, and the objective is reward-only;
+- `bf16` or `bf16_optimizer`: a bf16 step moves a weight by whole ulps, which each token's and transition's ratio
+  magnifies.
+
+The recipe is [`ministral3-3b-joint-grpo.yaml`](../../examples/rl/libero/ministral3-3b-joint-grpo.yaml).
+
+`scripts/robocasa/check_joint_gradients.py` (`halo run robocasa/check-joint-gradients`) checks the update on
+`--decisions` of a store, its first planning, motor and unparsed decision leading, scored in batches of the rows the
+worker ran. It reports each branch's largest gap to the worker's log-densities, and the norm of the token, flow
+(planning and motor apart) and joint log-likelihood gradients per parameter group: the vision tower and projector, the
+text layers below the read layer, those at or above it, the embeddings and head, and the expert. It fails when a gap
+passes `--gap-tolerance` (the update's `behavior_gap_tolerance`), when in a group the joint gradient differs from the
+token gradient plus the flow gradient, when a branch reaches a group above it should not or misses one it should, and
+when a motor decision's transitions send no gradient to its carried span's input positions. Each gradient is
+accumulated in the parameters' own `grad` and read before the next, so the check holds one gradient copy beside the
+model.
+
+`tests/cpu/robotics/test_command_flow_update.py` collects tiny Ministral 3 and Neso-4B command experts on the fake
+LIBERO server, their spans forced to a `move_to`. The update's first step logs `ratio` 1 and `rollout_gap` 0 for each
+branch, and its export moves every group. It also pins each kind's unit masks, the joint gradient against its branches'
+sum, the refusals, exact scores of spans drawn from the policy's own softmax, and the check script, which fails on
+tokens scored at another temperature, a detached branch and a motor decision that carries no span.
+
 ## Synchronous rounds
 
 `scripts/robocasa/rl_rounds.py` (`halo run robocasa/rl-rounds`) alternates the two halves for the policy its
@@ -533,12 +604,13 @@ updated under `full` exports a backbone and an expert that both moved; the famil
 
 1. `collect_rollouts.py` samples `--group-size` rollouts per episode from the newest checkpoint, at
    `--policy-version r`. GEM-4 runs `--task` episodes from seed `--seed + r * --episodes`, so each round sees new
-   start states. SmolVLA runs a frozen Flow-SDE `--cohort` with its noise seeded at `--seed + r`.
+   start states. A flow policy runs a frozen Flow-SDE `--cohort` with its noise, and a command flow expert's span
+   tokens, seeded at `--seed + r`.
 2. `robot_policy_rl.py` updates that checkpoint on the round's store under torchrun.
 3. The update's last checkpoint becomes the next round's policy. The worker reloads it from disk; no weights are
    pushed.
 4. Under `--eval-cohort`, `collect_rollouts.py` runs the update once on that deterministic cohort into
-   `<round>/eval`, SmolVLA's noise seeded at `--seed` every round.
+   `<round>/eval`, a flow policy's noise seeded at `--seed` every round.
 
 Only the last `--keep-policies` rounds keep their weights. `<out>/rounds.jsonl` records each round's checkpoint, the
 collection summary and the evaluation's. A round starts from fresh optimizer state.

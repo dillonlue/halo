@@ -217,6 +217,9 @@ class VlmLiberoFlowFamily(LiberoFlowFamilyBase):
     def backbone_source(self, checkpoint_dir: str | Path) -> tuple[str, str | None]:
         return resolve_backbone_source(checkpoint_dir, read_flow_expert_record(checkpoint_dir, self.record_format))
 
+    def backbone_model_type(self, checkpoint_dir: str | Path) -> str:
+        return read_flow_expert_record(checkpoint_dir, self.record_format)["model_type"]
+
     def save_updated_expert(
         self, policy: FlowExpertPolicy, directory: str | Path, *, parent: Path, backbone_trained: bool
     ) -> Path:

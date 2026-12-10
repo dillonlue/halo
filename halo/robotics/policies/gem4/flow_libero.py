@@ -193,6 +193,10 @@ class Gem4LiberoFlowFamily(LiberoFlowFamilyBase):
         release = read_flow_expert_record(checkpoint_dir, CONDITIONING_FORMAT)["release"]
         return release["name"], release["revision"]
 
+    def backbone_model_type(self, checkpoint_dir: str | Path) -> str:
+        """Every expert of this family sits on a GEM-4-VLA release."""
+        return Gem4Policy.config_class.model_type
+
     def load(
         self, model: str | Path, *, device: str | torch.device, dtype: torch.dtype | None = None
     ) -> tuple[FlowExpertPolicy, Path]:

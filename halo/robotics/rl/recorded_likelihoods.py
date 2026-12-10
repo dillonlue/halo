@@ -12,8 +12,8 @@ import torch
 from halo.robotics.artifacts import TensorStore, canonical_json
 from halo.robotics.policies.gem4.action_distribution import gaussian_log_density
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision, RobotPolicyBase
-from halo.robotics.rollouts.policy_workers import gem4_inputs, render_chat_inputs
-from halo.robotics.schema import PolicyDecision, PolicyFingerprints, RobotTrajectory
+from halo.robotics.rollouts.policy_workers import COMMAND_SAMPLING, gem4_inputs, render_chat_inputs
+from halo.robotics.schema import PolicyDecision, PolicyFingerprints, PolicyOutput, RobotTrajectory
 
 
 def decision_context(
@@ -57,6 +57,31 @@ def recorded_numerics(trajectories: Iterable[RobotTrajectory]) -> dict[str, Any]
             "store per worker setting"
         )
     return next(iter(recorded.values()), None)
+
+
+def require_policy_version(trajectory: RobotTrajectory, decision: PolicyDecision, policy_version: int) -> PolicyOutput:
+    """The decision's output; raises when another policy version sampled it, since a synchronous round trains only on
+    its own rollouts."""
+    output = decision.output
+    if output.policy_version != policy_version:
+        raise ValueError(
+            f"{trajectory.trajectory_id} decision {decision.decision_index} was sampled by policy version "
+            f"{output.policy_version}, not {policy_version}: a synchronous round trains only on its own rollouts"
+        )
+    return output
+
+
+def recorded_sampling(trajectories: Iterable[RobotTrajectory]) -> dict[str, Any]:
+    """The one set of sampling settings every decision of the rollouts recorded. Raises on rollouts of several, which
+    no one evaluator scores."""
+    sampled = {canonical_json(d.output.sampling): d.output.sampling for t in trajectories for d in t.decisions}
+    if len(sampled) != 1:
+        command = any(COMMAND_SAMPLING in settings for settings in sampled.values())
+        raise ValueError(
+            f"the rollouts sampled under {len(sampled)} settings {list(sampled.values())[:3]}; an update scores one "
+            f"Flow-SDE schedule{' and span temperature' if command else ''}, so collect one store per setting"
+        )
+    return next(iter(sampled.values()))
 
 
 def sampled_action_std(trajectories: Iterable[RobotTrajectory]) -> float | None:

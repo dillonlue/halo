@@ -161,7 +161,7 @@ class FlowSdeTrace:
             raise ValueError("FlowSdeTrace needs the fingerprint of the schedule that sampled it")
 
 
-def _grid_tensors(schedule: FlowSdeSchedule) -> tuple[torch.Tensor, torch.Tensor]:
+def grid_tensors(schedule: FlowSdeSchedule) -> tuple[torch.Tensor, torch.Tensor]:
     """fp32 ``times [K+1]`` (each step's start, then the action end, 0) and ``diffusion [K]``, as a trace records them."""
     return (
         torch.tensor((*schedule.start_times, 0.0), dtype=torch.float32),
@@ -200,7 +200,7 @@ def sample_flow_trace(
             else:
                 x = mean
             states.append(x)
-    grid_times, grid_diffusion = _grid_tensors(schedule)
+    grid_times, grid_diffusion = grid_tensors(schedule)
     return FlowSdeTrace(
         states=torch.stack(states, dim=1),
         times=grid_times,
@@ -212,7 +212,7 @@ def sample_flow_trace(
 
 def _verify_trace_schedule(trace: FlowSdeTrace, schedule: FlowSdeSchedule) -> None:
     """Raises when ``trace`` was not sampled under ``schedule``."""
-    grid_times, grid_diffusion = _grid_tensors(schedule)
+    grid_times, grid_diffusion = grid_tensors(schedule)
     if (
         trace.schedule_fingerprint != schedule.fingerprint
         or not torch.equal(trace.times.cpu(), grid_times)

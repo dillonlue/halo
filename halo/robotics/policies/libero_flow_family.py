@@ -102,6 +102,10 @@ class LiberoFlowFamilyBase(ABC):
     def backbone_source(self, checkpoint_dir: str | Path) -> tuple[str, str | None]:
         """The name and revision the backbone of the expert in ``checkpoint_dir`` loads from, read from its record."""
 
+    @abstractmethod
+    def backbone_model_type(self, checkpoint_dir: str | Path) -> str:
+        """The ``model_type`` of the backbone the expert in ``checkpoint_dir`` sits on, read without loading it."""
+
     def save_updated_expert(
         self, policy: FlowExpertPolicy, directory: str | Path, *, parent: Path, backbone_trained: bool
     ) -> Path:
