@@ -260,6 +260,10 @@ the step's divisor counts, and the trainer raises on a micro-batch whose evaluat
 `FROZEN_FIELDS` names the row fields the evaluator freezes before the first step, which the behavior snapshot holds
 beside the targets, and the trainer refuses any field it froze unnamed.
 
+`tests/cpu/robotics/test_joint_policy_gradient.py` checks the objective's gradient at ratio 1 against an exact
+derivative where a Bernoulli token unit and a Gaussian transition unit share a parameter: the gradient sums both
+units' scores under one advantage.
+
 ### Exploration
 
 The Gaussian baseline learns the mean only, at a configured exploration standard deviation. GEM-4 reads `temperature`
