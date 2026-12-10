@@ -88,9 +88,16 @@ def release_config(model_type: str):
 
 
 @functools.cache
-def release_processor(model_type: str):
+def _release_processor(model_type: str):
     release = VLM_RELEASES[model_type]
     return load_cached_processor(release, revision=PINNED_REVISIONS[release])
+
+
+def release_processor(model_type: str):
+    """A copy of the release's processor, loaded once. A render padded to a fixed length leaves that padding on the
+    fast tokenizer's backend, which ``save_pretrained`` writes into ``tokenizer.json`` and a reload then applies to
+    every render, so one shared processor would carry a test's padding into the backbones later tests save."""
+    return copy.deepcopy(_release_processor(model_type))
 
 
 def tiny_vlm_backbone(model_type: str, seed: int = 0, attn_implementation: str | dict = "eager") -> PreTrainedModel:

@@ -16,7 +16,7 @@ import torch
 from PIL import Image
 from safetensors.torch import load_file, save_file
 from torch.distributed.tensor import DTensor
-from transformers import Qwen3Config
+from transformers import AutoProcessor, Qwen3Config
 from trl import SFTConfig
 
 from halo.configs.script_arguments import CommonScriptArguments, ModelArguments
@@ -30,6 +30,7 @@ from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.flow_expert.checkpoints import FLOW_EXPERT_RECORD_FILE, FLOW_HEADS_FILE
 from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
+from halo.robotics.policies.libero_tool_commands import ToolCommand, render_tool_command_ids
 from halo.robotics.policies.normalization import BoundsQ99, denormalize, normalize
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.vlm_conditioning.adapter import PROPRIO_INPUT, VlmConditioningAdapter
@@ -59,6 +60,7 @@ from tests.common.tiny_vlm_backbones import (
     libero_payloads,
     release_config,
     release_processor,
+    save_tiny_vlm_backbone,
     tiny_vlm_adapter,
     tiny_vlm_backbone,
     tiny_vlm_flow_policy,
@@ -199,6 +201,21 @@ def test_the_processor_resamples_no_frame_at_the_pinned_side(model_type):
     assert (
         _rendered_pixels(processor, [resampled], True).shape != _rendered_pixels(processor, [resampled], False).shape
     )
+
+
+def test_a_padded_render_reaches_no_backbone_a_later_test_saves(model_type, images, tmp_path):
+    """An adapter's render pads its fast tokenizer's backend to the family's budget, a state save_pretrained writes into
+    tokenizer.json and a reload applies to every later render. The release processor each helper hands out is its own
+    copy, so a tiny backbone saved after such a render reloads unpadded and renders a whole tool-call span."""
+    adapter = tiny_vlm_adapter(model_type, tiny_vlm_backbone(model_type))
+    _observations(adapter, images, libero_contexts(images, INSTRUCTIONS))
+    assert adapter.processor.tokenizer.backend_tokenizer.padding["length"] == LIBERO_FLOW_TOKEN_BUDGETS[model_type]
+    processor = AutoProcessor.from_pretrained(save_tiny_vlm_backbone(tmp_path / "backbone", model_type))
+    assert processor.tokenizer.backend_tokenizer.padding is None
+    command = ToolCommand("Reaching the bowl.", "move_by", {"eef_position_delta": [0.0, 0.05, 0.0]})
+    kwargs = dict(VLM_CONDITIONING_FAMILIES[model_type].chat_template_kwargs)
+    span = render_tool_command_ids(processor, command, chat_template_kwargs=kwargs)
+    assert span[-1] == processor.tokenizer.eos_token_id and "move_by" in processor.tokenizer.decode(span)
 
 
 def test_the_prompt_of_a_libero_decision_is_pinned(model_type, images):
