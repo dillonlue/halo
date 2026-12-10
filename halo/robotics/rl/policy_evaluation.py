@@ -24,7 +24,8 @@ class PolicyEvaluation:
     critic's value of each decision's pre-action state, or None without a critic; ``old_kl`` fp32, each term of the
     closed-form KL from the policy before the update to the one being trained, or None where the policy has none;
     ``reference_kl`` fp32, each term of the closed-form KL from the policy being trained to a frozen reference policy,
-    carrying the policy's gradient, or None without a reference.
+    carrying the policy's gradient, or None without a reference; ``unit_branch [N, U]`` int64, each unit's index into
+    the evaluator's ``BRANCHES``, or None from an evaluator that declares none.
     Raises on other shapes or dtypes, on a recorded tensor that carries a gradient, and on a counted term of a padding
     decision, which reads the masks to the host."""
 
@@ -36,6 +37,7 @@ class PolicyEvaluation:
     values: torch.Tensor | None = None
     old_kl: torch.Tensor | None = None
     reference_kl: torch.Tensor | None = None
+    unit_branch: torch.Tensor | None = None
 
     def __post_init__(self):
         shape = tuple(self.log_probs.shape)
@@ -64,6 +66,12 @@ class PolicyEvaluation:
         if self.values is not None and (self.values.dtype != torch.float32 or tuple(self.values.shape) != shape[:1]):
             raise ValueError(
                 f"PolicyEvaluation.values must be fp32 [{shape[0]}], got {self.values.dtype} {list(self.values.shape)}"
+            )
+        branch = self.unit_branch
+        if branch is not None and (branch.dtype != torch.int64 or tuple(branch.shape) != shape[:2]):
+            raise ValueError(
+                f"PolicyEvaluation.unit_branch must be int64 [{shape[0]}, {shape[1]}], got {branch.dtype} "
+                f"{list(branch.shape)}"
             )
         if bool((self.term_mask.flatten(1).any(-1) & ~self.decision_mask).any()):
             raise ValueError(
@@ -103,14 +111,17 @@ class PolicyEvaluatorBase(ABC):
     ``logprob_level`` it accepts, the first when that is unset. ``TERM`` is what one log-density term is, as messages
     name it. ``FROZEN_FIELDS`` are the row fields :meth:`score_before_update` freezes, which the behavior snapshot
     holds. ``UNREAD_SETTINGS`` are the update config's fields this policy reads none of, which the trainer refuses off
-    their defaults. Every evaluation it returns counts the terms :meth:`term_mask` reads from the batch and the
-    decisions :meth:`decision_mask` reads. ``model`` is always the module a wrap such as FSDP2 shards in place, called
-    as a module so the wrap's hooks run."""
+    their defaults. ``BRANCHES`` names the branches its evaluations label units by, in the order ``unit_branch``
+    indexes them; an evaluator declaring any labels every evaluation, and one declaring none labels none. Every
+    evaluation it returns counts the terms :meth:`term_mask` reads from the batch and the decisions
+    :meth:`decision_mask` reads. ``model`` is always the module a wrap such as FSDP2 shards in place, called as a
+    module so the wrap's hooks run."""
 
     LOGPROB_LEVELS: tuple[str, ...]
     TERM: str
     FROZEN_FIELDS: tuple[str, ...]
     UNREAD_SETTINGS: tuple[str, ...]
+    BRANCHES: tuple[str, ...] = ()
 
     @abstractmethod
     def evaluate(

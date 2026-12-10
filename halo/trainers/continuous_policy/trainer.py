@@ -142,6 +142,12 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         reject_non_default_args(
             f"ContinuousPolicyTrainer with {type(evaluator).__name__}", args, *evaluator.UNREAD_SETTINGS
         )
+        undeclared = sorted(set(args.branch_clip_epsilons) - set(evaluator.BRANCHES))
+        if undeclared:
+            raise ValueError(
+                f"branch_clip_epsilons names {undeclared}, and {type(evaluator).__name__} labels its units by "
+                f"BRANCHES {list(evaluator.BRANCHES)}: name only branches the policy's evaluator declares"
+            )
         if (args.kl_coef > 0) != (reference_model is not None):
             raise ValueError(
                 f"kl_coef={args.kl_coef} with {'a' if reference_model is not None else 'no'} reference_model: the KL "
@@ -233,8 +239,11 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
         """The clipped surrogate summed over this batch's units, plus the weighted value loss under the value estimator,
         each divided by the step's count over every rank when ``num_items_in_batch`` holds it
         (:meth:`get_batch_samples`), else by this batch's own, from the batch's evaluation
-        (:func:`~halo.trainers.continuous_policy.objective.clipped_policy_objective`). A unit whose log-ratio is
-        non-finite or past ``max_log_ratio`` enters no term, and :meth:`_get_grad_norm` skips its step."""
+        (:func:`~halo.trainers.continuous_policy.objective.clipped_policy_objective`). Under ``loss_reduction: fixed``
+        the surrogate and the KL term divide instead by the decisions a full step holds,
+        ``per_device_train_batch_size`` per micro-batch of the step on every rank, or of this batch alone. A unit
+        whose log-ratio is non-finite or past ``max_log_ratio`` enters no term, and :meth:`_get_grad_norm` skips its
+        step."""
         args = self.args
         evaluation = self.evaluator.evaluate(
             model, inputs, level=self.logprob_level, with_values=args.advantage_estimator == "value"
@@ -251,24 +260,32 @@ class ContinuousPolicyTrainer(StoredMetricsMixin, DistributedTrainerMixin, Train
                 "the trainer attaches them to every row before the first step and on every resume, and the collator "
                 "stacks them; check that the dataset hands back the rows it holds"
             )
-        parts = clipped_policy_objective(evaluation, inputs, args)
+        parts = clipped_policy_objective(evaluation, inputs, args, self.evaluator.BRANCHES)
         if num_items_in_batch is None:
             unit_total = float(evaluation.unit_mask.sum())
-            row_total, scale = float(evaluation.decision_mask.sum()), 1.0
+            row_total, scale, micro_batches = float(evaluation.decision_mask.sum()), 1.0, 1
         else:
             unit_total, row_total = num_items_in_batch.tolist()
             # The training step divides each micro-batch's loss by the window's micro-batches, and FSDP2 averages
             # the gradients over the ranks; the scale undoes both, leaving the step's sum over its total.
             scale = self.current_gradient_accumulation_steps * self.parallelism_config.data_parallel_size
-        loss = parts.policy_sum * scale / max(unit_total, 1.0)
+            # A full step's, so an epoch's short last step divides by it too.
+            micro_batches = args.gradient_accumulation_steps * self.parallelism_config.data_parallel_size
+        if args.loss_reduction == "fixed":
+            policy_total = args.per_device_train_batch_size * micro_batches
+        else:
+            policy_total = max(unit_total, 1.0)
+        loss = parts.policy_sum * scale / policy_total
         if parts.reference_sum is not None:
-            loss = loss + args.kl_coef * parts.reference_sum * scale / max(unit_total, 1.0)
+            loss = loss + args.kl_coef * parts.reference_sum * scale / policy_total
         if parts.value_sum is not None:
             loss = loss + args.value_loss_coef * parts.value_sum * scale / max(row_total, 1.0)
         self.store_metrics(parts.metrics, train_eval="train")
         # A micro-batch with no usable unit stores these with no weight, so they keep the same keys on every rank and
         # count for nothing in the step's mean.
         self.store_metrics(parts.usable_metrics, train_eval="train", rows=parts.usable_weight)
+        for metrics, weight in parts.branch_metrics:
+            self.store_metrics(metrics, train_eval="train", rows=weight)
         # Only a training step's micro-batches decide its verdict, not a scoring pass run without gradients.
         if torch.is_grad_enabled():
             counts = parts.counts

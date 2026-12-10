@@ -129,13 +129,20 @@ guard](../reference/trainer-architecture.md#non-finite-steps)'s to skip, count a
 `target_kl` ends the update at the first step whose approx KL, over its usable units on every rank, exceeds it,
 a step skipped for another reason included; that step applies nothing, and a run saving by steps saves there.
 
-`loss_reduction` states how units weigh. A step's policy loss is the sum over its units of each unit's weight times
-its clipped surrogate, divided by the step's number of units on every rank; the value loss is the sum over its real
-rows divided by their number. The trainer counts both before the step's first forward, in one all-reduce, so a step
+`loss_reduction` states how units weigh. Under `decision` and `trajectory`, a step's policy loss is the sum over its
+units of each unit's weight times its clipped surrogate, divided by the step's number of units on every rank; the
+value loss is the sum over its real rows divided by their number. The trainer counts both before the step's first forward, in one all-reduce, so a step
 is one mean however its rows split over micro-batches, gradient accumulation and data-parallel ranks. Under
 `decision`, the default, every unit weighs 1, so a rollout weighs in proportion to its units: a short successful
 episode counts less than a 48-step failure. Under `trajectory`, a unit weighs the mean number of units per rollout
 over its own rollout's, so every rollout's units weigh the same in total over the update.
+
+Under `fixed`, every unit weighs 1, and the policy and KL terms divide by the decisions a full step holds instead of
+by the step's unit count: `per_device_train_batch_size × gradient_accumulation_steps ×` the data-parallel size. The
+config gives that count, so no collective computes it, and every unit's gradient takes the same share of its
+surrogate's at every step. A policy whose decisions hold a varying number of units, such as sampled command tokens,
+trains at one scale whatever lengths a step drew. Under `decision` that scale moves with the step's unit count. An
+epoch's short last step divides by the same count, so it weighs less. The value loss is unchanged.
 
 A step logs each of these as a mean over its micro-batches and ranks. `ratio`, `approx_kl`, `clip_fraction`,
 `ess_fraction` and the percentiles read a micro-batch's usable units alone, and a micro-batch with none is left out
@@ -149,6 +156,11 @@ of their mean:
   own.
 - `refused_units`, `skipped_step`, and `rollout_gap`, the mean gap per unit between the trainer's pre-update
   log-densities and the worker's.
+
+An evaluation that labels its units by branch ([The evaluation seam](#the-evaluation-seam)) also logs `ratio`,
+`clip_fraction`, `approx_kl`, `refused_units` and `rollout_gap` per branch, as `<metric>/<branch>`. Each is the pooled
+metric over that branch's units alone, a mean over the micro-batches that hold one. A step whose micro-batches hold no
+unit of a branch logs none of its keys, and the pooled metrics do not change.
 
 The ratio's denominator is `old_log_prob_source`. Under `behavior`, the default, it is the log-density the inference
 worker recorded for the sample. Under `trainer`, it is the trainer's own score from before the first step, as verl and
@@ -248,7 +260,8 @@ A `PolicyEvaluation` holds `N` decisions of `U` likelihood units of `E` log-dens
   padding decision counts no term, and the evaluation raises on one that does;
 - `values [N]`, the critic's value of each decision's pre-action state, or None;
 - `old_kl [N, U, E]`, the closed-form KL from the policy before the update per term, or None;
-- `reference_kl [N, U, E]`, the closed-form KL to a frozen reference policy per term, or None.
+- `reference_kl [N, U, E]`, the closed-form KL to a frozen reference policy per term, or None;
+- `unit_branch [N, U]`, int64, each unit's index into the evaluator's `BRANCHES`, or None.
 
 `log_ratios(denominator)` is each unit's log-ratio against `behavior` or `trainer`: the sum over its counted terms of
 each term's difference, taken before the sum, and exactly 0 on a unit with none. Summed first, a chunk of large
@@ -259,6 +272,13 @@ Every evaluation counts the terms the evaluator's `term_mask` reads from the bat
 the step's divisor counts, and the trainer raises on a micro-batch whose evaluation counts other units or decisions.
 `FROZEN_FIELDS` names the row fields the evaluator freezes before the first step, which the behavior snapshot holds
 beside the targets, and the trainer refuses any field it froze unnamed.
+
+An evaluator whose units come from different parts of the policy, such as command tokens and flow transitions, names
+those parts in `BRANCHES` and labels every evaluation's units with `unit_branch`. GEM-4's and the Flow-SDE evaluator
+declare none and label nothing, and the objective raises on an evaluation that does not match its evaluator. A labeled
+unit clips at its branch's `[low, high]` from `branch_clip_epsilons`, or at `clip_epsilon_low` and
+`clip_epsilon_high` where its branch is not named. The trainer refuses a key that names no branch of the evaluator.
+Each branch's metrics are logged beside the pooled ones ([The policy update](#the-policy-update)).
 
 `tests/cpu/robotics/test_joint_policy_gradient.py` checks the objective's gradient at ratio 1 against an exact
 derivative where a Bernoulli token unit and a Gaussian transition unit share a parameter: the gradient sums both
@@ -406,8 +426,9 @@ weight (1 under `loss_reduction: decision`; under `trajectory`, the mean units p
 + value_loss_coef · (1/D) Σ_d huber(V_d)`,
 
 where the surrogate term counts usable units only, `D` is the step's real decisions and the value term is PPO's
-clipped Huber loss. Under `decision` every transition weighs 1, and every decision holds K of them, so every decision
-weighs the same. `group_rollouts` refuses groups of unequal size and `drop_tied_groups` drops whole groups, so under
+clipped Huber loss. Under `loss_reduction: fixed`, `w_u` is 1 and the first term divides by the decisions a full
+step holds instead of by `U`. Under `decision` every transition weighs 1, and every decision holds K of them, so every
+decision weighs the same. `group_rollouts` refuses groups of unequal size and `drop_tied_groups` drops whole groups, so under
 `trajectory` every group weighs the same too, and under `decision` a group weighs its decisions.
 
 `kl_coef` above 0 adds the closed-form KL from the policy's transition to a frozen reference's at the same recorded

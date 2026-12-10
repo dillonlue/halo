@@ -11,7 +11,7 @@ from halo.config_validation import ValidatedConfig, reject_non_default_args, req
 AdvantageEstimator = Literal["group", "value"]
 LogprobLevel = Literal["chunk", "action", "element", "transition", "path"]
 OldLogProbSource = Literal["behavior", "trainer"]
-LossReduction = Literal["decision", "trajectory"]
+LossReduction = Literal["decision", "trajectory", "fixed"]
 DiscountUnit = Literal["primitive_step", "decision"]
 Truncation = Literal["bootstrap", "terminal"]
 
@@ -101,9 +101,12 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
     loss_reduction: LossReduction = field(
         default="decision",
         metadata={
-            "help": "A step's loss divides by its unit count on every rank. 'decision': each ratio unit weighs the "
-            "same, so a rollout weighs in proportion to its units. 'trajectory': a unit weighs the mean units per "
-            "rollout over its own rollout's, so every rollout weighs the same."
+            "help": "What weighs a step's units. 'decision' and 'trajectory' divide the step's loss by its unit count "
+            "on every rank. 'decision': each ratio unit weighs the same, so a rollout weighs in proportion to its "
+            "units. 'trajectory': a unit weighs the mean units per rollout over its own rollout's, so every rollout "
+            "weighs the same. 'fixed': each unit weighs the same, and the policy and KL terms divide by the decisions "
+            "a full step holds, per_device_train_batch_size x gradient_accumulation_steps x the data-parallel size, "
+            "whatever the step's unit count."
         },
     )
     kl_coef: float = field(
@@ -115,6 +118,13 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
     )
     clip_epsilon_low: float = field(default=0.2, metadata={"help": "The ratio's lower clip: 1 - epsilon."})
     clip_epsilon_high: float = field(default=0.2, metadata={"help": "The ratio's upper clip: 1 + epsilon."})
+    branch_clip_epsilons: dict[str, list[float]] = field(
+        default_factory=dict,
+        metadata={
+            "help": "[low, high] clip epsilons by branch name, for the units a policy evaluator that declares BRANCHES "
+            "labels with that branch; a branch not named clips at clip_epsilon_low and clip_epsilon_high (YAML only)."
+        },
+    )
     scale_rewards: Literal["group", "batch", "none"] = field(
         default="group",
         metadata={
@@ -214,6 +224,12 @@ class ContinuousPolicyConfig(ValidatedConfig, TrainingArguments):
         owner = type(self).__name__
         require_finite(owner, gt=0, lt=1, clip_epsilon_low=self.clip_epsilon_low)
         require_finite(owner, gt=0, clip_epsilon_high=self.clip_epsilon_high)
+        for branch, epsilons in self.branch_clip_epsilons.items():
+            if not isinstance(epsilons, list | tuple) or len(epsilons) != 2:
+                raise ValueError(f"{owner}.branch_clip_epsilons[{branch!r}] must be [low, high], got {epsilons!r}")
+            name = f"branch_clip_epsilons[{branch!r}]"
+            require_finite(owner, gt=0, lt=1, **{f"{name}[0]": epsilons[0]})
+            require_finite(owner, gt=0, **{f"{name}[1]": epsilons[1]})
         require_finite(owner, ge=0, behavior_gap_tolerance=self.behavior_gap_tolerance)
         # Past 40 a ratio's square, which the ESS sums, nears fp32's largest value.
         require_finite(owner, gt=0, le=40, max_log_ratio=self.max_log_ratio)
