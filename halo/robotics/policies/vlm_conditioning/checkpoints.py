@@ -19,6 +19,7 @@ from halo.robotics.policies.flow_expert.checkpoints import (
     read_flow_expert_record,
     save_flow_expert,
 )
+from halo.robotics.policies.flow_expert.conditioning import CommandConditioningAdapterBase
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.normalization import BoundsQ99
@@ -52,9 +53,15 @@ def save_vlm_flow_expert(
     returns it. The record holds the adapter's :meth:`~VlmConditioningAdapter.to_json_dict`, the backbone's
     ``backbone_name`` and ``backbone_revision``, a fingerprint of its weights as they are now and its numerics. A
     backbone that trained is fingerprinted as trained, so it is saved and loaded back on its own. Raises for another
-    adapter."""
+    adapter, a command adapter's among them."""
     if not isinstance(policy.adapter, VlmConditioningAdapter):
         raise ValueError(f"save_vlm_flow_expert saves a VlmConditioningAdapter's expert, got {type(policy.adapter)}")
+    if isinstance(policy.adapter, CommandConditioningAdapterBase):
+        raise ValueError(
+            f"save_vlm_flow_expert writes the {CONDITIONING_FORMAT} record, which holds no tool schema, feedback line "
+            "or span bound, so it would load a command expert as a plain one; a command expert has no save path "
+            "until #114 adds its record"
+        )
     return save_flow_expert(
         policy,
         directory,

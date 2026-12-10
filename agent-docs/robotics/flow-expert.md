@@ -104,6 +104,38 @@ of the steps `target_mask [B, T]` keeps. A dropped step, such as one past an epi
 action and neither counts nor scales the mean, and a batch whose mask keeps no step raises. This target mask is the
 supervised one; which transitions an RL update counts is `PolicyEvaluation.unit_mask`.
 
+## Command spans
+
+A backbone can also write a span after each prompt, such as a chat model's reasoning, tool call and turn terminator,
+for the expert to act on. Its adapter subclasses `CommandConditioningAdapterBase` (`conditioning.py`), which declares
+`max_span_tokens`, the terminator `span_terminator_id`, the bool `span_vocabulary [V]` of ids a span may hold,
+`encode_frames` and `with_spans`. Its `encode` returns a `CommandFlowConditioning`, whose features cover prompt and
+span, with `span_ids`, `span_mask`, `span_sampled [B]` and, unless encoded with `span_logits=False`, the fp32
+`span_logits [B, M, V]` predicting each slot from the same forward, -inf outside the span vocabulary.
+`tempered_log_probs(T)` is `log_softmax(span_logits / T)`, and `span_log_probs(T)` each span token's entry. The
+[VLM command adapter](vlm-conditioning.md#command-spans) implements it for Ministral 3 and Neso-4B.
+
+`CommandFlowExpertPolicy` (`command_policy.py`) is the policy over such an adapter, with a `CommandFlowExpertConfig`:
+
+- Given target actions, the forward returns `span_cross_entropy` plus `flow_loss_weight` times the flow-matching
+  loss, both from one encode (`supervised_loss`). The cross-entropy is the mean negative log-likelihood at T=1 over
+  every token of every sampled span, the reasoning, call and terminator alike. A prompt, feedback, pad or a span
+  carried from an earlier decision adds nothing. Its softmax runs over the counted slots alone, so a batch of carried
+  spans computes none and gives 0.
+- The flow-matching loss reaches the expert, the input embeddings (tied to the head), the projector, the vision tower
+  and the decoder layers below the read. It sends exactly zero to the layers at and above the read and to the final
+  norm, which only the cross-entropy reaches.
+- `sample_span(observations, temperature=T, generator=...)` draws each row's span from the softmax over the span
+  vocabulary at T, one token per forward, until the row draws the terminator or `max_span_tokens` tokens. It encodes
+  the frames once, then every forward encodes the whole decision at one shape and draws slot `j` from the whole
+  `[B, M, V]` log-softmax, so an update's encode of the finished span at that batch shape gives the recorded
+  log-probabilities bit for bit, where a KV cache would round them apart. A batch takes its longest span plus one
+  forwards, each holding fp32 span logits of 59 MB per row on Ministral 3 and 111 MB on Qwen3.5 at the 112-token
+  bound, and their log-softmax as much again. It calls the backbone outside the policy's own call and stops when every
+  row has ended, so it runs on an unsharded policy.
+- `SampledSpans` holds the observations with their spans, each token's log-probability, whether each row reached its
+  terminator, and the conditioning for the denoising chain, which carries no span logits.
+
 ## Training through the SFT path
 
 Given `actions` and `target_mask`, the forward returns the loss, so `DistributedSFTTrainer` trains the policy with no

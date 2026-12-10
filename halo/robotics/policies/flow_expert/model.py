@@ -28,7 +28,7 @@ _EMBEDDING_INIT_STD = 0.02
 
 @dataclass
 class FlowExpertOutput(ModelOutput):
-    """The fp32 flow-matching ``loss`` alone when the forward was given target ``actions``; otherwise the fp32
+    """The fp32 supervised ``loss`` alone when the forward was given target ``actions``; otherwise the fp32
     ``velocity [B, chunk_size, action_dim]`` when it was given noisy actions, the ``conditioning`` it encoded or was
     given, and the value head's fp32 ``state_values [B]`` under ``with_values``."""
 
@@ -161,8 +161,8 @@ class FlowExpertPolicy(PreTrainedModel):
     :class:`~halo.robotics.policies.flow_policy.FlowPolicy` interface. The backbone's parameters live under
     ``backbone.``, the expert's under ``expert.`` and the value head's, when it has one, under ``value_head.``: the
     names a run freezes, adapts or groups them by. The forward takes the adapter's observation tensors by keyword; with
-    target ``actions`` and their ``target_mask`` it returns the flow-matching loss, so Halo's SFT trainer trains the
-    policy as it is."""
+    target ``actions`` and their ``target_mask`` it returns :meth:`supervised_loss`, the flow-matching loss here, so
+    Halo's SFT trainer trains the policy as it is."""
 
     config: FlowExpertConfig
     config_class = FlowExpertConfig
@@ -216,7 +216,7 @@ class FlowExpertPolicy(PreTrainedModel):
         **observations: torch.Tensor,
     ) -> FlowExpertOutput:
         """Encodes ``observations`` unless ``conditioning`` is given. Then, given the normalized target ``actions [B,
-        chunk_size, action_dim]`` and their bool ``target_mask [B, chunk_size]``, returns the flow-matching loss; given
+        chunk_size, action_dim]`` and their bool ``target_mask [B, chunk_size]``, returns :meth:`supervised_loss`; given
         fp32 ``noisy_actions`` at fp32 ``timesteps [B]``, their velocity, and under ``with_values`` each row's value.
         ``use_cache`` is the flag Halo's SFT trainer passes every forward; the policy keeps no cache. Raises on an
         observation entry that is not a tensor, such as a flag a trainer adds, which the adapter would otherwise
@@ -256,7 +256,7 @@ class FlowExpertPolicy(PreTrainedModel):
                     "FlowExpertPolicy.forward takes target actions with their target_mask and without noisy actions "
                     "or with_values"
                 )
-            loss = flow_matching_loss(lambda x, tau: self.expert(x, tau, conditioning), actions, target_mask)
+            loss = self.supervised_loss(conditioning, actions, target_mask)
             # The loss alone: HF's evaluation detaches every other output as a prediction tensor.
             return FlowExpertOutput(loss=loss)
         if (noisy_actions is None) != (timesteps is None):
@@ -266,6 +266,13 @@ class FlowExpertPolicy(PreTrainedModel):
         if with_values:
             values = self.value_head(conditioning.features, conditioning.feature_mask, conditioning.proprio)
         return FlowExpertOutput(velocity=velocity, conditioning=conditioning, state_values=values)
+
+    def supervised_loss(
+        self, conditioning: FlowConditioning, actions: torch.Tensor, target_mask: torch.Tensor
+    ) -> torch.Tensor:
+        """The fp32 flow-matching loss of the normalized target ``actions`` over the steps ``target_mask`` keeps, under
+        ``conditioning``."""
+        return flow_matching_loss(lambda x, tau: self.expert(x, tau, conditioning), actions, target_mask)
 
     def encode_observation(self, observations: Mapping[str, torch.Tensor]) -> FlowConditioning:
         """The conditioning of one decision per row, read by every velocity call of that decision. Runs as a call of

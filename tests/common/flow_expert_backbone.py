@@ -53,7 +53,8 @@ class TinyAdapter(ConditioningAdapterBase):
         return normalized_actions.float() * ACTION_SCALE + ACTION_OFFSET
 
 
-def tiny_flow_expert_config(**overrides) -> FlowExpertConfig:
+def tiny_flow_expert_config(config_class: type[FlowExpertConfig] = FlowExpertConfig, **overrides) -> FlowExpertConfig:
+    """A ``config_class`` at the tiny expert's sizes, ``overrides`` set over them."""
     fields = {
         "chunk_size": 2,
         "action_dim": 2,
@@ -63,7 +64,7 @@ def tiny_flow_expert_config(**overrides) -> FlowExpertConfig:
         "intermediate_size": 64,
         "num_action_queries": 2,
     }
-    return FlowExpertConfig(**{**fields, **overrides})
+    return config_class(**{**fields, **overrides})
 
 
 def tiny_flow_expert_policy(feature_dim: int = 24, seed: int = 0, **overrides) -> FlowExpertPolicy:

@@ -1,6 +1,6 @@
 """Tiny Ministral 3 3B and Neso-4B backbones for CPU tests: each release's own config at its pinned revision with the
-towers cut to a few narrow layers, its own processor and chat template, the conditioning adapter and flow policy over
-them, and LIBERO decisions to render through them."""
+towers cut to a few narrow layers, its own processor and chat template, the conditioning adapters and flow policies over
+them, the assistant spans its template writes, and LIBERO decisions to render through them."""
 
 import copy
 import functools
@@ -12,11 +12,15 @@ from transformers import AutoModelForImageTextToText, PreTrainedModel
 
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC, LIBERO_CAMERAS
+from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.libero_policy import build_libero_payload
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import DecisionContext
+from halo.robotics.policies.robot_tools import ROBOT_TOOLS
 from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
+from halo.robotics.policies.vlm_conditioning.commands import CommandConditioningAdapter
+from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
 from halo.robotics.policies.vlm_conditioning.libero import (
     LIBERO_FLOW_PROMPT,
     LIBERO_FLOW_TOKEN_BUDGETS,
@@ -27,6 +31,8 @@ from tests.common.models import MINISTRAL_3_3B, NESO_4B, PINNED_REVISIONS
 from tests.common.tokenizers import load_cached_config, load_cached_processor
 
 VLM_RELEASES = {"mistral3": MINISTRAL_3_3B, "qwen3_5": NESO_4B}
+# The span bound of a tiny command policy: room for the assistant span below, and logits [B, M, V] a CPU test holds.
+TINY_SPAN_TOKENS = 64
 LIBERO_ACTION_DIM = LIBERO_ACTION_SPEC.dim
 LIBERO_FRAME_SIDE = 256
 # LIBERO-Spatial's train-split 1st and 99th percentiles of the 8-D state and the 7-D action, rounded.
@@ -128,6 +134,68 @@ def tiny_vlm_flow_policy(model_type: str, seed: int = 0, **expert) -> FlowExpert
     with torch.random.fork_rng():
         torch.manual_seed(seed)
         return FlowExpertPolicy(config, backbone, tiny_vlm_adapter(model_type, backbone))
+
+
+def tiny_command_adapter(model_type: str, backbone: PreTrainedModel, **settings) -> CommandConditioningAdapter:
+    """A command adapter over the release's processor at the family's token budget, listing ``ROBOT_TOOLS`` with a
+    feedback line, a span of at most :data:`TINY_SPAN_TOKENS`; ``settings`` override any of these, the processor
+    included."""
+    defaults = {
+        "processor": release_processor(model_type),
+        "prompt": LIBERO_FLOW_PROMPT,
+        "proprio_bounds": LIBERO_STATE_BOUNDS,
+        "action_bounds": LIBERO_ACTION_BOUNDS,
+        "tools": ROBOT_TOOLS,
+        "show_feedback": True,
+        "max_span_tokens": TINY_SPAN_TOKENS,
+    }
+    return CommandConditioningAdapter(backbone.config, **{**defaults, **settings})
+
+
+def tiny_command_flow_policy(
+    model_type: str, seed: int = 0, max_span_tokens: int = TINY_SPAN_TOKENS, **expert
+) -> CommandFlowExpertPolicy:
+    """A command flow policy over :func:`tiny_vlm_backbone` and :func:`tiny_command_adapter`, its spans at most
+    ``max_span_tokens``, with a tiny expert over LIBERO's 7-D actions, drawn from ``seed``."""
+    backbone = tiny_vlm_backbone(model_type, seed)
+    config = tiny_flow_expert_config(
+        CommandFlowExpertConfig, **{"chunk_size": 4, "action_dim": LIBERO_ACTION_DIM, **expert}
+    )
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        adapter = tiny_command_adapter(model_type, backbone, max_span_tokens=max_span_tokens)
+        return CommandFlowExpertPolicy(config, backbone, adapter)
+
+
+def assistant_span(model_type: str, content: str, tool_calls: list[dict]) -> list[int]:
+    """The ids the release's chat template writes for an assistant turn of ``content`` and ``tool_calls`` (each
+    ``{"name", "arguments"}``) after the generation prompt, through its tokenizer's ``eos_token``; asserts that the
+    prompt's ids followed by them are the ids of the whole conversation, so appending them reproduces the template."""
+    processor = release_processor(model_type)
+    settings = {"tools": list(ROBOT_TOOLS), **dict(VLM_CONDITIONING_FAMILIES[model_type].chat_template_kwargs)}
+    turn = [{"role": "user", "content": [{"type": "text", "text": "Task: probe"}]}]
+    answer = {
+        "role": "assistant",
+        "content": content,
+        "tool_calls": [{"type": "function", "function": call} for call in tool_calls],
+    }
+    prompt = processor.apply_chat_template(turn, add_generation_prompt=True, tokenize=False, **settings)
+    full = processor.apply_chat_template([*turn, answer], tokenize=False, **settings)
+    assert full.startswith(prompt), "the template writes the assistant turn after its generation prompt"
+    tokenizer = processor.tokenizer
+    ids = tokenizer(full[len(prompt) :], add_special_tokens=False)["input_ids"]
+    prompt_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
+    assert tokenizer(full, add_special_tokens=False)["input_ids"] == prompt_ids + ids
+    end = ids.index(tokenizer.eos_token_id)
+    return ids[: end + 1]
+
+
+def span_tensors(spans: list[list[int]], max_span_tokens: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """``spans`` as int64 ids ``[B, max_span_tokens]``, 0 after each span, and their int64 lengths ``[B]``."""
+    ids = torch.zeros(len(spans), max_span_tokens, dtype=torch.long)
+    for row, span in enumerate(spans):
+        ids[row, : len(span)] = torch.tensor(span)
+    return ids, torch.tensor([len(span) for span in spans])
 
 
 def libero_observation(

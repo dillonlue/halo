@@ -107,6 +107,48 @@ cast to their weights' dtype, and computes in bf16, while the expert receives fp
 backbone: the `zero` schedule's Euler replay, a stochastic trace rescored to ratio 1 directly and through
 `evaluate_flow_rows`, and this wrap.
 
+## Command spans
+
+`CommandConditioningAdapter` (`commands.py`) conditions the expert on a span the backbone writes after each prompt:
+the reasoning, the tool call and the end of the turn, in the family's own format. Ministral 3 writes its reasoning as
+plain content before `[TOOL_CALLS]`, and Neso-4B before `<tool_call>`, since the family keeps `enable_thinking=False`.
+
+- Prompt: `tools` is the tool schema the family's chat template lists, such as `ROBOT_TOOLS`. Under `show_feedback`
+  the user turn ends with `Feedback: <text>`, or `Feedback: none.` for a decision shown no correction. Without either,
+  a decision renders bit for bit as `VlmConditioningAdapter` renders it.
+- Budget: `COMMAND_FLOW_TOKEN_BUDGETS` pads every row to 912 tokens for Ministral 3 and 1024 for Qwen3.5, room for
+  the longest LIBERO-Object or LIBERO-Spatial prompt with `ROBOT_TOOLS` and the longest rule feedback, then a span of
+  `MAX_COMMAND_SPAN_TOKENS` (112). `build_observations` raises when a prompt leaves fewer than `max_span_tokens`
+  positions.
+- Terminator: a span ends at the tokenizer's `eos_token`, `</s>` for Ministral 3 and `<|im_end|>` for Qwen3.5, the
+  token each template writes after an assistant turn. The adapter refuses a processor whose template ends the turn
+  otherwise, such as a Qwen3.5 tokenizer whose eos is `<|endoftext|>`.
+- Span vocabulary: `span_vocabulary` admits every id the tokenizer has but the config's image and video
+  placeholders, which the forward would read as frames, so a sampled one would fail the next encode. Qwen3.5's head
+  also has 243 ids past its tokenizer, which no span holds. The span logits are -inf outside the span vocabulary, so
+  drawing and scoring share one softmax, and `with_spans` refuses a span holding such an id.
+
+`build_observations` gives each row an empty span, and `with_spans(observations, span_ids, span_lengths,
+sampled=...)` sets one. `encode` writes each row's span at its first pad, attended, and runs the backbone's forward
+once. That forward gives the expert `feature_layer`'s states over prompt and span. Its head also projects the logits
+predicting each span slot, at the position before the slot, through `logits_to_keep` as per-row positions `[B, M]`.
+The head thus runs inside the backbone's forward, where an FSDP2 wrap's hooks cover it, and its logits are cast to
+fp32. Causal attention keeps every prompt position blind to the span, so the expert reads the span only through the
+span's own positions.
+
+`encode_frames` encodes the frames as the forward takes them in `mm_encoder_outputs`, a Pixtral tower's one per call,
+and `encode` takes them as `frames` or encodes them itself, so a sampler encodes a decision's frames once.
+`span_logits=False` projects no span logits, for the conditioning a denoising chain reads.
+
+`sampled` marks the rows whose decision sampled their span. A decision that keeps an earlier span re-encodes it on its
+own observation and holds no token of its own. As with prompts alone, a row's features and span logits encode alike
+alone and batched, and bit for bit alike in every slot of one batch shape.
+
+`to_json_dict` adds the tools, `show_feedback`, `max_span_tokens` and the terminator to the record, and its rendered
+probe includes the tools and the feedback line. The policy over this adapter, its loss and its span sampler are in
+[Flow-matching action expert](flow-expert.md#command-spans). `tests/cpu/robotics/test_vlm_command_conditioning.py`
+holds both.
+
 ## Saving and loading
 
 `save_vlm_flow_expert(policy, directory, backbone_name=..., backbone_revision=...)` (`checkpoints.py`) saves the
@@ -241,3 +283,4 @@ Ministral 3's barely do.
 - Halo's FSDP2 wrap finds no decoder-layer list under `backbone`, so it shards the policy as one group, all-gathered
   for the whole forward.
 - LoRA and full fine-tuning of these backbones have not run on the real checkpoints.
+- A command expert has no save path: `save_vlm_flow_expert` refuses a `CommandConditioningAdapter`.

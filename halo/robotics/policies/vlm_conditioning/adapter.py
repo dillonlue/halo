@@ -3,6 +3,7 @@
 once with its hidden states (a Pixtral tower's frames encoded one per call before it), and one layer's states over
 every image and text token handed to the flow expert beside the normalized state."""
 
+import inspect
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -44,9 +45,10 @@ class FlowChatPrompt:
         pairs = {name: tuple(tuple(pair) for pair in data[name]) for name in ("cameras", "state_layout")}
         return cls(**{**data, **pairs})
 
-    def messages(self, instruction: str, state: Sequence[float]) -> list[dict[str, Any]]:
-        """The system and user turns of one decision, each frame an ``{"type": "image"}`` placeholder in camera order.
-        Raises when ``state`` is not as wide as ``state_layout``."""
+    def messages(self, instruction: str, state: Sequence[float], feedback: str | None = None) -> list[dict[str, Any]]:
+        """The system and user turns of one decision, each frame an ``{"type": "image"}`` placeholder in camera order,
+        and a ``feedback`` text, when given, on a line of its own after the state. Raises when ``state`` is not as wide
+        as ``state_layout``."""
         widths = [width for _, width in self.state_layout]
         if len(state) != sum(widths):
             raise ValueError(
@@ -62,7 +64,8 @@ class FlowChatPrompt:
         for _, label in self.cameras:
             content += [{"type": "text", "text": f"{text}\n{label}:"}, {"type": "image"}]
             text = ""
-        content.append({"type": "text", "text": f"\nState: {vectors}"})
+        shown = "" if feedback is None else f"\nFeedback: {feedback}"
+        content.append({"type": "text", "text": f"\nState: {vectors}{shown}"})
         return [{"role": "system", "content": self.system_prompt}, {"role": "user", "content": content}]
 
 
@@ -138,6 +141,11 @@ class VlmConditioningAdapter(ConditioningAdapterBase):
         self.action_bounds = action_bounds
         self.max_length = max_length
 
+    @property
+    def observation_inputs(self) -> frozenset[str]:
+        """The entries :meth:`encode` takes: the family's model inputs and :data:`PROPRIO_INPUT`."""
+        return frozenset({*self.family.model_inputs, PROPRIO_INPUT})
+
     def build_observations(
         self, instructions: Sequence[str], states: torch.Tensor, frames: Mapping[str, np.ndarray]
     ) -> dict[str, torch.Tensor]:
@@ -147,78 +155,17 @@ class VlmConditioningAdapter(ConditioningAdapterBase):
         proprio_dim]`` normalized under :data:`PROPRIO_INPUT`. Raises when the processor returns other tensors than the
         family's ``model_inputs``, when a row renders past ``max_length`` or the state is another width than the
         bounds."""
-        if states.dim() != 2 or states.shape != (len(instructions), self.proprio_dim):
-            raise ValueError(
-                f"VlmConditioningAdapter: {len(instructions)} decisions take states [{len(instructions)}, "
-                f"{self.proprio_dim}], got {tuple(states.shape)}"
-            )
-        side = self.family.image_side
-        conversations = [
-            _with_frames(
-                self.prompt.messages(instruction, state),
-                [_square_frame(frames[camera][row], side) for camera, _ in self.prompt.cameras],
-            )
-            for row, (instruction, state) in enumerate(zip(instructions, states.tolist(), strict=True))
-        ]
-        padding = (
-            {"padding": True} if self.max_length is None else {"padding": "max_length", "max_length": self.max_length}
-        )
-        try:
-            rendered = self.processor.apply_chat_template(
-                conversations,
-                add_generation_prompt=True,
-                tokenize=True,
-                return_dict=True,
-                return_tensors="pt",
-                # Right padding: causal attention and a hybrid's recurrent layers read every real token before any
-                # pad, so a row's states do not depend on its batch.
-                processor_kwargs={"padding_side": "right", **padding},
-                **dict(self.family.chat_template_kwargs),
-            )
-        except ValueError as error:
-            # Padded to max_length, rows of unequal lengths mean one renders past it: the processor reports a ragged
-            # batch.
-            if self.max_length is None or "Unable to create tensor" not in str(error):
-                raise
-            raise ValueError(
-                f"VlmConditioningAdapter: a decision renders past max_length {self.max_length}; build the adapter "
-                "with a longer max_length"
-            ) from error
-        if set(rendered) != set(self.family.model_inputs):
-            raise ValueError(
-                f"VlmConditioningAdapter: {type(self.processor).__name__} returned {sorted(rendered)}, not the "
-                f"{self.model_type} family's model_inputs {sorted(self.family.model_inputs)}"
-            )
-        if self.max_length is not None and rendered["input_ids"].shape[1] != self.max_length:
-            raise ValueError(
-                f"VlmConditioningAdapter: a decision renders to {rendered['input_ids'].shape[1]} tokens, past "
-                f"max_length {self.max_length}; build the adapter with a longer max_length"
-            )
-        return {
-            **{name: rendered[name] for name in self.family.model_inputs},
-            PROPRIO_INPUT: normalize(states.float(), self.proprio_bounds),
-        }
+        return self._render_decisions(instructions, states, frames, feedback=None, tools=None)
 
     def encode(self, backbone: nn.Module, observations: Mapping[str, torch.Tensor]) -> FlowConditioning:
         """Runs the backbone's own forward on the model inputs, a Pixtral tower's frames encoded one per call, and reads
         ``feature_layer``'s hidden states over every position the attention mask keeps, frames and template included,
         so a row encodes alike in every slot of a batch of one shape. Raises unless ``observations`` holds exactly the
         family's model inputs and :data:`PROPRIO_INPUT`."""
-        expected = {*self.family.model_inputs, PROPRIO_INPUT}
-        if set(observations) != expected:
-            raise ValueError(
-                f"VlmConditioningAdapter.encode takes {sorted(expected)}, got {sorted(observations)}: build them with "
-                "build_observations"
-            )
+        self._validate_observations(observations)
         inputs = {name: observations[name] for name in self.family.model_inputs}
-        if isinstance(getattr(backbone.model, "vision_tower", None), PixtralVisionModel):
-            # Pixtral packs every frame of a call into one attention sequence under a block mask, so a frame's features
-            # would round by its offset there, which the other decisions of its batch set.
-            inputs["mm_encoder_outputs"] = {
-                "image": _encode_frames_alone(backbone, inputs.pop("pixel_values"), inputs.pop("image_sizes"))
-            }
         # The head projects one position per row: the expert reads hidden states, never logits.
-        outputs = backbone(**inputs, output_hidden_states=True, use_cache=False, logits_to_keep=1)
+        outputs = self._backbone_outputs(backbone, inputs, logits_to_keep=1)
         return FlowConditioning(
             features=outputs.hidden_states[self.feature_layer],
             feature_mask=inputs["attention_mask"].bool(),
@@ -256,9 +203,118 @@ class VlmConditioningAdapter(ConditioningAdapterBase):
             "action_bounds": asdict(self.action_bounds),
         }
 
-    def _render_probe(self) -> str:
-        """The chat text of a fixed decision under ``prompt``, its frames left as the template's placeholders."""
-        messages = self.prompt.messages("probe", [0.0] * self.proprio_dim)
+    def _render_decisions(
+        self,
+        instructions: Sequence[str],
+        states: torch.Tensor,
+        frames: Mapping[str, np.ndarray],
+        *,
+        feedback: Sequence[str | None] | None,
+        tools: Sequence[Mapping[str, Any]] | None,
+    ) -> dict[str, torch.Tensor]:
+        """:meth:`build_observations`' tensors, each row's turn ending at its ``feedback`` text when one is given and
+        the chat template listing ``tools`` when given."""
+        if states.dim() != 2 or states.shape != (len(instructions), self.proprio_dim):
+            raise ValueError(
+                f"VlmConditioningAdapter: {len(instructions)} decisions take states [{len(instructions)}, "
+                f"{self.proprio_dim}], got {tuple(states.shape)}"
+            )
+        side = self.family.image_side
+        shown = [None] * len(instructions) if feedback is None else feedback
+        conversations = [
+            _with_frames(
+                self.prompt.messages(instruction, state, text),
+                [_square_frame(frames[camera][row], side) for camera, _ in self.prompt.cameras],
+            )
+            for row, (instruction, state, text) in enumerate(zip(instructions, states.tolist(), shown, strict=True))
+        ]
+        padding = (
+            {"padding": True} if self.max_length is None else {"padding": "max_length", "max_length": self.max_length}
+        )
+        try:
+            rendered = self.processor.apply_chat_template(
+                conversations,
+                add_generation_prompt=True,
+                tokenize=True,
+                return_dict=True,
+                return_tensors="pt",
+                # Right padding: causal attention and a hybrid's recurrent layers read every real token before any
+                # pad, so a row's states do not depend on its batch.
+                processor_kwargs={"padding_side": "right", **padding},
+                **self._template_kwargs(tools),
+            )
+        except ValueError as error:
+            # Padded to max_length, rows of unequal lengths mean one renders past it: the processor reports a ragged
+            # batch.
+            if self.max_length is None or "Unable to create tensor" not in str(error):
+                raise
+            raise ValueError(
+                f"VlmConditioningAdapter: a decision renders past max_length {self.max_length}; build the adapter "
+                "with a longer max_length"
+            ) from error
+        if set(rendered) != set(self.family.model_inputs):
+            raise ValueError(
+                f"VlmConditioningAdapter: {type(self.processor).__name__} returned {sorted(rendered)}, not the "
+                f"{self.model_type} family's model_inputs {sorted(self.family.model_inputs)}"
+            )
+        if self.max_length is not None and rendered["input_ids"].shape[1] != self.max_length:
+            raise ValueError(
+                f"VlmConditioningAdapter: a decision renders to {rendered['input_ids'].shape[1]} tokens, past "
+                f"max_length {self.max_length}; build the adapter with a longer max_length"
+            )
+        return {
+            **{name: rendered[name] for name in self.family.model_inputs},
+            PROPRIO_INPUT: normalize(states.float(), self.proprio_bounds),
+        }
+
+    def _template_kwargs(self, tools: Sequence[Mapping[str, Any]] | None) -> dict[str, Any]:
+        """The chat template's keywords: the family's, and ``tools`` when given."""
+        return {**dict(self.family.chat_template_kwargs), **({} if tools is None else {"tools": list(tools)})}
+
+    def _validate_observations(self, observations: Mapping[str, torch.Tensor]) -> None:
+        """Raises unless ``observations`` holds exactly :attr:`observation_inputs`."""
+        if set(observations) != self.observation_inputs:
+            raise ValueError(
+                f"{type(self).__name__}.encode takes {sorted(self.observation_inputs)}, got {sorted(observations)}: "
+                "build them with build_observations"
+            )
+
+    def _backbone_outputs(
+        self,
+        backbone: nn.Module,
+        inputs: Mapping[str, torch.Tensor],
+        *,
+        logits_to_keep: int | torch.Tensor,
+        frames: Mapping[str, BaseModelOutputWithPooling] | None = None,
+    ) -> Any:
+        """The backbone's own forward on its model ``inputs`` with every hidden state, the head projecting the
+        positions ``logits_to_keep`` names as the backbone's forward takes it. ``frames``, :meth:`_encode_frames` of
+        these inputs, replace the pixels when given; a Pixtral tower's are encoded here when not."""
+        inputs = dict(inputs)
+        if frames is None and isinstance(getattr(backbone.model, "vision_tower", None), PixtralVisionModel):
+            frames = self._encode_frames(backbone, inputs)
+        if frames is not None:
+            inputs.pop("pixel_values")
+            inputs["mm_encoder_outputs"] = dict(frames)
+        return backbone(**inputs, output_hidden_states=True, use_cache=False, logits_to_keep=logits_to_keep)
+
+    def _encode_frames(
+        self, backbone: nn.Module, inputs: Mapping[str, torch.Tensor]
+    ) -> dict[str, BaseModelOutputWithPooling]:
+        """The features of every frame in the model ``inputs``, as the backbone's forward takes them in
+        ``mm_encoder_outputs``: the tower's ``get_image_features`` on the inputs it names, as the forward calls it."""
+        if isinstance(getattr(backbone.model, "vision_tower", None), PixtralVisionModel):
+            # Pixtral packs every frame of a call into one attention sequence under a block mask, so a frame's features
+            # would round by its offset there, which the other decisions of its batch set.
+            return {"image": _encode_frames_alone(backbone, inputs["pixel_values"], inputs["image_sizes"])}
+        encode = backbone.model.get_image_features
+        named = {name: inputs[name] for name in inspect.signature(encode).parameters if name in inputs}
+        return {"image": encode(**named, return_dict=True)}
+
+    def _render_probe(self, *, feedback: str | None = None, tools: Sequence[Mapping[str, Any]] | None = None) -> str:
+        """The chat text of a fixed decision under ``prompt``, its frames left as the template's placeholders, with
+        ``feedback`` and ``tools`` rendered as :meth:`_render_decisions` renders them."""
+        messages = self.prompt.messages("probe", [0.0] * self.proprio_dim, feedback)
         return self.processor.apply_chat_template(
-            messages, add_generation_prompt=True, tokenize=False, **dict(self.family.chat_template_kwargs)
+            messages, add_generation_prompt=True, tokenize=False, **self._template_kwargs(tools)
         )

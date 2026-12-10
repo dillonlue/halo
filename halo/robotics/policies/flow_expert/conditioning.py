@@ -1,13 +1,23 @@
 """What a backbone hands the flow expert, and the adapter interface each backbone implements to hand it over: its
 hidden states with their mask and the robot's proprioception, read once per decision, and the decoding of a denoised
-chunk into the robot's actions."""
+chunk into the robot's actions. A command adapter's backbone also writes a span after each prompt, whose positions the
+expert reads and whose logits come from the same forward."""
 
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 import torch
 from torch import nn
+
+# The observation entries holding a decision's span: the token ids [B, M], how many of them each row holds [B], and
+# whether this decision sampled them [B].
+SPAN_IDS_INPUT = "span_ids"
+SPAN_LENGTHS_INPUT = "span_lengths"
+SPAN_SAMPLED_INPUT = "span_sampled"
+SPAN_INPUTS = frozenset({SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT, SPAN_SAMPLED_INPUT})
 
 
 @dataclass(frozen=True, eq=False)
@@ -42,6 +52,77 @@ class FlowConditioning:
             raise ValueError("FlowConditioning.feature_mask leaves a row with no feature for the expert to attend to")
 
 
+@dataclass(frozen=True, eq=False, kw_only=True)
+class CommandFlowConditioning(FlowConditioning):
+    """A :class:`FlowConditioning` whose features and mask also cover the span the backbone writes after each prompt.
+    ``span_ids [B, M]`` holds each row's span in its first slots and 0 after them, and ``span_mask [B, M]`` marks
+    those slots. ``span_logits [B, M, V]``, when the encode computed them, are the fp32 logits predicting each slot,
+    read at the position before it in the same forward, -inf at every id no span may hold. ``span_sampled [B]`` is
+    true where this decision sampled its span, and false where it carries one sampled at an earlier decision, whose
+    tokens are none of this decision's. Raises on other shapes or dtypes."""
+
+    span_ids: torch.Tensor
+    span_mask: torch.Tensor
+    span_logits: torch.Tensor | None
+    span_sampled: torch.Tensor
+
+    def __post_init__(self):
+        super().__post_init__()
+        batch = self.features.shape[0]
+        slots = self.span_ids.shape[1] if self.span_ids.dim() == 2 else -1
+        logits = self.span_logits
+        if (
+            self.span_ids.dtype != torch.long
+            or tuple(self.span_ids.shape) != (batch, slots)
+            or self.span_mask.dtype != torch.bool
+            or tuple(self.span_mask.shape) != (batch, slots)
+            or (logits is not None and (logits.dtype != torch.float32 or logits.shape[:2] != (batch, slots)))
+            or (logits is not None and logits.dim() != 3)
+            or self.span_sampled.dtype != torch.bool
+            or tuple(self.span_sampled.shape) != (batch,)
+        ):
+            raise ValueError(
+                f"CommandFlowConditioning over {batch} rows needs int64 span_ids [B, M], a bool span_mask [B, M], fp32 "
+                f"span_logits [B, M, V] or None and a bool span_sampled [B], got {self.span_ids.dtype} "
+                f"{tuple(self.span_ids.shape)}, {self.span_mask.dtype} {tuple(self.span_mask.shape)}, "
+                f"{None if logits is None else (logits.dtype, tuple(logits.shape))} and {self.span_sampled.dtype} "
+                f"{tuple(self.span_sampled.shape)}"
+            )
+
+    @property
+    def sampled_span_mask(self) -> torch.Tensor:
+        """The bool ``[B, M]`` slots holding a token this decision sampled: every slot of a sampled span, none of a
+        carried one."""
+        return self.span_mask & self.span_sampled[:, None]
+
+    def require_span_logits(self) -> torch.Tensor:
+        """``span_logits``; raises when the encode that built this conditioning computed none."""
+        if self.span_logits is None:
+            raise ValueError(
+                "CommandFlowConditioning was encoded without span logits, as a sampler hands the denoising chain its "
+                "conditioning; encode the decision with span_logits=True to score its span"
+            )
+        return self.span_logits
+
+    def tempered_log_probs(self, temperature: float) -> torch.Tensor:
+        """The fp32 ``[B, M, V]`` ``log_softmax(span_logits / temperature)``: the distribution each slot is drawn from
+        at that temperature, over the ids a span may hold. Raises unless the temperature is positive and finite, and
+        without span logits."""
+        if not (math.isfinite(temperature) and temperature > 0):
+            raise ValueError(
+                f"CommandFlowConditioning: temperature {temperature} gives no distribution to draw from or score; "
+                "sample at a positive, finite temperature"
+            )
+        return torch.log_softmax(self.require_span_logits() / temperature, dim=-1)
+
+    def span_log_probs(self, temperature: float) -> torch.Tensor:
+        """The fp32 ``[B, M]`` log-probability of each span token under :meth:`tempered_log_probs`, 0 at a slot no span
+        holds. A sampler that drew slot ``j`` from ``tempered_log_probs(temperature)[:, j]`` at this batch shape
+        recorded these values bit for bit."""
+        drawn = self.tempered_log_probs(temperature).gather(-1, self.span_ids[..., None]).squeeze(-1)
+        return torch.where(self.span_mask, drawn, 0.0)
+
+
 class ConditioningAdapterBase(ABC):
     """One backbone's side of a flow-expert policy, and its only model-specific part. ``feature_dim`` is the width of
     the hidden states it hands over and ``proprio_dim`` that of the proprioception; the expert projects both to its
@@ -60,3 +141,87 @@ class ConditioningAdapterBase(ABC):
     def decode_actions(self, normalized_actions: torch.Tensor) -> torch.Tensor:
         """A denoised chunk ``[B, T, action_dim]`` in the space the expert was trained in, as the robot's fp32
         actions."""
+
+
+class CommandConditioningAdapterBase(ConditioningAdapterBase):
+    """An adapter whose backbone also writes a span after each decision's prompt, such as a chat model's reasoning,
+    tool call and turn terminator. ``encode`` appends the span :meth:`with_spans` added and returns a
+    :class:`CommandFlowConditioning`. A span holds at most ``max_span_tokens`` ids, each one the bool
+    ``span_vocabulary [V]`` admits, and a sampled one ends at the first ``span_terminator_id``."""
+
+    max_span_tokens: int
+    span_terminator_id: int
+    span_vocabulary: torch.Tensor
+
+    @abstractmethod
+    def encode_frames(self, backbone: nn.Module, observations: Mapping[str, torch.Tensor]) -> Any:
+        """The backbone's encoding of the frames of ``observations``, which :meth:`encode` takes as ``frames`` so a
+        sampler encodes them once per decision."""
+
+    @abstractmethod
+    def encode(
+        self,
+        backbone: nn.Module,
+        observations: Mapping[str, torch.Tensor],
+        *,
+        frames: Any = None,
+        span_logits: bool = True,
+    ) -> CommandFlowConditioning:
+        """As :meth:`ConditioningAdapterBase.encode`, the span's positions read beside the prompt's. ``frames`` is
+        :meth:`encode_frames` of these observations, encoded here when not given; under ``span_logits`` the same
+        forward projects the logits predicting each span slot."""
+
+    def with_spans(
+        self,
+        observations: Mapping[str, torch.Tensor],
+        span_ids: torch.Tensor,
+        span_lengths: torch.Tensor,
+        *,
+        sampled: torch.Tensor,
+    ) -> dict[str, torch.Tensor]:
+        """``observations`` with each row's span: the first ``span_lengths [B]`` of int64 ``span_ids [B,
+        max_span_tokens]``, and the bool ``sampled [B]`` marking the rows whose decision sampled theirs. Raises on
+        other shapes or dtypes, on a length outside ``[0, max_span_tokens]``, on a span holding an id outside
+        ``span_vocabulary`` and on a sampled row whose span is empty. The checks read the spans to the host."""
+        batch = span_lengths.shape[0] if span_lengths.dim() == 1 else -1
+        name = type(self).__name__
+        if (
+            span_ids.dtype != torch.long
+            or tuple(span_ids.shape) != (batch, self.max_span_tokens)
+            or span_lengths.dtype != torch.long
+            or sampled.dtype != torch.bool
+            or tuple(sampled.shape) != (batch,)
+        ):
+            raise ValueError(
+                f"{name}.with_spans takes int64 span_ids [B, {self.max_span_tokens}], int64 span_lengths [B] and a "
+                f"bool sampled [B], got {span_ids.dtype} {tuple(span_ids.shape)}, {span_lengths.dtype} "
+                f"{tuple(span_lengths.shape)} and {sampled.dtype} {tuple(sampled.shape)}: pad each span with zeros to "
+                "max_span_tokens and give its length"
+            )
+        if bool(((span_lengths < 0) | (span_lengths > self.max_span_tokens)).any()):
+            raise ValueError(
+                f"{name}.with_spans: span lengths {span_lengths.tolist()} fall outside 0 to max_span_tokens "
+                f"{self.max_span_tokens}; cut the span, or build the adapter with a larger max_span_tokens"
+            )
+        held = span_ids[torch.arange(self.max_span_tokens, device=span_ids.device)[None] < span_lengths[:, None]]
+        vocabulary = self.span_vocabulary.to(held.device)
+        admitted = (held >= 0) & (held < vocabulary.shape[0]) & vocabulary[held.clamp(0, vocabulary.shape[0] - 1)]
+        excluded = held[~admitted]
+        if excluded.numel():
+            raise ValueError(
+                f"{name}.with_spans: the spans hold ids {sorted(set(excluded.tolist()))}, which no span may hold: an "
+                "image or video placeholder the backbone would read as a frame, or an id the tokenizer does not "
+                "have. Write a span from text through the tokenizer, or draw it with sample_span, which never draws "
+                "them"
+            )
+        if bool((sampled & (span_lengths == 0)).any()):
+            raise ValueError(
+                f"{name}.with_spans: a row marked sampled holds an empty span; a sampled span holds at least its first "
+                "token, so mark an empty span unsampled"
+            )
+        return {
+            **observations,
+            SPAN_IDS_INPUT: span_ids,
+            SPAN_LENGTHS_INPUT: span_lengths,
+            SPAN_SAMPLED_INPUT: sampled,
+        }
