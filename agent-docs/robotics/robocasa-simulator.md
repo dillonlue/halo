@@ -55,10 +55,11 @@ the ready line (`halo_simulator_server.render_device`):
 - It reads that GPU's PCI bus ID from the CUDA driver and places each EGL device: on the bus its DRM file leads to
   (`/sys/class/drm/cardN/device`), or for an NVIDIA device without one (no nvidia-drm module) on the bus of the CUDA
   device it names; as the software renderer when it says so (`EGL_MESA_device_software`); or nowhere, as a DRM node
-  off PCI (simpledrm) is. It then sets `MUJOCO_EGL_DEVICE_ID` to the first EGL device on CUDA's GPU. EGL lists every
-  GPU on the node, a software renderer and sometimes a duplicate, in an order of its own, so a CUDA index read as an
-  EGL index can name another GPU, on a shared node another job's, and nothing checked it before. On Della's H200
-  nodes EGL has listed the job's GPU first.
+  off PCI (simpledrm) is. It then sets `MUJOCO_EGL_DEVICE_ID` to the first EGL device on CUDA's GPU. EGL's order is
+  its own, so a CUDA index read as an EGL index can name another device. On Della's H200 nodes NVIDIA's EGL lists the
+  GPUs the job's cgroup allows, first, then Mesa lists a device for every GPU's DRM node, which cannot initialize,
+  and its software renderer: a one-GPU job's GPU is EGL device 0, and a two-GPU job's software device lies past the
+  ten MuJoCo reaches.
 - Without a visible GPU it picks the first software device; it never picks a GPU or an unplaced device then.
 - A `MUJOCO_EGL_DEVICE_ID` set beforehand that names another GPU or an unplaced device stops the server with both bus
   IDs and the EGL index of CUDA's GPU; a software device is allowed. Leave it unset: robosuite refuses at import a
@@ -68,6 +69,14 @@ the ready line (`halo_simulator_server.render_device`):
   lives, and from the first again, opening and closing each context on its own thread. It stops if a frame is a
   single color, the frames differ, or a GPU's contexts report a CPU rasterizer as `GL_RENDERER` (another vendor's
   EGL device on that card): a renderer that fails this returns wrong frames later without an error.
+
+A GPU can fail the check while CUDA and `nvidia-smi` call it healthy, with no ECC error, pending row remap or
+recovery action. On a Della H200 that every server refused, a context rendered the check scene a few pixels off a
+healthy H200's frame. Once a second context on that GPU was destroyed, the first returned unrelated memory. Under 50
+servers each frame took minutes and came back nearly black, and GL raised no error. Such a GPU refuses every server
+until the cluster's admins reset it: report its node, bus ID and UUID, and render on another GPU. Healthy H200s
+render the check scene and LIBERO's frames bit for bit alike, so a server moved to one renders the frames it would
+have.
 
 The ready line's `render_device` is the bus ID rendered on, `"software"`, or null under another `MUJOCO_GL`, whose
 backend picks its device itself. A render that stalls holds the server before its ready line, so a pool's
@@ -151,9 +160,11 @@ state, since settle-step physics can differ in its last bits between CPU types.
 worker count, sessions per worker, and `gpus`, CUDA device ids spread over the workers) or over endpoints someone else
 runs; `build_simulator_pool` launches `<sim-python> -m <serve_module>`. A worker given a GPU sees only that one in
 `CUDA_VISIBLE_DEVICES` and inherits no `MUJOCO_EGL_DEVICE_ID`, so its server picks the EGL device on it ([Render
-device](#render-device)); the scripts take these ids as `--sim-gpus`. Every start asks for the backend's state keys,
-so no episode depends on a server's default. When one launched worker fails to start, the pool stops the ones already
-up before it raises. Every worker, a restarted one included, must report the identity the first one reported, or the
+device](#render-device)); the scripts take these ids as `--sim-gpus`. When a worker's server exits before its ready
+line, which is how a render check refusal ends, the worker starts on the pool's next GPU with a warning naming the
+GPU it left (`resolve_worker_gpus`). Every start asks for the backend's state keys, so no episode depends on a server's
+default. When one launched worker fails to start, on every GPU it may use, the pool stops the ones already up before
+it raises. Every worker, a restarted one included, must report the identity the first one reported, or the
 one the pool was given (`simulator_identity`); `require_server_info()` returns the first report. After a worker's
 ready line the pool keeps reading its stdout into the log, so a server that prints never blocks on a full pipe.
 `run_episode(spec, play)` holds one session slot for the episode, so episodes beyond the slots wait. Each attempt

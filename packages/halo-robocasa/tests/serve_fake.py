@@ -3,8 +3,9 @@ process to kill. ``--success-at 0`` never succeeds; ``--hang-once PATH`` hangs t
 PATH; ``--fail-start-once PATH`` fails the start of the first server to create PATH; ``--stdout-bytes-per-step N``
 prints N bytes on stdout at every step; ``--robocasa-commit`` and ``--layout-shift`` make it another simulator, or one
 whose seeds draw other kitchens; ``--robocasa-state`` reports the RoboCasa state vectors a session asks for, the end
-effector's position among them, which a chat policy's robot tools expand from; every start reports ``--hostname``
-(``fake-host``) and the CPU ``fake cpu`` as its host."""
+effector's position among them, which a chat policy's robot tools expand from; ``--refuse-gpu ID``, repeatable,
+exits before the ready line when ``CUDA_VISIBLE_DEVICES`` is ID, as a server whose render check refuses its GPU does;
+every start reports ``--hostname`` (``fake-host``) and the CPU ``fake cpu`` as its host."""
 
 import argparse
 import json
@@ -79,7 +80,11 @@ def main() -> int:
     parser.add_argument("--layout-shift", type=int, default=0, help="added to every seed's layout draw")
     parser.add_argument("--robocasa-state", action="store_true", help="report the RoboCasa state vectors asked for")
     parser.add_argument("--hostname", default="fake-host", help="the host name every start reports")
+    parser.add_argument("--refuse-gpu", action="append", default=[], help="exit before ready on this CUDA device")
     args = parser.parse_args()
+    if os.environ.get("CUDA_VISIBLE_DEVICES") in args.refuse_gpu:
+        sys.stderr.write("RuntimeError: a second context on another thread rendered the check scene differently\n")
+        return 1
     success_at = args.success_at or None
     server = SimulatorServer(
         lambda request: _ScriptedSimulator(

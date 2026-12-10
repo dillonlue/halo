@@ -9,6 +9,7 @@ import json
 import os
 import signal
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import aiohttp
@@ -38,6 +39,7 @@ from halo.robotics.simulation.worker_pool import (
     _Worker,
     build_simulator_pool,
     build_worker_env,
+    resolve_worker_gpus,
 )
 from tests.common.simulator_servers import FAKE_BACKENDS, ROBOCASA, ROBOCASA_FAKE
 
@@ -711,15 +713,44 @@ def test_each_launched_worker_sees_only_its_gpu_and_picks_its_own_egl_device():
     """A pool's GPUs are its process's CUDA devices. An inherited MUJOCO_EGL_DEVICE_ID is an EGL index, which names
     another GPU on a node whose EGL order differs from CUDA's, so a worker given a GPU drops it."""
     launch = SimulatorLaunch(command=("sim",), num_workers=3, gpus=(1, 0))
+    # Each worker tries its own GPU, handed out in turn, then the others.
+    assert [resolve_worker_gpus(launch, index) for index in range(3)] == [(1, 0), (0, 1), (1, 0)]
     job = {"CUDA_VISIBLE_DEVICES": "4,7", "MUJOCO_EGL_DEVICE_ID": "4", "HOME": "/home"}
-    envs = [build_worker_env(launch, index, job) for index in range(3)]
+    envs = [build_worker_env(launch, resolve_worker_gpus(launch, index)[0], job) for index in range(3)]
     assert [env["CUDA_VISIBLE_DEVICES"] for env in envs] == ["7", "4", "7"]
     assert all("MUJOCO_EGL_DEVICE_ID" not in env and env["HOME"] == "/home" for env in envs)
-    assert build_worker_env(launch, 0, {})["CUDA_VISIBLE_DEVICES"] == "1"
+    assert build_worker_env(launch, 1, {})["CUDA_VISIBLE_DEVICES"] == "1"
     shared = SimulatorLaunch(command=("sim",), num_workers=1)
-    assert build_worker_env(shared, 0, job) == job
+    assert resolve_worker_gpus(shared, 0) == () and build_worker_env(shared, None, job) == job
     with pytest.raises(ValueError, match="GPU 1 is not one of the CUDA devices CUDA_VISIBLE_DEVICES='4' shows"):
-        build_worker_env(launch, 0, {"CUDA_VISIBLE_DEVICES": "4"})
+        build_worker_env(launch, 1, {"CUDA_VISIBLE_DEVICES": "4"})
+
+
+def _process_environ(pid: int) -> dict[str, str]:
+    entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    return dict(entry.decode().split("=", 1) for entry in entries if b"=" in entry)
+
+
+def test_a_worker_whose_gpu_refuses_it_starts_on_the_pools_next_gpu(tmp_path, monkeypatch, caplog):
+    """A GPU whose renderer fails the server's render check refuses every worker on it, so those workers start on
+    the pool's other GPU, with a warning naming the GPU they left; a worker every GPU refuses stops the start."""
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,7")
+    launch = dataclasses.replace(ROBOCASA.launch("--refuse-gpu", "4", num_workers=2), gpus=(0, 1))
+
+    async def run(launch):
+        async with ROBOCASA.pool(tmp_path, launch=launch) as pool:
+            visible = [_process_environ(worker.process.pid)["CUDA_VISIBLE_DEVICES"] for worker in pool._workers]
+            return visible, await pool.run_episode(ROBOCASA.episode(), _play_to_end)
+
+    visible, (_, termination) = asyncio.run(run(launch))
+    assert visible == ["7", "7"] and termination.reason == "success"
+    assert (
+        "simulator worker exited with status 1 before it was ready on GPU 0 (worker 0; its stderr says why); "
+        "starting it on GPU 1"
+    ) in caplog.text
+    refused_everywhere = dataclasses.replace(launch, command=(*launch.command, "--refuse-gpu", "7"))
+    with pytest.raises(RuntimeError, match=r"on every GPU it may use: GPU [01] \(status 1\), GPU [01] \(status 1\)"):
+        asyncio.run(run(refused_everywhere))
 
 
 def test_a_pool_holds_one_simulator_across_its_workers(tmp_path):

@@ -27,7 +27,8 @@ class SimulatorLaunch:
     """How to start local workers: ``command`` runs one server (``--host``, ``--port 0`` and ``--max-sessions`` are
     appended) and prints its ``{"event": "ready", ...}`` line on stdout. ``gpus``, CUDA device ids of this process, are
     spread over the workers: each worker sees only its own GPU, and its server picks the EGL device on that GPU by
-    PCI bus ID."""
+    PCI bus ID. A worker whose server exits before its ready line on one GPU starts again on the next
+    (:func:`resolve_worker_gpus`)."""
 
     command: tuple[str, ...]
     num_workers: int
@@ -57,14 +58,32 @@ class EpisodeFailed(RuntimeError):
     """An episode could not finish in ``max_episode_attempts`` attempts because its workers kept dying."""
 
 
-def build_worker_env(launch: SimulatorLaunch, index: int, environ: Mapping[str, str]) -> dict[str, str]:
-    """Worker ``index``'s environment: ``environ`` and ``launch.env``, then, when ``launch.gpus`` is set, only its own
-    GPU in ``CUDA_VISIBLE_DEVICES`` and no ``MUJOCO_EGL_DEVICE_ID``, which is an EGL index, not a CUDA one; the server
-    finds the EGL device on that GPU itself."""
-    env = {**environ, **launch.env}
+class WorkerExitedBeforeReady(RuntimeError):
+    """A launched worker's process exited before its ready line, as a server does whose render check refuses its
+    GPU's renderer."""
+
+    def __init__(self, status: int):
+        super().__init__(f"simulator worker exited with status {status} before it was ready")
+        self.status = status
+
+
+def resolve_worker_gpus(launch: SimulatorLaunch, index: int) -> tuple[int, ...]:
+    """The GPUs worker ``index`` tries, in order: its own share of ``launch.gpus``, handed out in turn, then the others
+    in launch order; none without ``launch.gpus``. A GPU whose renderer fails the server's render check fails it for
+    every worker on it, while CUDA and nvidia-smi report that GPU healthy."""
     if not launch.gpus:
+        return ()
+    own = index % len(launch.gpus)
+    return launch.gpus[own:] + launch.gpus[:own]
+
+
+def build_worker_env(launch: SimulatorLaunch, gpu: int | None, environ: Mapping[str, str]) -> dict[str, str]:
+    """The environment of a worker on ``gpu``, one of ``launch.gpus``, or on none: ``environ`` and ``launch.env``,
+    then, given a GPU, only that GPU in ``CUDA_VISIBLE_DEVICES`` and no ``MUJOCO_EGL_DEVICE_ID``, which is an EGL
+    index, not a CUDA one; the server finds the EGL device on that GPU itself."""
+    env = {**environ, **launch.env}
+    if gpu is None:
         return env
-    gpu = launch.gpus[index % len(launch.gpus)]
     visible = env.get("CUDA_VISIBLE_DEVICES")
     if visible is None:
         env["CUDA_VISIBLE_DEVICES"] = str(gpu)
@@ -174,6 +193,34 @@ class SimulatorWorkerPool:
         )
 
     async def _spawn(self, index: int) -> _Worker:
+        """Starts worker ``index`` on the first of :func:`resolve_worker_gpus` its server reports ready on, with a
+        warning for each GPU it exited on; raises when it exited on every one. Without GPUs it starts once, in the
+        launch's own environment."""
+        launch = self._launch
+        assert launch is not None
+        gpus = resolve_worker_gpus(launch, index)
+        if not gpus:
+            return await self._start(index, None)
+        exits = []
+        for attempt, gpu in enumerate(gpus):
+            try:
+                return await self._start(index, gpu)
+            except WorkerExitedBeforeReady as error:
+                exits.append(f"GPU {gpu} (status {error.status})")
+                if attempt + 1 < len(gpus):
+                    logger.warning(
+                        "%s on GPU %d (worker %d; its stderr says why); starting it on GPU %d",
+                        error,
+                        gpu,
+                        index,
+                        gpus[attempt + 1],
+                    )
+        raise RuntimeError(
+            f"simulator worker {index} exited before it was ready on every GPU it may use: {', '.join(exits)}. Its "
+            "server's stderr says why"
+        )
+
+    async def _start(self, index: int, gpu: int | None) -> _Worker:
         launch = self._launch
         assert launch is not None
         process = await asyncio.create_subprocess_exec(
@@ -185,7 +232,7 @@ class SimulatorWorkerPool:
             "--max-sessions",
             str(launch.sessions_per_worker),
             stdout=asyncio.subprocess.PIPE,
-            env=build_worker_env(launch, index, os.environ),
+            env=build_worker_env(launch, gpu, os.environ),
         )
         try:
             ready = await asyncio.wait_for(self._read_ready(process), launch.startup_timeout_s)
@@ -215,7 +262,7 @@ class SimulatorWorkerPool:
                 message = json.loads(line)
                 if isinstance(message, dict) and message.get("event") == "ready":
                     return message
-        raise RuntimeError(f"simulator worker exited with status {await process.wait()} before it was ready")
+        raise WorkerExitedBeforeReady(await process.wait())
 
     @staticmethod
     async def _log_stdout(index: int, process: asyncio.subprocess.Process) -> None:
