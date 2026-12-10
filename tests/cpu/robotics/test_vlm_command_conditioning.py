@@ -44,11 +44,13 @@ INSTRUCTIONS = [
     "pick up the bowl",
     "pick up the black bowl on the stove and place it on the plate",
 ]
-# The longest LIBERO-Object or LIBERO-Spatial instruction, and the longest corrections RuleFeedbackWorker writes.
+# The longest LIBERO-Object or LIBERO-Spatial instruction, and the corrections RuleFeedbackWorker writes, the
+# no_progress one at its longest.
 LONGEST_INSTRUCTION = "pick up the black bowl in the top drawer of the wooden cabinet and place it on the plate"
 RULE_FEEDBACK = (
     "The gripper closed on nothing. Open it and approach the object again.",
     "The arm has moved 0.9 cm in the last 24 steps. Move toward the target.",
+    "Open the gripper to release the object.",
 )
 MOVE_LEFT = [{"name": "move_by", "arguments": {"eef_position_delta": [0.0, 0.05, 0.0]}}]
 GRASP = [{"name": "set_gripper", "arguments": {"gripper": "close"}}]
@@ -222,9 +224,10 @@ def test_the_tools_prompt_with_the_longest_feedback_leaves_room_for_the_span_bou
     backbone = tiny_vlm_backbone(model_type)
     adapter = tiny_command_adapter(model_type, backbone, max_span_tokens=LIBERO_TOOL_COMMAND_MAX_TOKENS)
     side = LIBERO_FRAME_SIDE
-    frames = {camera: np.zeros((2, side, side, 3), dtype=np.uint8) for camera in LIBERO_CAMERAS}
-    states = torch.full((2, adapter.proprio_dim), -12.3456)
-    decisions = ([LONGEST_INSTRUCTION] * 2, states, frames)
+    rows = len(RULE_FEEDBACK)
+    frames = {camera: np.zeros((rows, side, side, 3), dtype=np.uint8) for camera in LIBERO_CAMERAS}
+    states = torch.full((rows, adapter.proprio_dim), -12.3456)
+    decisions = ([LONGEST_INSTRUCTION] * rows, states, frames)
     observations = adapter.build_observations(*decisions, feedback=list(RULE_FEEDBACK))
     budget = COMMAND_FLOW_TOKEN_BUDGETS[model_type]
     assert adapter.max_length == budget == observations["input_ids"].shape[1]

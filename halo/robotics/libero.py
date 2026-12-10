@@ -84,6 +84,7 @@ LIBERO_BACKEND = SimulatorBackend(
     state_keys=LIBERO_STATE_KEYS,
     scene_ids=LIBERO_SCENE_IDS,
     scene_splits=("libero_spatial", "libero_object", "libero_goal", "libero_10"),
+    end_effector_position_key="robot0_eef_pos",
 )
 
 

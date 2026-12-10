@@ -124,7 +124,8 @@ The server enforces these rules:
 `halo/robotics/simulation/` is the trainer's side. A `SimulatorBackend` (`simulation/backend.py`) holds what Halo
 knows about a backend before any server answers: the name its server reports, the module its environment serves with
 `python -m`, the action spec and controller parts a live server must report, the default cameras, the state keys,
-the scene splits and the scene entries that name a started scene. RoboCasa's is `ROBOCASA_BACKEND`
+the scene splits and the scene entries that name a started scene. Its `end_effector_position_key` names the state
+vector holding the end-effector position, in the frame its position actions move it in. RoboCasa's is `ROBOCASA_BACKEND`
 (`halo/robotics/robocasa.py`), and every CLI passes it explicitly: the pool and the client have no default backend.
 `SimulatorClient` takes the backend, and its `start` checks every session with `verify_action_space(backend, live)`,
 which raises when the server's action size, bounds, part order or control frequency differ from the backend's; the

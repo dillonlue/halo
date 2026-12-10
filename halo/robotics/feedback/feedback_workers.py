@@ -11,11 +11,13 @@ from typing import Any, Literal
 import numpy as np
 
 from halo.robotics.artifacts import ImageStore
+from halo.robotics.datasets.libero_subgoals import LIFT_MIN_RISE_M
 from halo.robotics.policies.chat_policy import chat_content_parts, engine_messages
-from halo.robotics.robocasa import PANDA_OMRON_ACTION_SPEC
+from halo.robotics.policies.libero_tool_executor import is_gripper_settled
+from halo.robotics.robocasa import ROBOCASA_BACKEND
 from halo.robotics.rollouts.episode_runner import FeedbackHook
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
-from halo.robotics.schema import FeedbackEvent, ImageRef, PolicyDecision, RobotObservation
+from halo.robotics.schema import ActionSpec, FeedbackEvent, ImageRef, PolicyDecision, RobotObservation
 from halo.robotics.simulation.client import SimulatorClient, SimulatorSession
 
 _ON_TRACK = "OK"
@@ -25,10 +27,8 @@ _CRITIQUE_REQUEST = (
 )
 # Turn terminators of the supported chat templates, which a decoded completion keeps.
 _END_MARKERS = ("<|im_end|>", "</s>")
-_EEF = "robot0_base_to_eef_pos"
 _EEF_QUAT = "robot0_base_to_eef_quat"
 _GRIPPER_QPOS = "robot0_gripper_qpos"
-_GRIPPER = PANDA_OMRON_ACTION_SPEC.component("gripper_close").start
 
 
 @dataclass(frozen=True)
@@ -108,32 +108,61 @@ def build_feedback_hook(worker: FeedbackWorkerBase, trigger: FeedbackTrigger) ->
     return hook
 
 
+def _finger_gap(observation: RobotObservation) -> float | None:
+    """The fingers' separation in metres, or None for an observation that records no finger joints."""
+    fingers = observation.state.get(_GRIPPER_QPOS)
+    return None if fingers is None else abs(fingers[0] - fingers[1])
+
+
 class RuleFeedbackWorker(FeedbackWorkerBase):
-    """Failure detectors on what the policy itself observes: the tracked position (the end effector by default) has
-    not moved more than ``progress_m`` over the last ``window`` steps, or the gripper closed fully on nothing."""
+    """Failure detectors on what the policy itself observes, checked in this order: the gripper closed fully on
+    nothing; with ``stalled_holding``, the fingers settled on something, the tracked position risen
+    :data:`LIFT_MIN_RISE_M` since the gripper last started closing and then still over the last ``window`` steps; and
+    the tracked position (the end effector by default) moving less than ``progress_m`` over them, with
+    ``wait_for_gripper`` only once the fingers held steady over them. ``position_key`` names the tracked state vector,
+    whose third coordinate points up, and ``action_spec`` the action vector whose ``gripper_close`` component the
+    actions that ran are read at; both default to RoboCasa's PandaOmron."""
 
     mode = "rule"
 
     def __init__(
-        self, *, window: int = 24, progress_m: float = 0.01, empty_grip_m: float = 0.002, position_key: str = _EEF
+        self,
+        *,
+        window: int = 24,
+        progress_m: float = 0.01,
+        empty_grip_m: float = 0.002,
+        position_key: str = ROBOCASA_BACKEND.end_effector_position_key,
+        action_spec: ActionSpec = ROBOCASA_BACKEND.action_spec,
+        stalled_holding: bool = False,
+        wait_for_gripper: bool = False,
     ):
         self.window, self.progress_m, self.empty_grip_m = window, progress_m, empty_grip_m
         self.position_key = position_key
-        self.source = f"rule:no_progress({window},{progress_m})+empty_grasp({empty_grip_m})"
+        self.gripper_index = action_spec.component("gripper_close").start
+        self.stalled_holding, self.wait_for_gripper = stalled_holding, wait_for_gripper
+        options = "".join(
+            f"+{name}"
+            for name, on in (("wait_for_gripper", wait_for_gripper), ("stalled_holding", stalled_holding))
+            if on
+        )
+        self.source = f"rule:no_progress({window},{progress_m})+empty_grasp({empty_grip_m}){options}"
 
     async def diagnose(self, client, session, observations, decisions) -> Diagnosis | None:
+        """Raises when the observations carry no tracked position, or no finger joints for ``wait_for_gripper`` or
+        ``stalled_holding`` to read once the arm stopped."""
         recent = observations[-(self.window + 1) :]
         if len(recent) <= self.window:
             return None
         steps = tuple(o.step_index for o in recent)
         current = recent[-1]
-        fingers = current.state.get(_GRIPPER_QPOS)
+        gap = _finger_gap(current)
         # The last action that ran, not the chunk's end: a rollout may execute only a chunk's first steps.
         last = decisions[-1] if decisions else None
         closing = (
-            bool(last and last.executed_steps) and last.output.action_chunk[last.executed_steps - 1][_GRIPPER] > 0
+            bool(last and last.executed_steps)
+            and last.output.action_chunk[last.executed_steps - 1][self.gripper_index] > 0
         )
-        if fingers is not None and closing and abs(fingers[0] - fingers[1]) < self.empty_grip_m:
+        if gap is not None and closing and gap < self.empty_grip_m:
             return Diagnosis(
                 "empty_grasp", "The gripper closed on nothing. Open it and approach the object again.", steps
             )
@@ -142,13 +171,43 @@ class RuleFeedbackWorker(FeedbackWorkerBase):
                 f"RuleFeedbackWorker tracks {self.position_key!r}; the observations carry {sorted(current.state)}"
             )
         travelled = math.dist(recent[0].state[self.position_key], current.state[self.position_key])
-        if travelled < self.progress_m:
-            return Diagnosis(
-                "no_progress",
-                f"The arm has moved {100 * travelled:.1f} cm in the last {self.window} steps. Move toward the target.",
-                steps,
-            )
-        return None
+        # Written so a NaN distance reads as moving.
+        if not travelled < self.progress_m:
+            return None
+        settled = None
+        if self.wait_for_gripper or (self.stalled_holding and closing):
+            gaps = [_finger_gap(observation) for observation in recent]
+            if None in gaps:
+                raise KeyError(
+                    f"RuleFeedbackWorker reads the finger gap {_GRIPPER_QPOS!r} over its window; the observations "
+                    f"carry {sorted(current.state)}"
+                )
+            settled = is_gripper_settled(gaps, opening=False)
+        if self.stalled_holding and closing and settled and self._lifted_since_close(observations, decisions):
+            return Diagnosis("stalled_holding", "Open the gripper to release the object.", steps)
+        if self.wait_for_gripper and not settled:
+            return None
+        return Diagnosis(
+            "no_progress",
+            f"The arm has moved {100 * travelled:.1f} cm in the last {self.window} steps. Move toward the target.",
+            steps,
+        )
+
+    def _lifted_since_close(
+        self, observations: Sequence[RobotObservation], decisions: Sequence[PolicyDecision]
+    ) -> bool:
+        """Whether the tracked position rose :data:`LIFT_MIN_RISE_M` above where it stood when the gripper last started
+        closing, the first step of the latest run of closing commands that ran, as a carry does and a grasp not yet
+        lifted does not."""
+        onset = None
+        for decision in decisions:
+            for offset in range(decision.executed_steps):
+                closes = decision.output.action_chunk[offset][self.gripper_index] > 0
+                onset = (decision.step_index + offset if onset is None else onset) if closes else None
+        if onset is None:
+            return False
+        heights = [o.state[self.position_key][2] for o in observations if o.step_index >= onset]
+        return bool(heights) and max(heights) - heights[0] >= LIFT_MIN_RISE_M
 
 
 class OracleFeedbackWorker(FeedbackWorkerBase):

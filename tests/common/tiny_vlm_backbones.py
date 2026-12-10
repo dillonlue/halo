@@ -16,7 +16,7 @@ from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.libero_policy import build_libero_payload
-from halo.robotics.policies.libero_tool_commands import LIBERO_ROBOT_TOOLS
+from halo.robotics.policies.libero_tool_commands import LIBERO_ROBOT_TOOLS, ToolCommand, render_tool_command_ids
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS
@@ -34,6 +34,8 @@ from tests.common.models import MINISTRAL_3_3B, NESO_4B, PINNED_REVISIONS
 from tests.common.tokenizers import load_cached_config, load_cached_processor
 
 VLM_RELEASES = {"mistral3": MINISTRAL_3_3B, "qwen3_5": NESO_4B}
+# A command no native LIBERO decision completes: its target is in the robot's base frame, which LIBERO does not record.
+MOVE_TO = ToolCommand("Moving above the bowl.", "move_to", {"eef_position": [0.45, 0.0, 0.25]})
 # The span bound of a tiny command policy: room for the assistant span below, and logits [B, M, V] a CPU test holds.
 TINY_SPAN_TOKENS = 64
 LIBERO_ACTION_DIM = LIBERO_ACTION_SPEC.dim
@@ -168,6 +170,13 @@ def save_tiny_command_flow_expert(root: Path, model_type: str = "qwen3_5", **exp
     return save_vlm_flow_expert(policy, expert_dir, backbone_name=str(backbone_dir), backbone_revision=None)
 
 
+def command_span_ids(policy: CommandFlowExpertPolicy, command: ToolCommand) -> list[int]:
+    """The span ``command`` renders to through the policy's own processor and chat template."""
+    family = VLM_CONDITIONING_FAMILIES[policy.adapter.model_type]
+    kwargs = dict(family.chat_template_kwargs)
+    return list(render_tool_command_ids(policy.adapter.processor, command, chat_template_kwargs=kwargs))
+
+
 def force_command_span(policy: CommandFlowExpertPolicy, span: list[int], temperature: float) -> None:
     """Raises the logit of ``span[j]`` at span slot ``j`` of every forward that projects the span's logits, so a draw
     at ``temperature`` writes ``span`` with probability about ``1 - exp(-20)`` per token, and leaves every forward
@@ -184,6 +193,18 @@ def force_command_span(policy: CommandFlowExpertPolicy, span: list[int], tempera
         return logits
 
     head.register_forward_hook(raise_span)
+
+
+def build_forced_span_loader(loader, command: ToolCommand = MOVE_TO):
+    """``loader`` of a command flow expert's binding and worker, the worker's spans forced to ``command`` at
+    temperature 1."""
+
+    def load(*args, **kwargs):
+        binding, worker = loader(*args, **kwargs)
+        force_command_span(worker.model, command_span_ids(worker.model, command), 1.0)
+        return binding, worker
+
+    return load
 
 
 def tiny_vlm_adapter(model_type: str, backbone: PreTrainedModel) -> VlmConditioningAdapter:

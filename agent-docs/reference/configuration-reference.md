@@ -801,6 +801,10 @@ checkpoint the rollouts were sampled from, by the same path. **Source:** `halo/c
 | `trainable_scope` | `str \| None` | `None` | What a flow policy's update trains, each parameter in fp32 as the checkpoint stores it (`prepare_flow_rl.py` stores them): `action_expert` (unset), the expert and its projections beside a frozen trunk, or `full`, which a `command_flow_sde` update always trains and requires when set. A parameter of the scope stored in another dtype is refused. Flow policies only; GEM-4's Gaussian update refuses it, and a flow family that cannot save a trained backbone (GEM-4-VLA's) refuses `full`. |
 | `reference_model_name_or_path` | `str \| None` | `None` | The frozen policy whose closed-form KL `kl_coef` above 0 adds, loaded as `model_name_or_path` is; required there and refused otherwise. Flow-SDE policies only. |
 | `reward_weights` | `dict[str, float]` | `{"task_success": 1.0}` | The episode reward as `term: weight` over `episode_reward`'s terms; YAML only, and at least one term. |
+| `rollout_feedback` | `str` | `"none"` | The corrections `rl_rounds.py` collects each round with: `none`, or `rule`, the rule worker's, shown to a policy that reads them. The update refuses a store holding a correction of another mode ([Matched feedback comparison](../robotics/rl.md#matched-feedback-comparison)). |
+| `rollout_feedback_every` | `int \| None` | `None` | Under `rule`, ask the worker every N decisions, `>= 1`; unset takes `collect_rollouts.py`'s `--feedback-every`. Refused under `none`. |
+| `rollout_feedback_max` | `int \| None` | `None` | Under `rule`, corrections per episode at most, `>= 1`; unset takes `collect_rollouts.py`'s `--feedback-max`. Refused under `none`. |
+| `rollout_feedback_stalled_holding` | `bool` | `false` | Under `rule`, add the [`stalled_holding`](../robotics/feedback.md#rule-detectors) detector. Refused under `none`. |
 
 ### RoboCasaChatGRPOScriptArguments
 

@@ -92,7 +92,10 @@ policy from, so the next round loads the export through the family. Both the wor
 `rollout_store` were sampled from ([RobotPolicyRLScriptArguments](../reference/configuration-reference.md#robotpolicyrlscriptarguments),
 [ContinuousPolicyConfig](../reference/configuration-reference.md#continuouspolicyconfig)). Its RL binding picks what
 the trainer receives, the model, rows, collator and evaluator: GEM-4's Gaussian, below, or a flow policy's Flow-SDE
-([SmolVLA on LIBERO](#smolvla-on-libero)). Both share the reward, the grouping and the step.
+([SmolVLA on LIBERO](#smolvla-on-libero)). Both share the reward, the grouping and the step. Before any weight
+loads, the script refuses a store collected under another feedback mode than the recipe's `rollout_feedback`, which
+each trajectory's provenance records, or holding a correction of another mode. Neither arm of a
+[feedback comparison](#matched-feedback-comparison) can then update on the other arm's store.
 
 `gem4_update_rows` (`gem4_update_rows.py`) makes one row per sampled decision and raises on any of these:
 
@@ -605,15 +608,56 @@ tokens scored at another temperature, a detached branch and a motor decision tha
 1. `collect_rollouts.py` samples `--group-size` rollouts per episode from the newest checkpoint, at
    `--policy-version r`. GEM-4 runs `--task` episodes from seed `--seed + r * --episodes`, so each round sees new
    start states. A flow policy runs a frozen Flow-SDE `--cohort` with its noise, and a command flow expert's span
-   tokens, seeded at `--seed + r`.
+   tokens, seeded at `--seed + r`. A recipe's `rollout_feedback: rule` has every collection run the rule worker's
+   [corrections](feedback.md), with `rollout_feedback_every`, `rollout_feedback_max` and
+   `rollout_feedback_stalled_holding` passed as `--feedback-every`, `--feedback-max` and `--feedback-stalled-holding`.
+   A `--feedback` flag in `--collect-args` is refused before the first collection, since it would reach the
+   evaluations too.
 2. `robot_policy_rl.py` updates that checkpoint on the round's store under torchrun.
 3. The update's last checkpoint becomes the next round's policy. The worker reloads it from disk; no weights are
    pushed.
 4. Under `--eval-cohort`, `collect_rollouts.py` runs the update once on that deterministic cohort into
-   `<round>/eval`, a flow policy's noise seeded at `--seed` every round.
+   `<round>/eval`, a flow policy's noise seeded at `--seed` every round, without corrections. Under rule feedback it
+   runs it again with them into `<round>/eval-feedback`.
 
-Only the last `--keep-policies` rounds keep their weights. `<out>/rounds.jsonl` records each round's checkpoint, the
-collection summary and the evaluation's. A round starts from fresh optimizer state.
+Only the last `--keep-policies` rounds keep their weights. A round starts from fresh optimizer state.
+`<out>/rounds.jsonl` records one line per round:
+
+- `sampled_from` and `policy`, the checkpoints the round collected from and saved;
+- `settings`: the recipe as written, without the fields the round sets on the update's command line, the commit the
+  repository was checked out at (`code_commit`), the `cohort` and `eval_cohort` by their digests, `task`, `episodes`,
+  `horizon`, `group_size`, `nproc` and the round's `seed`;
+- `rollouts`, the collection's summary, with the sampling and executed steps it resolved, the fingerprints its
+  decisions recorded and the corrections it issued;
+- `evaluation` and, under rule feedback, `evaluation_with_feedback`, the evaluations' summaries.
+
+## Matched feedback comparison
+
+Two `rl_rounds.py` runs compare RL without corrections against RL whose rollouts carry the rule worker's, from one
+start checkpoint at one environment budget. Their recipes differ only in the `rollout_feedback` fields
+([RobotPolicyRLScriptArguments](../reference/configuration-reference.md#robotpolicyrlscriptarguments)) and
+`output_dir`, as `examples/rl/libero/ministral3-3b-joint-grpo.yaml` and `ministral3-3b-joint-grpo-feedback.yaml` do for
+joint GRPO. Both runs take the same commit, `--model`, `--cohort`, `--eval-cohort`, `--group-size`, `--rounds`,
+`--seed` and `--nproc`. Each round then collects the cohort's episodes `--group-size` times in both arms, each up to its frozen horizon. The steps an arm
+used differ, since a success ends an episode, and the summaries report them. Rule feedback needs a binding whose
+collected policy reads it, as the command flow expert does: `collect_rollouts.py` stops on any other before loading a
+model ([Policies that read feedback](feedback.md#policies-that-read-feedback)).
+
+Both arms evaluate each update without corrections. The feedback arm also evaluates it with them, which tells a
+better policy from one that leans on corrections at test time. The update scores no feedback text: a correction
+changes the prompt a decision conditions on, never its scored units or its reward.
+
+`scripts/robocasa/compare_feedback_arms.py --baseline <a>/rounds.jsonl --feedback <b>/rounds.jsonl` refuses, naming
+what differs with both values, unless:
+
+- both arms ran the same rounds, the baseline without corrections and the other arm with them every round;
+- each arm's rounds each sampled from its last round's update, under one set of feedback fields;
+- their first rounds sampled from one checkpoint, by the fingerprints its decisions recorded;
+- each round ran under the same `settings`, the code commit included and the recipe compared without its feedback
+  fields, and collected and evaluated the same number of episodes under the same sampling and executed steps.
+
+It prints one JSON line per round with each arm's success, episodes, steps, corrections and evaluation success, then
+a summary of the steps and corrections each arm used and its last evaluations.
 
 ## One GRPO update
 

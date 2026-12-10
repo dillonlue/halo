@@ -110,6 +110,21 @@ def _reject_unhonored_args(args: RobotPolicyRLScriptArguments, config: Continuou
         )
 
 
+def _verify_rollout_feedback(args: RobotPolicyRLScriptArguments, trajectories) -> None:
+    """Raises when a rollout was collected under another feedback mode than ``rollout_feedback``, as its provenance
+    records it, or holds a correction of another mode, as an arm of a feedback comparison would whose update read the
+    other arm's store."""
+    recorded = {((trajectory.provenance or {}).get("feedback") or {}).get("mode") for trajectory in trajectories}
+    issued = {event.mode for trajectory in trajectories for event in trajectory.feedback}
+    modes = sorted((recorded | issued) - {None, args.rollout_feedback})
+    if modes:
+        raise ValueError(
+            f"{args.rollout_store} was collected under or holds corrections of {modes}, but this run's "
+            f"rollout_feedback is {args.rollout_feedback!r}: update on the rollouts collected under this recipe's "
+            "rollout_feedback"
+        )
+
+
 def _hold_sampled_std(model: Gem4Policy, config: ContinuousPolicyConfig, trajectories, *, resumed: bool) -> None:
     """Give the policy the exploration standard deviation the rollouts were sampled at, the ``action_std`` their
     sampling settings name (a resumed update's checkpoint holds it already), and hold it there unless
@@ -685,6 +700,7 @@ def main():
     trajectories = list(store)
     if not trajectories:
         raise ValueError(f"{args.rollout_store} holds no rollout to update the policy on")
+    _verify_rollout_feedback(args, trajectories)
     update = _UPDATE_BUILDERS[binding.key](binding, args, config, model_config, context, device, store, trajectories)
     callbacks = configure_balancing_and_build_callbacks(args, config, update.model, context)
     trainer = ContinuousPolicyTrainer(

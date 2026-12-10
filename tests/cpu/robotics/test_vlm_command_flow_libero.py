@@ -27,7 +27,6 @@ from halo.robotics.policies.libero_tool_commands import (
     LIBERO_ROBOT_TOOLS,
     LIBERO_TOOL_COMMAND_MAX_TOKENS,
     ToolCommand,
-    render_tool_command_ids,
     resolve_tool_turn_degrees,
 )
 from halo.robotics.policies.policy_base import DecisionContext
@@ -51,6 +50,9 @@ from tests.common.repo import load_script_module
 from tests.common.robot_episodes import digest_of
 from tests.common.simulator_servers import LIBERO, LIBERO_FAKE
 from tests.common.tiny_vlm_backbones import (
+    MOVE_TO,
+    build_forced_span_loader,
+    command_span_ids,
     force_command_span,
     libero_rows,
     save_tiny_command_flow_expert,
@@ -73,7 +75,6 @@ FEEDBACK_TEXT = "Move the gripper left of the bowl."
 # why each planning decision ended the command before it.
 DECISION_KINDS = ["plan", 0, 0, "plan", "plan", 4, 4]
 REPLAN_REASONS = [None, None, None, "step_cap", "feedback", None, None]
-MOVE_TO = ToolCommand("Moving above the bowl.", "move_to", {"eef_position": [0.45, 0.0, 0.25]})
 START_ROTATION = Rotation.from_rotvec((2.9, 0.3, -0.4))
 MOVE_BY = {"reasoning": "Reaching the bowl.", "name": "move_by", "arguments": {"eef_position_delta": [0.0, 0.05, 0.0]}}
 
@@ -81,16 +82,6 @@ MOVE_BY = {"reasoning": "Reaching the bowl.", "name": "move_by", "arguments": {"
 @pytest.fixture(params=FAMILIES)
 def model_type(request) -> str:
     return request.param
-
-
-def _forced_span(policy: CommandFlowExpertPolicy) -> list[int]:
-    """The span :data:`MOVE_TO` renders to through the policy's own processor and chat template."""
-    family = VLM_CONDITIONING_FAMILIES[policy.adapter.model_type]
-    return list(
-        render_tool_command_ids(
-            policy.adapter.processor, MOVE_TO, chat_template_kwargs=dict(family.chat_template_kwargs)
-        )
-    )
 
 
 async def _correct_at_step(client, session, observations, decisions, next_index) -> FeedbackEvent | None:
@@ -107,7 +98,7 @@ def _collect(expert, store: TrajectoryStore, *, episodes: int, horizon: int, max
     binding, worker = load_libero_command_flow_expert(
         expert, store.images, store.tensors, device="cpu", max_batch=2, seed=3
     )
-    force_command_span(worker.model, _forced_span(worker.model), TEMPERATURE)
+    force_command_span(worker.model, command_span_ids(worker.model, MOVE_TO), TEMPERATURE)
     bound = worker.model.adapter.max_span_tokens if max_tokens is None else max_tokens
     sampling = build_command_flow_sampling(SDE, temperature=TEMPERATURE, max_tokens=bound)
     episode = LIBERO.episode(seed=2, horizon=horizon, image_height=SIZE, image_width=SIZE)
@@ -184,7 +175,7 @@ def test_planning_and_motor_decisions_re_encode_bit_for_bit_at_the_worker_s_batc
             continue
         span = decision.output.token_ids
         assert torch.equal(log_probs[0, : len(span)], torch.tensor(decision.output.token_logprobs))
-        assert list(span) == _forced_span(policy)
+        assert list(span) == command_span_ids(policy, MOVE_TO)
         assert decision.output.text == policy.adapter.processor.tokenizer.decode(span, skip_special_tokens=False)
         assert ToolCommand(**decision.output.command) == MOVE_TO
 
@@ -247,7 +238,7 @@ def test_a_span_that_parses_to_no_command_ends_the_episode_with_its_tokens_and_n
     output = decision.output
     assert trajectory.termination.reason == "invalid_action" and not trajectory.transitions
     assert not output.valid and "holds no LIBERO tool command" in output.error
-    assert list(output.token_ids) == _forced_span(policy)[:2] and len(output.token_logprobs) == 2
+    assert list(output.token_ids) == command_span_ids(policy, MOVE_TO)[:2] and len(output.token_logprobs) == 2
     assert output.flow_trace is None and output.command is None and output.trace_kind == "categorical"
     payload = prepare_recorded(binding, trajectory, decision).payload
     observations = FAMILY.observations(policy, device="cpu")([payload, payload])
@@ -579,7 +570,8 @@ def test_the_family_saves_loads_and_binds_an_expert_with_its_trained_backbone(mo
         first.fingerprints.normalization,
     )
     rows = [
-        {**row, "feedback": FEEDBACK_TEXT, "span_ids": _forced_span(policy)} for row in libero_rows(images, ["a", "b"])
+        {**row, "feedback": FEEDBACK_TEXT, "span_ids": command_span_ids(policy, MOVE_TO)}
+        for row in libero_rows(images, ["a", "b"])
     ]
     noise = torch.randn(
         2, policy.config.chunk_size, policy.config.action_dim, generator=torch.Generator().manual_seed(1)
@@ -667,22 +659,15 @@ def test_the_family_builds_over_fp32_and_warm_starts_from_a_vlm_expert_of_its_ba
         )
 
 
-def _forcing(loader):
-    def load(*args, **kwargs):
-        binding, worker = loader(*args, **kwargs)
-        force_command_span(worker.model, _forced_span(worker.model), 1.0)
-        return binding, worker
-
-    return load
-
-
 def test_collect_rollouts_runs_a_command_expert_and_reports_its_commands(tmp_path, capsys, monkeypatch):
     """collect_rollouts.py --policy command_flow_expert loads the expert through its family and records its spans at
     the record's bound: forced spans parse and each runs its two steps before its cap re-plans it, and a two-token
     bound parses none. A bound past the record's, the flags of another policy, and an expert of the other kind stop it
     before any model loads."""
     expert = save_tiny_command_flow_expert(tmp_path, "qwen3_5", max_command_steps=2)
-    monkeypatch.setattr(COLLECT, "load_libero_command_flow_expert", _forcing(COLLECT.load_libero_command_flow_expert))
+    monkeypatch.setattr(
+        COLLECT, "load_libero_command_flow_expert", build_forced_span_loader(COLLECT.load_libero_command_flow_expert)
+    )
     flags = ["--policy", "command_flow_expert", "--model", str(expert), "--task", "pick_up_the_alphabet_soup"]
     flags += ["--scene-split", "libero_object", "--horizon", "4", "--executed-steps", "1", "--image-size", str(SIZE)]
     flags += ["--flow-schedule", "sqrt_tau", "--flow-steps", "4", "--seed", "5", "--device", "cpu"]

@@ -2,10 +2,10 @@
 recorded RoboCasa rollouts, all over a trajectory store, and a chat policy's environmental GRPO over an episode
 cohort."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import ClassVar, Literal, get_args
 
-from halo.config_validation import present, require_bool, require_finite, require_int
+from halo.config_validation import present, reject_non_default_args, require_bool, require_finite, require_int
 from halo.configs.script_arguments import CommonScriptArguments, VisionTrainingArguments
 
 # What a robot-policy RL run selects, each a column of the RL bindings: the policy's model, the action expert it decides
@@ -17,6 +17,8 @@ RobotRLEnvironment = Literal["libero", "robocasa"]
 RobotActionDistribution = Literal["flow_sde", "command_flow_sde", "gaussian"]
 # The parameters a flow policy's update trains: its action expert beside a frozen trunk, or the whole policy.
 RobotTrainableScope = Literal["action_expert", "full"]
+# The corrections a robot-policy RL run's rollouts are collected with: none, or the rule worker's.
+RobotRolloutFeedback = Literal["none", "rule"]
 
 
 @dataclass
@@ -203,6 +205,33 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
         default_factory=lambda: {"task_success": 1.0},
         metadata={"help": "Episode reward as term: weight, over episode_reward's terms (YAML only)."},
     )
+    rollout_feedback: RobotRolloutFeedback = field(
+        default="none",
+        metadata={
+            "help": "The corrections rl_rounds.py collects each round's rollouts with: 'none', or 'rule', the rule "
+            "worker's, shown to a policy that reads them. The update refuses rollouts holding a correction of "
+            "another mode."
+        },
+    )
+    rollout_feedback_every: int | None = field(
+        default=None,
+        metadata={
+            "help": "rollout_feedback 'rule': ask the worker every N decisions (unset: collect_rollouts.py's default)."
+        },
+    )
+    rollout_feedback_max: int | None = field(
+        default=None,
+        metadata={
+            "help": "rollout_feedback 'rule': corrections per episode at most (unset: collect_rollouts.py's default)."
+        },
+    )
+    rollout_feedback_stalled_holding: bool = field(
+        default=False,
+        metadata={
+            "help": "rollout_feedback 'rule': also tell a gripper closed on something, with the arm stopped, to "
+            "release it."
+        },
+    )
 
     def _validate_fields(self) -> None:
         super()._validate_fields()
@@ -215,10 +244,35 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
             ("environment", RobotRLEnvironment),
             ("distribution", RobotActionDistribution),
             ("trainable_scope", RobotTrainableScope),
+            ("rollout_feedback", RobotRolloutFeedback),
         ):
             value = getattr(self, name)
             if value is not None and value not in get_args(choices):
                 raise ValueError(f"RobotPolicyRLScriptArguments.{name} {value!r} is not one of {get_args(choices)}")
+        owner = type(self).__name__
+        require_int(
+            owner,
+            ge=1,
+            **present(
+                rollout_feedback_every=self.rollout_feedback_every, rollout_feedback_max=self.rollout_feedback_max
+            ),
+        )
+        require_bool(owner, rollout_feedback_stalled_holding=self.rollout_feedback_stalled_holding)
+        if self.rollout_feedback == "none":
+            reject_non_default_args(
+                "A run with rollout_feedback none",
+                self,
+                "rollout_feedback_every",
+                "rollout_feedback_max",
+                "rollout_feedback_stalled_holding",
+            )
+
+
+# The fields naming the corrections a run's rollouts are collected with, the only ones the two arms of a feedback
+# comparison differ in.
+ROLLOUT_FEEDBACK_FIELDS = tuple(
+    spec.name for spec in fields(RobotPolicyRLScriptArguments) if spec.name.startswith("rollout_feedback")
+)
 
 
 @dataclass

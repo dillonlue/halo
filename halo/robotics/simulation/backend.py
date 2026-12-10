@@ -21,7 +21,9 @@ class SimulatorBackend:
     """One simulator backend. ``server_name`` is the name its server reports and ``serve_module`` the module its
     environment runs with ``python -m``; ``action_spec`` and ``action_parts`` are the action vector a live server must
     report. ``state_keys`` are asked for on every start, ``default_cameras`` render unless a run asks for others,
-    ``scene_splits`` are the splits a spec may name and ``scene_ids`` the entries of a started scene that name it."""
+    ``scene_splits`` are the splits a spec may name and ``scene_ids`` the entries of a started scene that name it.
+    ``end_effector_position_key`` is the state vector holding the end effector's position, in the frame the action
+    vector's position deltas move it in."""
 
     server_name: str
     serve_module: str
@@ -31,6 +33,7 @@ class SimulatorBackend:
     state_keys: tuple[str, ...]
     scene_ids: tuple[str, ...]
     scene_splits: tuple[str, ...]
+    end_effector_position_key: str
 
 
 def verify_action_space(backend: SimulatorBackend, live: SimulatorActionSpace) -> None:

@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 from unittest import mock
 
 import pytest
@@ -17,12 +18,12 @@ import torch
 import yaml
 from transformers.trainer_utils import get_last_checkpoint
 
-from halo.configs.robotics import RobotPolicyRLScriptArguments
+from halo.configs.robotics import RobotPolicyRLScriptArguments, RobotRolloutFeedback
 from halo.entrypoints.script import init_training_script
 from halo.model_loading.dtype import configure_float32_matmul_precision
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.splits import read_split
-from halo.robotics.evaluation.cohorts import read_cohort
+from halo.robotics.evaluation.cohorts import read_cohort, write_cohort
 from halo.robotics.policies.flow_expert.checkpoints import read_flow_expert_record
 from halo.robotics.policies.libero_flow_families import require_libero_flow_family, resolve_libero_flow_family
 from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
@@ -47,7 +48,7 @@ from tests.common.gem4_policy import (
 from tests.common.gem4_rollouts import write_recorded_rollouts
 from tests.common.lerobot_libero import ingest_lerobot_libero
 from tests.common.repo import REPO_ROOT, load_script_module
-from tests.common.simulator_servers import LIBERO_FAKE
+from tests.common.simulator_servers import LIBERO_FAKE, build_fake_cohort
 from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_tiny_libero_smolvla
 from tests.common.tiny_models import word_level_tokenizer
 from tests.common.tiny_vlm_backbones import save_tiny_command_flow_expert, save_tiny_vlm_flow_expert
@@ -321,7 +322,8 @@ def test_every_shipped_rl_recipe_passes_every_check_up_to_training(
     elif policy == "neso":
         model, store = vlm_flow_rounds[0], vlm_flow_rounds[1] / "round-0" / "rollouts"
     elif fields.get("action_expert") == "command_flow_expert":
-        model, store = ministral_command_flow_store
+        model, stores = ministral_command_flow_store
+        store = stores[fields.get("rollout_feedback", RobotPolicyRLScriptArguments.rollout_feedback)]
     elif policy == "ministral":
         model, store = ministral_flow_store
     elif fields.get("action_expert") == "flow_expert":
@@ -470,18 +472,20 @@ def ministral_flow_store(tmp_path_factory) -> tuple[Path, Path]:
 
 
 @pytest.fixture(scope="module")
-def ministral_command_flow_store(tmp_path_factory) -> tuple[Path, Path]:
+def ministral_command_flow_store(tmp_path_factory) -> tuple[Path, dict[str, Path]]:
     """A tiny Ministral 3 command flow expert and the grouped rollouts it recorded on a frozen cohort, every span cut
-    at two tokens."""
+    at two tokens, by the rollout_feedback mode each store was collected under."""
     root = tmp_path_factory.mktemp("ministral-command-flow")
-    expert, store = save_tiny_command_flow_expert(root, "mistral3"), root / "rollouts"
+    expert = save_tiny_command_flow_expert(root, "mistral3")
+    stores = {mode: root / f"rollouts-{mode}" for mode in get_args(RobotRolloutFeedback)}
     with LIBERO_FAKE.running() as url:
         _freeze(url, root / "sde.json", "sqrt_tau")
         flags = ["--policy", "command_flow_expert", "--model", str(expert), "--cohort", str(root / "sde.json")]
         flags += ["--seed", "1", "--group-size", "2", "--command-max-tokens", "2", "--sim-endpoints", url]
-        with contextlib.redirect_stdout(io.StringIO()):
-            assert COLLECT.main([*flags, "--device", "cpu", "--store", str(store)]) == 0
-    return expert, store
+        for mode, store in stores.items():
+            with contextlib.redirect_stdout(io.StringIO()):
+                assert COLLECT.main([*flags, "--device", "cpu", "--feedback", mode, "--store", str(store)]) == 0
+    return expert, stores
 
 
 @pytest.fixture(scope="module")
@@ -769,6 +773,10 @@ def _driven(monkeypatch, tmp_path, *extra: str, recipe_text: str = RECIPE) -> li
 
     monkeypatch.setattr(ROUNDS, "_run", run)
     monkeypatch.setattr(ROUNDS, "_newest", lambda round_dir: str(round_dir / "policy" / "checkpoint-1"))
+    # The rounds record each cohort the flags name by its digest, so the relative paths hold one.
+    monkeypatch.chdir(tmp_path)
+    for name in ("sde.json", "ode.json"):
+        write_cohort(build_fake_cohort([0], cameras=("agentview",), side=8), tmp_path / name)
     recipe = tmp_path / "recipe.yaml"
     recipe.write_text(recipe_text)
     flags = ["--config", str(recipe), "--model", "start", "--out", str(tmp_path), "--rounds", "2", "--group-size", "8"]

@@ -7,12 +7,14 @@ Round ``r`` samples with ``--policy-version r``, so its update trains only on it
 Gaussian (temperature 1), round 0 at ``--action-std``, else the recipe's ``action_std``, and later rounds at the
 standard deviation the updates saved; its ``--task`` episodes start at ``--seed + r * --episodes``, so every round sees
 new initial states. A LIBERO round runs a frozen ``--cohort`` instead, whose episodes and Flow-SDE schedule every
-round shares, a flow policy's noise (a command flow policy's span tokens too) seeded at ``--seed + r``.
-``--collect-args`` goes to ``collect_rollouts.py`` unchanged (simulator endpoints, executed steps, a release's bounds
-flags). The update is ``scripts/training/robot_policy_rl.py`` under torchrun with ``--config``; the round's newest
-checkpoint under ``<out>/round-<r>/policy`` is the next round's policy, and ``--eval-cohort`` runs it on a
-deterministic cohort before the next round. Only the last ``--keep-policies`` rounds keep their weights, and
-``<out>/rounds.jsonl`` holds one line per round."""
+round shares, a flow policy's noise (a command flow policy's span tokens too) seeded at ``--seed + r``. Each round's
+rollouts are collected with the corrections the recipe's ``rollout_feedback`` fields name. ``--collect-args`` goes to
+``collect_rollouts.py`` unchanged (simulator endpoints, executed steps, a release's bounds flags). The update is
+``scripts/training/robot_policy_rl.py`` under torchrun with ``--config``; the round's newest checkpoint under
+``<out>/round-<r>/policy`` is the next round's policy, and ``--eval-cohort`` runs it on a deterministic cohort before
+the next round, without corrections and, under rule feedback, again with them. Only the last ``--keep-policies`` rounds
+keep their weights, and ``<out>/rounds.jsonl`` holds one line per round: its checkpoints, the settings it ran under and
+the collection and evaluation summaries."""
 
 import argparse
 import json
@@ -26,7 +28,8 @@ from pathlib import Path
 import yaml
 from transformers.trainer_utils import get_last_checkpoint
 
-from halo.configs.robotics import RobotPolicyRLScriptArguments
+from halo.configs.robotics import ROLLOUT_FEEDBACK_FIELDS, RobotPolicyRLScriptArguments
+from halo.robotics.evaluation.cohorts import read_cohort
 from halo.robotics.rl.policy_bindings import resolve_rl_binding
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -101,6 +104,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     args = parser.parse_args(argv)
     recipe = yaml.safe_load(args.config.read_text()) or {}
+    if any(flag.startswith("--feedback") for flag in shlex.split(args.collect_args)):
+        parser.error(
+            "--collect-args would collect every round and evaluation with those corrections; set the recipe's "
+            "rollout_feedback fields, which the rounds collect with and the update checks"
+        )
+    try:
+        args.feedback_args = RobotPolicyRLScriptArguments(
+            **{name: recipe[name] for name in ROLLOUT_FEEDBACK_FIELDS if name in recipe}
+        )
+    except ValueError as error:
+        parser.error(f"{args.config}: {error}")
     try:
         args.binding = resolve_rl_binding(
             recipe.get("policy", RobotPolicyRLScriptArguments.policy),
@@ -122,6 +136,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "--action-std sets the exploration of RoboCasa --task episodes; a LIBERO cohort freezes its sampler"
         )
     args.round_0_std = _round_0_std(parser, args, recipe) if not libero else None
+    args.recipe = recipe
     return args
 
 
@@ -141,29 +156,59 @@ def _summary(output: str) -> dict:
     return json.loads(lines[-1])
 
 
+def _round_seed(args: argparse.Namespace, round_index: int) -> int | None:
+    """The seed round ``round_index`` collects at: its first ``--task`` episode's, a LIBERO cohort's flow noise, or None
+    for a cohort's Gaussian policy, which takes no seed."""
+    if args.cohort is None:
+        return args.seed + round_index * args.episodes
+    return args.seed + round_index if args.binding.is_flow else None
+
+
 def _episode_flags(args: argparse.Namespace, round_index: int) -> list[str]:
     """collect_rollouts.py's episodes and sampler for round ``round_index``: GEM-4's ``--task`` episodes from a new
     seed at temperature 1, or a LIBERO cohort with a flow policy's noise at a new seed."""
+    seed = _round_seed(args, round_index)
     if args.cohort is not None:
-        flow_noise = [f"--seed={args.seed + round_index}"] if args.binding.is_flow else []
-        return [f"--cohort={args.cohort}", *flow_noise]
+        return [f"--cohort={args.cohort}", *([] if seed is None else [f"--seed={seed}"])]
     return [
         f"--task={args.task}",
         f"--episodes={args.episodes}",
         f"--horizon={args.horizon}",
-        f"--seed={args.seed + round_index * args.episodes}",
+        f"--seed={seed}",
         "--temperature=1",
         *([f"--gem4-action-std={args.round_0_std}"] if round_index == 0 and args.round_0_std else []),
     ]
 
 
-def _evaluate(args: argparse.Namespace, checkpoint: str, round_index: int, round_dir: Path) -> dict:
-    """The summary of ``checkpoint`` run once on ``--eval-cohort``, its rollouts under ``<round>/eval``. A flow
+def _feedback_flags(args: argparse.Namespace) -> list[str]:
+    """collect_rollouts.py's flags for the corrections the recipe's ``rollout_feedback`` fields name."""
+    feedback = args.feedback_args
+    if feedback.rollout_feedback == "none":
+        return []
+    flags = [f"--feedback={feedback.rollout_feedback}"]
+    if feedback.rollout_feedback_every is not None:
+        flags.append(f"--feedback-every={feedback.rollout_feedback_every}")
+    if feedback.rollout_feedback_max is not None:
+        flags.append(f"--feedback-max={feedback.rollout_feedback_max}")
+    return flags + (["--feedback-stalled-holding"] if feedback.rollout_feedback_stalled_holding else [])
+
+
+def _evaluate(args: argparse.Namespace, checkpoint: str, round_index: int, store: Path, feedback: list[str]) -> dict:
+    """The summary of ``checkpoint`` run once on ``--eval-cohort`` into ``store``, with the ``feedback`` flags. A flow
     policy's noise is seeded at ``--seed`` every round, so two rounds' evaluations differ by their weights alone."""
     seed = [f"--seed={args.seed}"] if args.binding.is_flow else []
     command = [sys.executable, str(COLLECT), f"--policy={args.binding.collect_policy}", f"--model={checkpoint}"]
-    command += [f"--cohort={args.eval_cohort}", *seed, f"--policy-version={round_index + 1}"]
-    return _summary(_run(COLLECT, [*command, f"--store={round_dir / 'eval'}", *shlex.split(args.collect_args)]))
+    command += [f"--cohort={args.eval_cohort}", *seed, f"--policy-version={round_index + 1}", *feedback]
+    return _summary(_run(COLLECT, [*command, f"--store={store}", *shlex.split(args.collect_args)]))
+
+
+def _code_commit() -> str | None:
+    """The commit the repository the rounds run from is checked out at, or None outside a git checkout."""
+    try:
+        process = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True)
+    except OSError:
+        return None
+    return process.stdout.strip() if process.returncode == 0 else None
 
 
 def _newest(round_dir: Path) -> str:
@@ -178,6 +223,14 @@ def _newest(round_dir: Path) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     checkpoint = args.model if not args.first_round else _newest(args.out / f"round-{args.first_round - 1}")
+    feedback = _feedback_flags(args)
+    # What every round runs under, its recipe and seed aside: the cohorts by their digests, so a copy of one matches it.
+    settings = {
+        "cohort": None if args.cohort is None else read_cohort(args.cohort).digest,
+        "eval_cohort": None if args.eval_cohort is None else read_cohort(args.eval_cohort).digest,
+        **{name: getattr(args, name) for name in ("task", "episodes", "horizon", "group_size", "nproc")},
+        "code_commit": _code_commit(),
+    }
     for round_index in range(args.first_round, args.rounds):
         round_dir = args.out / f"round-{round_index}"
         store, policy = round_dir / "rollouts", round_dir / "policy"
@@ -193,10 +246,17 @@ def main(argv: list[str] | None = None) -> int:
                     f"--group-size={args.group_size}",
                     f"--policy-version={round_index}",
                     f"--store={store}",
+                    *feedback,
                     *shlex.split(args.collect_args),
                 ],
             )
         )
+        overrides = {
+            "model_name_or_path": checkpoint,
+            "rollout_store": store,
+            "policy_version": round_index,
+            "output_dir": policy,
+        }
         _run(
             UPDATE,
             [
@@ -205,16 +265,25 @@ def main(argv: list[str] | None = None) -> int:
                 f"--nproc_per_node={args.nproc}",
                 str(UPDATE),
                 str(args.config),
-                f"--model_name_or_path={checkpoint}",
-                f"--rollout_store={store}",
-                f"--policy_version={round_index}",
-                f"--output_dir={policy}",
+                *(f"--{name}={value}" for name, value in overrides.items()),
             ],
         )
         updated = _newest(round_dir)
-        record = {"round": round_index, "sampled_from": checkpoint, "policy": updated, "rollouts": collected}
+        # The recipe as the update read it: its fields this round sets on the command line say nothing of the run.
+        recipe = {name: value for name, value in args.recipe.items() if name not in overrides}
+        record = {
+            "round": round_index,
+            "sampled_from": checkpoint,
+            "policy": updated,
+            "settings": {**settings, "recipe": recipe, "seed": _round_seed(args, round_index)},
+            "rollouts": collected,
+        }
         if args.eval_cohort is not None:
-            record["evaluation"] = _evaluate(args, updated, round_index, round_dir)
+            record["evaluation"] = _evaluate(args, updated, round_index, round_dir / "eval", [])
+            if feedback:
+                record["evaluation_with_feedback"] = _evaluate(
+                    args, updated, round_index, round_dir / "eval-feedback", feedback
+                )
         with open(args.out / "rounds.jsonl", "a") as log:
             log.write(json.dumps(record) + "\n")
         checkpoint = updated

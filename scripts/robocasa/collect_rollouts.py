@@ -5,11 +5,13 @@ Runs on the simulator a frozen ``--cohort`` was frozen against, or the one servi
 ``--task`` episodes: halo-robocasa for RoboCasa's splits, halo-libero for LIBERO's suites. Launches ``--sim-workers``
 of its servers with ``--sim-python`` (the simulator environment's interpreter), loads the policy's binding to that
 simulator on ``--device`` (chat and GEM-4 on RoboCasa; SmolVLA, saved flow experts and GEM-4's LIBERO releases on
-LIBERO), and writes each episode to ``--store``. Prints one JSON line per episode and a summary with success and throughput,
-and for a command flow expert how often its spans parse and how long its commands run."""
+LIBERO), and writes each episode to ``--store``. Prints one JSON line per episode and a summary with success, throughput,
+the corrections issued and the decisions shown one, and for a command flow expert how often its spans parse and how long
+its commands run."""
 
 import argparse
 import asyncio
+import dataclasses
 import json
 import time
 from collections import Counter
@@ -27,7 +29,7 @@ from halo.robotics.feedback.feedback_workers import (
     build_feedback_hook,
 )
 from halo.robotics.frames import FrameOrientation
-from halo.robotics.libero import LIBERO_CAMERAS, LIBERO_FRAME_ORIENTATION, LIBERO_SCENE_CAMERA
+from halo.robotics.libero import LIBERO_BACKEND, LIBERO_CAMERAS, LIBERO_FRAME_ORIENTATION, LIBERO_SCENE_CAMERA
 from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion
 from halo.robotics.policies.flow_expert.checkpoints import read_flow_expert_record
 from halo.robotics.policies.gem4.checkpoints import is_gem4_release, resolve_native_libero_release
@@ -39,7 +41,7 @@ from halo.robotics.policies.libero_flow_families import is_command_flow_family, 
 from halo.robotics.policies.policy_base import RobotPolicyBase
 from halo.robotics.policies.smolvla.libero import SmolVLALiberoPolicy
 from halo.robotics.policies.smolvla.release import get_native_num_steps, resolve_smolvla_checkpoint
-from halo.robotics.robocasa import ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
+from halo.robotics.robocasa import ROBOCASA_BACKEND, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, reject_unread_feedback
 from halo.robotics.rollouts.policy_loading import (
     GEM4_BOUNDS_FILE,
@@ -226,6 +228,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--feedback-every", type=int, default=1, help="ask the feedback worker every N decisions (1)")
     parser.add_argument("--feedback-max", type=int, default=3, help="corrections per episode at most (3)")
+    parser.add_argument(
+        "--feedback-stalled-holding",
+        action="store_true",
+        help="--feedback rule: also tell a gripper closed on something, with the arm stopped, to release it",
+    )
     return parser.parse_args(argv)
 
 
@@ -544,10 +551,20 @@ def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> No
             raise SystemExit(f"episodes {unseen[:5]} do not render {camera}; a policy on native LIBERO reads it")
 
 
-def _reject_feedback_flags(args: argparse.Namespace, policy_class: type[RobotPolicyBase]) -> None:
-    """Exits, before any model loads, for a ``--feedback`` mode whose corrections ``policy_class`` would not read."""
+def _reject_feedback_flags(
+    args: argparse.Namespace, policy_class: type[RobotPolicyBase], backend: SimulatorBackend
+) -> None:
+    """Exits, before any model loads, for ``--feedback-stalled-holding`` off ``--feedback rule``, a mode reading
+    RoboCasa's state or cameras on another simulator, and a mode whose corrections ``policy_class`` would not read."""
+    if args.feedback_stalled_holding and args.feedback != "rule":
+        raise SystemExit("--feedback-stalled-holding adds a detector to the rule worker; give --feedback rule")
     if args.feedback == "none":
         return
+    if args.feedback in ("oracle", "self") and backend is not ROBOCASA_BACKEND:
+        raise SystemExit(
+            f"--feedback {args.feedback} reads RoboCasa's privileged offsets or cameras, which "
+            f"{backend.server_name} does not serve; give --feedback rule or none"
+        )
     try:
         reject_unread_feedback(policy_class)
     except ValueError:
@@ -714,10 +731,19 @@ async def _collect(
     specs: list[EpisodeSpec],
     settings: RolloutSettings,
 ) -> tuple[list, float]:
+    """The episodes and the seconds they took, each trajectory's provenance naming the feedback mode it was collected
+    under and its worker's source, which an update checks against its recipe."""
     trigger = FeedbackTrigger(every_decisions=args.feedback_every, max_events=args.feedback_max)
     feedback_worker = None
+    backend = _resolve_backend(args, cohort)
     if args.feedback == "rule":
-        feedback_worker = RuleFeedbackWorker()
+        # A LIBERO gripper takes over a dozen steps to close or open, which no_progress would read as a stop.
+        feedback_worker = RuleFeedbackWorker(
+            position_key=backend.end_effector_position_key,
+            action_spec=policy.action_spec,
+            stalled_holding=args.feedback_stalled_holding,
+            wait_for_gripper=backend is LIBERO_BACKEND,
+        )
     elif args.feedback == "oracle":
         feedback_worker = OracleFeedbackWorker()
     elif args.feedback == "self":
@@ -726,13 +752,29 @@ async def _collect(
             worker, policy.policy_id, store.images, mode="self", cameras=ROBOCASA_CAMERAS
         )
     hook = None if feedback_worker is None else build_feedback_hook(feedback_worker, trigger)
+    collected_under = {"mode": args.feedback, "source": None if feedback_worker is None else feedback_worker.source}
     async with _simulator_pool(args, store.images, cohort) as pool:
         started = time.monotonic()
         try:
             rollouts = await collect_rollouts(pool, specs, policy, worker, settings, feedback_hook=hook)
-            return rollouts, time.monotonic() - started
+            elapsed = time.monotonic() - started
         finally:
             await worker.close()
+    recorded = [
+        dataclasses.replace(rollout, provenance={**(rollout.provenance or {}), "feedback": collected_under})
+        for rollout in rollouts
+    ]
+    return recorded, elapsed
+
+
+def _feedback_summary(trajectories: list) -> dict:
+    """The corrections the episodes were given: how many were issued, by trigger, and how many decisions showed one."""
+    events = [event for trajectory in trajectories for event in trajectory.feedback]
+    return {
+        "feedback_events": len(events),
+        "feedback_triggers": dict(Counter(event.trigger for event in events)),
+        "feedback_decisions": sum(bool(d.feedback_indices) for t in trajectories for d in t.decisions),
+    }
 
 
 def _command_summary(trajectories: list) -> dict:
@@ -759,7 +801,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = _rollout_settings(args, cohort)
     _reject_gem4_flags(args, policy_class, specs, settings)
     _reject_flow_flags(args, specs)
-    _reject_feedback_flags(args, policy_class)
+    _reject_feedback_flags(args, policy_class, _resolve_backend(args, cohort))
     store = TrajectoryStore(args.store)
     args.store.mkdir(parents=True, exist_ok=True)
     policy, worker = _policy(args, policy_class, store, settings.sampling)
@@ -795,8 +837,15 @@ def main(argv: list[str] | None = None) -> int:
         "steps_per_second": round(steps / elapsed, 3),
         "decisions_per_second": round(decisions / elapsed, 3),
         "worker_batches": worker.batches_run,
+        "sampling": settings.sampling,
+        "executed_steps": settings.executed_steps,
         "feedback": args.feedback,
-        "feedback_events": sum(len(t.feedback) for t in trajectories),
+        **_feedback_summary(trajectories),
+        # What the decisions were sampled with: one policy, so one entry, or none for a policy recording none.
+        "fingerprints": [
+            dataclasses.asdict(f)
+            for f in sorted({d.output.fingerprints for t in trajectories for d in t.decisions} - {None}, key=str)
+        ],
         "embodiment_adapter": policy.embodiment_adapter,
         **(_command_summary(trajectories) if args.policy == "command_flow_expert" else {}),
     }

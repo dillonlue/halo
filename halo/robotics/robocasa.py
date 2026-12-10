@@ -49,4 +49,5 @@ ROBOCASA_BACKEND = SimulatorBackend(
     state_keys=ROBOCASA_STATE_KEYS,
     scene_ids=ROBOCASA_SCENE_IDS,
     scene_splits=("pretrain", "target", "all"),
+    end_effector_position_key="robot0_base_to_eef_pos",
 )

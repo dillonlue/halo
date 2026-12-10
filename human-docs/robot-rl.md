@@ -16,6 +16,7 @@ synchronous round at a time. The reference is [RL on robot rollouts ↗](../agen
 | Starting checkpoint | `rl_rounds.py --model` | a Hub id or a saved checkpoint; a flow policy's from `prepare-flow-rl` |
 | What trains | recipe `trainable_scope` | `action_expert` (unset) or `full`, each in fp32; a command flow expert always trains `full` |
 | Group size | `rl_rounds.py --group-size` | rollouts per start state |
+| Corrections while collecting | recipe `rollout_feedback` | `none` (unset), or `rule` for a policy that reads them, the command flow expert |
 | Flow-SDE settings | the cohort you freeze | `--flow-schedule` (`sqrt_tau`, `sqrt_odds`), `--flow-scale`, `--flow-steps` |
 
 These combinations train today:
@@ -28,7 +29,7 @@ These combinations train today:
 | Ministral 3 3B | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/ministral3-3b-flow-grpo.yaml` |
 | Neso-4B | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/neso-4b-flow-grpo.yaml` |
 | GEM-4-VLA | shared flow expert | native LIBERO | Flow-SDE | `examples/rl/libero/gem4-flow-grpo.yaml` |
-| Ministral 3 3B | shared flow expert under a tool-call span | native LIBERO | span tokens and Flow-SDE | `examples/rl/libero/ministral3-3b-joint-grpo.yaml` |
+| Ministral 3 3B | shared flow expert under a tool-call span | native LIBERO | span tokens and Flow-SDE | `examples/rl/libero/ministral3-3b-joint-grpo.yaml`, and with rule corrections `ministral3-3b-joint-grpo-feedback.yaml` |
 | Neso-4B | shared flow expert under a tool-call span | native LIBERO | span tokens and Flow-SDE | none yet; start from the Ministral 3 recipe with `policy: neso` |
 
 Any other combination stops before loading a model, with an error listing these.
