@@ -1,5 +1,6 @@
 """The interface every robot policy implements: what it is shown at a decision, the exact input it builds from that,
-and how a worker's raw result becomes a :class:`PolicyOutput`. Inference itself runs in workers, so a policy object
+how a worker's raw result becomes a :class:`PolicyOutput`, and, for a policy that chooses each action from the
+observation before it, the step controller that runs a decision. Inference itself runs in workers, so a policy object
 holds no model and can live in the rollout scheduler."""
 
 from abc import ABC, abstractmethod
@@ -8,6 +9,9 @@ from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from halo.robotics.schema import ActionSpec, FeedbackEvent, PolicyOutput, RobotObservation, RobotTrajectory
+
+# The key of a worker's answer under which the rollout hands ``interpret`` the actions a step controller ran.
+CONTROLLED_ACTIONS = "controlled_actions"
 
 
 @dataclass(frozen=True)
@@ -36,6 +40,19 @@ class PreparedDecision:
     digest: str
     payload: dict[str, Any]
     prompt_token_ids: tuple[int, ...] | None = None
+
+
+class StepControllerBase(ABC):
+    """Runs one decision one step at a time: each action chosen from the observation before its step, where an output's
+    action chunk is predicted before the decision's first step. ``outcome`` names why the controller ended, None until
+    it does; the rollout records it beside the decision."""
+
+    outcome: str | None = None
+
+    @abstractmethod
+    def next_action(self, observation: RobotObservation) -> Sequence[float] | None:
+        """The action to run from ``observation``, the decision's own observation first, or None once the decision has
+        no more to run."""
 
 
 class RobotPolicyBase(ABC):
@@ -76,6 +93,14 @@ class RobotPolicyBase(ABC):
     def interpret(
         self, prepared: PreparedDecision, raw: dict[str, Any], *, policy_version: int, sampling: dict[str, Any]
     ) -> PolicyOutput: ...
+
+    def build_step_controller(
+        self, prepared: PreparedDecision, raw: dict[str, Any], context: DecisionContext
+    ) -> StepControllerBase | None:
+        """The controller that runs ``raw``'s decision one step at a time from ``context``'s current observation, or
+        None, the base's answer, to run the chunk ``interpret`` decodes. Once a controller ends, ``interpret`` reads the
+        actions it ran from ``raw[CONTROLLED_ACTIONS]``."""
+        return None
 
     def verify_recording(self, trajectory: RobotTrajectory) -> None:  # noqa: B027 — optional hook
         """Raises when ``trajectory`` recorded another rendering of its inputs than this policy's, so rescoring would

@@ -1,17 +1,19 @@
-"""One closed-loop RoboCasa episode, the same for evaluation, collection and RL: decide, execute the first actions of
-the chunk, record, until native success, the horizon or an output the policy cannot turn into actions. Every decision
-keeps the digest of its exact input, its prompt ids, the sampled output with its policy version and sampling
+"""One closed-loop RoboCasa or native LIBERO episode, the same for evaluation, collection and RL: decide, execute the
+first actions of the chunk (or each action a step controller chooses), record, until native success, the horizon or
+an output the policy cannot turn into actions; and a teacher's collection, which stores its successful episodes alone.
+Every decision keeps the digest of its exact input, its prompt ids, the output with its policy version and sampling
 settings, and every step the observation before it and the action executed."""
 
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
 
-from halo.robotics.policies.policy_base import DecisionContext, RobotPolicyBase
+from halo.robotics.artifacts import TrajectoryStore
+from halo.robotics.policies.policy_base import CONTROLLED_ACTIONS, DecisionContext, RobotPolicyBase, StepControllerBase
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import (
     ActionSpec,
@@ -24,7 +26,7 @@ from halo.robotics.schema import (
     RobotTransition,
     Termination,
 )
-from halo.robotics.simulation.client import SimulatorClient, SimulatorSession, StepBatch
+from halo.robotics.simulation.client import SimulatorClient, SimulatorSession, SimulatorStep, StepBatch
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
 
 # Asked before each decision with the episode's client and session, the observations so far (the current one last),
@@ -49,6 +51,17 @@ class RolloutSettings:
 
 class StalePolicyError(RuntimeError):
     """The worker answered from weights older than the rollout accepts."""
+
+
+@dataclass(frozen=True)
+class TeacherCollection:
+    """A teacher's collection: every episode it ran, in spec order, the successful ones written to its store."""
+
+    trajectories: tuple[RobotTrajectory, ...]
+
+    @property
+    def success_rate(self) -> float:
+        return sum(trajectory.success for trajectory in self.trajectories) / len(self.trajectories)
 
 
 def _engine_prompt_ids(raw: dict[str, Any]) -> tuple[int, ...] | None:
@@ -77,6 +90,33 @@ def reject_unread_feedback(policy_class: type[RobotPolicyBase]) -> None:
         )
 
 
+def reject_cut_controlled_decisions(policy_class: type[RobotPolicyBase], settings: RolloutSettings) -> None:
+    """Raises for ``executed_steps`` beside a policy class that overrides ``build_step_controller``: its controllers
+    choose how many actions a decision runs, which a cut would override."""
+    if (
+        settings.executed_steps is not None
+        and policy_class.build_step_controller is not RobotPolicyBase.build_step_controller
+    ):
+        raise ValueError(
+            f"{policy_class.__name__} runs its decisions under step controllers, which choose how many actions run; "
+            f"RolloutSettings.executed_steps {settings.executed_steps} would cut them. Give None"
+        )
+
+
+def _transition(
+    result: SimulatorStep, observation: RobotObservation, decision_index: int, offset: int
+) -> RobotTransition:
+    return RobotTransition(
+        step_index=result.step_index,
+        observation=observation,
+        executed_action=result.executed_action,
+        success=result.success,
+        reward_terms={"task_success": float(result.success)},
+        decision_index=decision_index,
+        chunk_offset=offset,
+    )
+
+
 async def execute_decision(
     client: SimulatorClient,
     session: SimulatorSession,
@@ -98,19 +138,43 @@ async def execute_decision(
     )
     transitions = []
     for offset, result in enumerate(batch.steps):
-        transitions.append(
-            RobotTransition(
-                step_index=result.step_index,
-                observation=observation,
-                executed_action=result.executed_action,
-                success=result.success,
-                reward_terms={"task_success": float(result.success)},
-                decision_index=decision_index,
-                chunk_offset=offset,
-            )
-        )
+        transitions.append(_transition(result, observation, decision_index, offset))
         observation = result.observation
     return transitions, batch
+
+
+async def _execute_controlled_decision(
+    client: SimulatorClient,
+    session: SimulatorSession,
+    controller: StepControllerBase,
+    spec: ActionSpec,
+    decision_index: int,
+    observation: RobotObservation,
+    policy_version: int,
+) -> tuple[list[RobotTransition], StepBatch]:
+    """Run one step at a time from ``observation`` the action ``controller`` chooses from the observation before it,
+    clipped to ``spec``, until the controller ends or the episode does: the transitions, at chunk offsets from 0, and
+    every step as one batch, done when the episode ended. Raises when the controller chooses no action at all."""
+    transitions: list[RobotTransition] = []
+    steps: list[SimulatorStep] = []
+    batch: StepBatch | None = None
+    while (batch is None or not batch.done) and (action := controller.next_action(observation)) is not None:
+        batch = await client.step(
+            session,
+            np.clip(np.asarray(action, dtype=np.float64), spec.low, spec.high)[None],
+            request_id=f"{session.session_id}-{decision_index}-{len(steps)}",
+            policy_version=policy_version,
+        )
+        (result,) = batch.steps
+        transitions.append(_transition(result, observation, decision_index, len(steps)))
+        steps.append(result)
+        observation = result.observation
+    if batch is None:
+        raise ValueError(
+            f"{type(controller).__name__} chose no action for decision {decision_index}; a step controller runs at "
+            "least one step, or the episode would decide again from the same observation"
+        )
+    return transitions, replace(batch, steps=tuple(steps))
 
 
 async def run_policy_episode(
@@ -125,18 +189,22 @@ async def run_policy_episode(
     feedback_hook: FeedbackHook | None = None,
 ) -> RobotTrajectory:
     """One episode on ``session``; the trajectory's provenance records ``simulator_identity``, the identity of the
-    simulator the session runs on, and the worker's ``numerics`` as ``inference`` where it declares them. Each
-    decision's context holds, and its ``feedback_indices`` list, the corrections the policy's class shows
+    simulator the session runs on, the worker's ``numerics`` as ``inference`` where it declares them, and as
+    ``step_controller_outcomes`` how each controlled decision's controller ended (None when the episode ended first).
+    Each decision's context holds, and its ``feedback_indices`` list, the corrections the policy's class shows
     (:meth:`RobotPolicyBase.resolve_shown_feedback`). Raises before the hook's first call for a ``feedback_hook`` the
-    policy does not read."""
+    policy does not read, and before the first decision for ``executed_steps`` beside a policy that runs step
+    controllers."""
     if feedback_hook is not None:
         reject_unread_feedback(type(policy))
+    reject_cut_controlled_decisions(type(policy), settings)
     spec = policy.action_spec
     observations: list[RobotObservation] = [session.observation]
     transitions: list[RobotTransition] = []
     decisions: list[PolicyDecision] = []
     outputs: list[PolicyOutput] = []
     feedback: list[FeedbackEvent] = []
+    controller_outcomes: list[dict[str, Any]] = []
     termination: Termination | None = None
     instruction = session.observation.instruction
 
@@ -160,9 +228,21 @@ async def run_policy_episode(
             newest = newest_policy_version()
             if version < newest - settings.max_policy_lag:
                 raise StalePolicyError(f"decision at step {step} came from version {version}, newest is {newest}")
+        controller = policy.build_step_controller(prepared, raw, context)
+        if controller is not None:
+            executed, batch = await _execute_controlled_decision(
+                client, session, controller, spec, len(decisions), observations[-1], version
+            )
+            controller_outcomes.append({"decision_index": len(decisions), "outcome": controller.outcome})
+            raw = {**raw, CONTROLLED_ACTIONS: tuple(transition.executed_action for transition in executed)}
         output = policy.interpret(prepared, raw, policy_version=version, sampling=settings.sampling)
         outputs.append(output)
         if not output.valid:
+            if controller is not None:
+                raise ValueError(
+                    f"{type(policy).__name__} ran decision {len(decisions)} under a step controller, then read it as "
+                    f"invalid ({output.error}); a policy builds a controller only for a decision it can act on"
+                )
             termination = Termination("invalid_action", max(step - 1, 0), output.error)
             decisions.append(
                 PolicyDecision(
@@ -176,9 +256,10 @@ async def run_policy_episode(
                 )
             )
             break
-        executed, batch = await execute_decision(
-            client, session, output, spec, settings.executed_steps, len(decisions), observations[-1]
-        )
+        if controller is None:
+            executed, batch = await execute_decision(
+                client, session, output, spec, settings.executed_steps, len(decisions), observations[-1]
+            )
         transitions.extend(executed)
         observations.extend(result.observation for result in batch.steps)
         decisions.append(
@@ -215,6 +296,7 @@ async def run_policy_episode(
             "simulator_host": session.simulator_host,
             "embodiment_adapter": policy.embodiment_adapter,
             **({} if worker.numerics is None else {"inference": worker.numerics}),
+            **({"step_controller_outcomes": controller_outcomes} if controller_outcomes else {}),
         },
     )
 
@@ -227,22 +309,54 @@ async def collect_rollouts(
     settings: RolloutSettings,
     *,
     max_in_flight: int | None = None,
+    on_trajectory: Callable[[RobotTrajectory], None] | None = None,
     **episode_kwargs: Any,
 ) -> list[RobotTrajectory]:
     """Runs every spec through the started pool, at most ``max_in_flight`` at once (the pool's capacity when None), in
-    spec order of the result. Raises before any session opens for a ``feedback_hook`` the policy does not read."""
+    spec order of the result; ``on_trajectory`` sees each episode as it finishes. Raises before any session opens for
+    a ``feedback_hook`` the policy does not read, and for ``executed_steps`` beside a policy that runs step
+    controllers."""
     if episode_kwargs.get("feedback_hook") is not None:
         reject_unread_feedback(type(policy))
+    reject_cut_controlled_decisions(type(policy), settings)
     identity = pool.require_server_info()["identity"]
     limit = asyncio.Semaphore(max_in_flight or pool.capacity)
 
     async def one(spec: EpisodeSpec) -> RobotTrajectory:
         async with limit:
-            return await pool.run_episode(
+            trajectory = await pool.run_episode(
                 spec,
                 lambda client, session: run_policy_episode(
                     client, session, policy, worker, settings, simulator_identity=identity, **episode_kwargs
                 ),
             )
+        if on_trajectory is not None:
+            on_trajectory(trajectory)
+        return trajectory
 
     return list(await asyncio.gather(*(one(spec) for spec in specs)))
+
+
+async def collect_teacher_trajectories(
+    pool: SimulatorWorkerPool,
+    specs: Sequence[EpisodeSpec],
+    policy: RobotPolicyBase,
+    worker: PolicyWorkerBase,
+    settings: RolloutSettings,
+    store: TrajectoryStore,
+    **collect_kwargs: Any,
+) -> TeacherCollection:
+    """Runs every spec as :func:`collect_rollouts` does and writes each episode that succeeded into ``store`` as it
+    finishes: a teacher's trajectories, whose executed actions SFT trains on. Returns every episode with the success
+    rate over the failed ones the store never holds. Raises on no specs."""
+    if not specs:
+        raise ValueError("collect_teacher_trajectories runs at least one episode spec")
+
+    def store_success(trajectory: RobotTrajectory) -> None:
+        if trajectory.success:
+            store.write(trajectory)
+
+    trajectories = await collect_rollouts(
+        pool, specs, policy, worker, settings, on_trajectory=store_success, **collect_kwargs
+    )
+    return TeacherCollection(tuple(trajectories))

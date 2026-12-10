@@ -245,6 +245,70 @@ tokenizer writes each digit as its own token, and 87 under Ministral 3. The demo
 with medians of 42 to 48 and 29 to 35 tokens. A Neso-18K SFT checkpoint of Ministral 3 writes the same spans as
 Ministral 3.
 
+### Executing commands
+
+`ToolCommandExecution` (`libero_tool_executor.py`) runs one command on native LIBERO, closed loop. Each action is the
+OSC_POSE delta from the pose measured before its step (`robot0_eef_pos`, `robot0_eef_quat`) to the step's reference
+pose, clipped per component to the controller's full scale, 0.05 m and 0.5 rad, beside the gripper command.
+
+- `move_by` follows Neso's executor at LIBERO's pace. Its references run a rest-to-rest quintic,
+  `10u³ - 15u⁴ + 6u⁵`, from the entry pose to the entry pose plus `eef_position_delta` turned by
+  `eef_rotation_delta_deg`, in the shortest time within `LIBERO_MOVE_LIMITS`, then hold the target. The turn is read
+  as Neso's tools read it: fixed-axis XYZ Euler degrees, composed in the world frame before the entry orientation
+  (`resolve_tool_turn`), the form the [labels](demonstrations.md#subgoal-labels) write
+  (`resolve_tool_turn_degrees`). The gripper keeps the command in force.
+- `set_gripper` commands its gripper and holds the entry pose.
+- `move_to` is refused: it names a position in the robot base frame, and LIBERO records no robot base.
+
+`LIBERO_MOVE_LIMITS` are 0.29 m/s, 2.4 m/s², 0.48 rad/s and 3.3 rad/s², about the 90th percentile of the
+demonstrators' per-segment peaks over the 1,450 reach and carry segments of the clean one-grasp LIBERO-Object and
+LIBERO-Spatial train demonstrations. At Neso's own 0.1 m/s, 0.2 m/s², 0.5 rad/s and 1 rad/s², a demonstration's
+labels take a median of at least 271 steps on LIBERO-Spatial, past its 220-step horizon, and 346 on LIBERO-Object,
+past 280; 7% and 6% fit. At LIBERO's limits the lower bound is a median of 134 and 157 steps, and every
+demonstration fits (each `move_by` at its quintic and hold, each `set_gripper` at the 22 steps the real server
+takes).
+
+A command ends at the first observation where it completed, or at its step cap:
+
+| Command | Completed when |
+|---|---|
+| `move_by` | the quintic and 5 held steps ran, and the end effector is within 5 mm of the target, and within 0.05 rad when the command turns |
+| `set_gripper` | the finger gap, `robot0_gripper_qpos[0] - [1]`, moved less than 1 mm over the last chunk and, opening, stands at least 0.07 m |
+
+`LiberoToolCommandPolicy` (`libero_tool_policy.py`) binds a tool-call policy to native LIBERO. Its worker answers the
+shared LIBERO payload with `span_ids`, the span through its turn end, and `token_logprobs`. The binding reads the
+span with `find_tool_command`, and the rollout runs the command as one decision under a
+[step controller](rollouts.md#step-controllers), a `move_by` keeping the gripper command the last step ran (open
+before the first). The decision's output holds the span's text, ids and log-probabilities and every action the
+execution sent, and the steps hold each observation, so replaying the execution on them gives the recorded actions.
+A span that writes no command LIBERO executes ends the episode `invalid_action`, its tokens recorded. Each
+execution's outcome, `completed` or `step_cap`, goes into the rollout's `step_controller_outcomes`, and its
+`embodiment_adapter` adds `tool_executor`: the rule (`LIBERO_TOOL_EXECUTOR`), the chunk and the step cap. The binding
+refuses a step cap of one chunk or less, as a `set_gripper` needs a chunk of steady gap to complete.
+
+`tests/cpu/robotics/test_libero_tool_executor.py` holds the controller to a kinematic Panda, and
+`test_libero_tool_rollouts.py` runs a real LIBERO-Spatial demonstration's four labels through the runner on the fake
+server.
+
+On the real halo-libero server (CPU job 19323219, from LIBERO-Spatial starts), `move_by` commands of 5 to 24 cm, two
+of them turning 20 degrees, completed in 12 to 40 steps, within 4.9 mm of their targets and, turning, 0.009 rad, at a
+peak of 0.09 to 0.29 m/s; one step of one command reached full scale. `set_gripper` closed and opened in 22 steps
+each, the arm drifting under 0.5 mm, and the open fingers stood 0.078 m apart. The fixture demonstration's reach label
+ended within 1.6 cm of the height where its demonstrator closed, from five init states (CPU job 19321576).
+
+Limits:
+
+- No loader builds this policy from a checkpoint, so it runs only from Python, as the tests run it.
+- The fixture's 0.30 m reach took 50 and 62 steps on the real server, past a 6-chunk cap of 48 steps.
+- The demonstrator keeps moving while its fingers settle: over a grasp segment the end effector travels a median
+  6.4 cm on LIBERO-Object's one-grasp train demonstrations and 9.7 cm on LIBERO-Spatial's, mostly lifting. The labels
+  keep that motion inside the segment, as the flow expert reads them, and the executor holds the arm through
+  `set_gripper`. So an executor replaying labels verbatim, or a teacher whose VLM learned from them, carries from the
+  unlifted grasp pose by a displacement measured from the lifted one: on the real server the fixture's carry pressed
+  into the table, and its open never reached 0.07 m.
+- RoboCasa's `RobotToolCodec` reads `eef_rotation_delta_deg` as a rotation vector in degrees, so past small turns one
+  call turns the arm differently on RoboCasa and on LIBERO.
+
 ## Training
 
 The [LIBERO flow SFT path](flow-expert.md#on-native-libero) trains the VLM family with `flow_family: vlm`.

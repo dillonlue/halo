@@ -8,7 +8,8 @@ Evaluation, trajectory collection and RL run RoboCasa and native LIBERO episodes
    expand under the gripper command it holds.
 2. An inference worker answers it.
 3. The policy interprets the answer.
-4. The first `executed_steps` actions of the chunk run on the simulator.
+4. The first `executed_steps` actions of the chunk run on the simulator, or a
+   [step controller](#step-controllers) chooses each action.
 5. The steps are recorded.
 
 The episode ends at native success, at the horizon, or at an output the policy cannot turn into actions. A feedback
@@ -31,6 +32,21 @@ A rollout is a `policy_rollout` [trajectory](README.md):
 An undecodable output is recorded with its reason and no actions, and the episode ends as `invalid_action`.
 `RolloutSettings.max_policy_lag` raises `StalePolicyError` when a worker answers from weights older than the newest
 version minus the lag.
+
+`collect_teacher_trajectories` runs specs as `collect_rollouts` does and writes each episode that succeeded into a
+store as it finishes, the trajectories a teacher's actions train from. It returns a `TeacherCollection` of every
+episode with its `success_rate`.
+
+## Step controllers
+
+A policy whose `build_step_controller` returns a `StepControllerBase` for a decision runs it one step at a time: the
+runner sends each action the controller chooses from the observation before it, one step per request, until the
+controller ends or the episode does. `interpret` then reads those actions from the answer's
+`CONTROLLED_ACTIONS` entry into the decision's output, so the output's chunk is exactly what ran, and the rollout's
+`step_controller_outcomes` records each controller's `outcome`, null when the episode ended first. The runner refuses
+`executed_steps` for a policy class that overrides `build_step_controller` before any decision, and a controller that
+chooses no action or a controlled decision read as invalid as they happen.
+The [LIBERO tool executor](vlm-conditioning.md#executing-commands) is one: it runs a robot tool call to completion.
 
 ## Inference workers
 

@@ -16,7 +16,9 @@ from halo.robotics.libero import (
     LIBERO_ACTION_SPEC,
     LIBERO_BACKEND,
     LIBERO_CAMERAS,
+    LIBERO_GRIPPER_INDEX,
     LIBERO_SCENE_IDS,
+    LIBERO_SETTLED_GRIPPER_COMMAND,
     LIBERO_STATE_KEYS,
     LIBERO_STATE_LAYOUT,
 )
@@ -85,6 +87,8 @@ def test_the_backend_matches_the_server_package():
         tuple(LIBERO_FAKE.source_constant("halo_libero/backend.py", "SUITE_HORIZONS")) == LIBERO_BACKEND.scene_splits
     )
     assert LIBERO_FAKE.source_constant("halo_libero/libero_simulator.py", "_EXPECTED_PARTS") == LIBERO_ACTION_PARTS
+    settle_action = LIBERO_FAKE.source_constant("halo_libero/episodes.py", "SETTLE_ACTION")
+    assert settle_action[LIBERO_GRIPPER_INDEX] == LIBERO_SETTLED_GRIPPER_COMMAND
     arm = LIBERO_ACTION_SPEC.components[:2]
     scales = tuple(component.scale for component in arm for _ in range(component.stop - component.start))
     assert LIBERO_FAKE.source_constant("halo_libero/libero_simulator.py", "_EXPECTED_OUTPUT_MAX") == scales

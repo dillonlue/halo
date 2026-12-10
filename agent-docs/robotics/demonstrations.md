@@ -190,20 +190,25 @@ windows = build_split_windows(
 with a phase and gives each phase segment one [robot tool command](vlm-conditioning.md#commands). The labels read
 future gripper events; a window's input stays its own step's payload.
 
-A gripper event is a switch of the recorded gripper command: a close to +1 or an open to -1. Step t's phase comes
-from the events in the chunk `[t, t + H)`, H being the expert's `chunk_size`:
+A gripper event is a switch of the recorded gripper command: a close to +1 or an open to -1. A segment ends where the
+[LIBERO executor](vlm-conditioning.md#executing-commands) would complete its command, so the next command is planned
+there:
 
-- the chunk's first event is a close: grasp; an open: place;
-- no event: carry while closed, place after the final release (the last open, when no close follows it), reach
-  otherwise, so a re-grasp after a mid-episode open reaches again.
+- reach runs up to a close, and carry from the settled grasp up to an open; before the first event a step is reach
+  while open and carry while closed;
+- grasp runs from a close until the finger gap (`robot0_gripper_qpos[0] - [1]`) settles over a chunk of the expert's
+  `chunk_size` steps, as `is_gripper_settled` reads it, or up to the next event;
+- place runs from the final release (the last open, when no close follows it) to the end, the retreat included. Any
+  other open places until the gap settles open, then a re-grasp reaches again.
 
 A segment is a maximal run of one phase. Its command holds for every window inside it, and `window_commands` marks
 each segment's first decision, the one that samples the command:
 
 - grasp: `set_gripper` close; place: `set_gripper` open;
 - reach and carry: `move_by` with the segment's world-frame displacement of `robot0_eef_pos` to the next segment's
-  first step (the last segment runs to the last recorded step), plus `eef_rotation_delta_deg`, the world-frame turn,
-  when it exceeds 5 degrees.
+  first step, so a reach ends where the demonstrator closed (the last segment runs to the last recorded step). When
+  the segment's turn exceeds 5 degrees, `eef_rotation_delta_deg` adds it as fixed-axis XYZ Euler degrees, the form
+  Neso's tools read.
 
 A delta needs no origin. Neither the demonstrations nor the LIBERO server record the robot base, but the base is a
 fixed, unrotated body, so world axes are base axes. Built environments place it at (-0.6, 0, 0) in every LIBERO-Object
@@ -227,7 +232,9 @@ The script flags a demonstration when any of these fail:
 - 15 steps after each close the finger gap (`robot0_gripper_qpos[0] - [1]`) exceeds 0.003 m. Fingers closed on
   nothing settle 0.0021 to 0.0026 m apart, and a bowl's rim keeps them 0.003 m apart or more;
 - the end effector rises at least 0.02 m from each close to its highest point before the release;
-- no segment is shorter than one chunk.
+- every grasp's fingers settle before the open (or the recording's end);
+- no segment but the final place is shorter than one chunk. A recording stops at native success, often a few steps
+  after the final release.
 
 Every command must render through each `--processor` and read back unchanged, or the script stops, and it exits 1
 when a span passes `LIBERO_TOOL_COMMAND_MAX_TOKENS`. `report.json` holds the counts, each demonstration's segments,
@@ -235,12 +242,14 @@ commands and problems, and the span lengths per processor. `contact_sheets/<suit
 wrist frames at each segment's first step for `--sample` random demonstrations and every flagged one, for a person to
 confirm that grasps start at the object and places over the target.
 
-On the seed-0 train splits, every one-grasp demonstration passes every check, and every flagged one has another
-pattern:
+On the seed-0 train splits, a flagged demonstration has another pattern, or one grasp whose fingers never settle before
+the open:
 
 | Suite | Demonstrations | One grasp | Flagged | Reach and carry segments turning past 5 degrees |
 |---|---|---|---|---|
-| LIBERO-Object | 411 | 371 | 40 (36 with two grasps, 3 with three, 1 ending closed) | 686 of 902 |
-| LIBERO-Spatial | 390 | 359 | 31 (22 with two grasps, 2 with three, 7 ending closed) | 720 of 818 |
+| LIBERO-Object | 411 | 371 | 42 (36 with two grasps, 3 with three, 1 ending closed, 2 unsettled) | 697 of 834 |
+| LIBERO-Spatial | 390 | 359 | 34 (22 with two grasps, 2 with three, 7 ending closed, 3 unsettled) | 702 of 791 |
 
-Carry holds 47% of the steps, reach 31%, place 15% to 16% and grasp 6% to 7%.
+A reach runs a median of 50 steps on LIBERO-Object (p90 58, longest 81) and 45 on LIBERO-Spatial (p90 54, longest
+72). A carry runs 62 (p90 74, longest 104) and 41 (p90 62, longest 106), and a grasp a median of 15 and 21 steps, as
+the fingers settle. Reach holds 35% to 36% of the steps, carry 41% and 34%, grasp 12% and 20%, place 12% and 10%.

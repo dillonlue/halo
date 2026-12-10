@@ -132,10 +132,13 @@ through, and each native binding builds on it:
   prepare their decisions alike. Its axis-angle, `lerobot_axis_angle`, follows
   lerobot's fp32 arithmetic: `w` clamped to [-1, 1] and an angle of `2·acos(w)`, so a negative `w` reads as an angle
   past π about the flipped axis. GEM-4's robosuite-style `quat_to_axis_angle` rounds differently.
-- Gripper: LIBERO's command opens at -1 and closes at +1. OpenVLA's datasets, and the statistics of releases trained on
-  them, hold 1 open and 0 closed: `openvla_actions_from_libero` turns LIBERO's actions into that form, and
-  `libero_gripper_command` (with `libero_actions_from_openvla` for a whole action) turns an output in it back into a
-  command, opening above 0.5 as OpenVLA's and GEM-4's evaluations do.
+- Pose and gap: `read_end_effector_pose` reads `robot0_eef_pos` and the xyzw `robot0_eef_quat` as an
+  `EndEffectorPose`, and `read_gripper_gap` the finger joints' separation, `robot0_gripper_qpos[0] - [1]`.
+- Gripper: LIBERO's command opens at -1 and closes at +1, and step 0 starts under -1, the server's settle command
+  (`LIBERO_SETTLED_GRIPPER_COMMAND`). OpenVLA's datasets, and the statistics of releases trained on them, hold 1 open
+  and 0 closed: `openvla_actions_from_libero` turns LIBERO's actions into that form, and `libero_gripper_command` (with
+  `libero_actions_from_openvla` for a whole action) turns an output in it back into a command, opening above 0.5 as
+  OpenVLA's and GEM-4's evaluations do.
 
 `LiberoPolicyBase` (`halo/robotics/policies/libero_policy.py`) is the abstract base of a native binding. Its `prepare`
 takes `build_libero_payload`: the current frame of each camera by file once the image store re-checks its digest, in
@@ -145,10 +148,10 @@ same payload plus its targets, and `libero_demonstration_bounds` the BOUNDS_Q99 
 so a policy trains on what its rollouts prepare. `read_libero_frames` reads a camera's frames back from such payloads, turned.
 `build_libero_embodiment` records the shared conversion and the model's camera pairs, in its order, as every
 rollout's `embodiment_adapter`. A binding implements `interpret`, decoding its model's output into LIBERO's 7-D
-actions: [SmolVLA](smolvla.md#on-native-libero), the [VLM flow experts](vlm-conditioning.md#native-libero) and
-[GEM-4's LIBERO releases](README.md#on-native-libero). `LiberoFlowPolicyBase` implements it for a flow-matching
-binding: the chunk and the denoising path a `FlowModelWorker` sampled, stored in the tensor store with the policy's
-fingerprints.
+actions: [SmolVLA](smolvla.md#on-native-libero), the [VLM flow experts](vlm-conditioning.md#native-libero),
+[GEM-4's LIBERO releases](README.md#on-native-libero) and [tool-call policies](vlm-conditioning.md#executing-commands),
+whose commands run closed loop. `LiberoFlowPolicyBase` implements it for a flow-matching binding: the chunk and the
+denoising path a `FlowModelWorker` sampled, stored in the tensor store with the policy's fingerprints.
 
 ## State and reproducibility
 

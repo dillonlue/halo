@@ -1,13 +1,13 @@
 #!/usr/bin/env python
 """Label LIBERO demonstrations with subgoal phases and robot tool commands, and check the labels.
 
-Reads each split manifest from ``--store`` (verified first), labels every demonstration from its gripper events one
-``--lookahead``-step chunk ahead and checks it with ``build_subgoal_label_report``. Each ``--processor`` renders every
-segment's command, which must read back unchanged and fit ``LIBERO_TOOL_COMMAND_MAX_TOKENS``. Writes ``report.json``
-into ``--out`` and, under ``contact_sheets/<suite>/<split>/``, a sheet of the scene and wrist frames at each segment's
-first step for ``--sample`` random demonstrations per manifest (``sampled/``) and every flagged one (``flagged/``), for
-a person to confirm that grasps start at the object and places over the target. Prints one summary line per manifest
-and exits 1 when a span passes the bound."""
+Reads each split manifest from ``--store`` (verified first), labels every demonstration from its gripper events and
+finger gaps over ``--chunk-steps``-step chunks and checks it with ``build_subgoal_label_report``. Each ``--processor``
+renders every segment's command, which must read back unchanged and fit ``LIBERO_TOOL_COMMAND_MAX_TOKENS``. Writes
+``report.json`` into ``--out`` and, under ``contact_sheets/<suite>/<split>/``, a sheet of the scene and wrist frames at
+each segment's first step for ``--sample`` random demonstrations per manifest (``sampled/``) and every flagged one
+(``flagged/``), for a person to confirm that grasps start at the object and places over the target. Prints one summary
+line per manifest and exits 1 when a span passes the bound."""
 
 import argparse
 import dataclasses
@@ -71,10 +71,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="name@revision of a processor to render every command with, once per processor",
     )
     parser.add_argument(
-        "--lookahead",
+        "--chunk-steps",
         type=int,
         default=FlowExpertConfig.chunk_size,
-        help="steps a label looks ahead, the expert's chunk_size (default %(default)s)",
+        help="steps of the chunk a gripper's gap settles over, the expert's chunk_size (default %(default)s)",
     )
     parser.add_argument(
         "--sample", type=int, default=10, help="random demonstrations per manifest to draw (default %(default)s)"
@@ -101,7 +101,15 @@ def _load_renderer(spec: str) -> _Renderer:
 
 
 def _spread(values: Sequence[float]) -> dict[str, float] | None:
-    return {"median": statistics.median(values), "min": min(values), "max": max(values)} if values else None
+    if not values:
+        return None
+    ordered = sorted(values)
+    return {
+        "median": statistics.median(ordered),
+        "p90": ordered[int(0.9 * (len(ordered) - 1))],
+        "min": ordered[0],
+        "max": ordered[-1],
+    }
 
 
 def _call_kind(command: ToolCommand) -> str:
@@ -110,7 +118,7 @@ def _call_kind(command: ToolCommand) -> str:
     return f"{command.name} turning" if "eef_rotation_delta_deg" in command.arguments else command.name
 
 
-def _summary(reports: Sequence[SubgoalLabelReport], lookahead: int) -> dict[str, Any]:
+def _summary(reports: Sequence[SubgoalLabelReport], chunk_steps: int) -> dict[str, Any]:
     grasps = [grasp for report in reports for grasp in report.grasps]
     gaps = [grasp.holding_gap for grasp in grasps if grasp.holding_gap is not None]
     segments = [segment for report in reports for segment in report.segments]
@@ -122,7 +130,7 @@ def _summary(reports: Sequence[SubgoalLabelReport], lookahead: int) -> dict[str,
             "steps": sum(lengths),
             "segments": len(lengths),
             "segment_length": _spread(lengths),
-            "shorter_than_lookahead": sum(length < lookahead for length in lengths),
+            "shorter_than_chunk": sum(length < chunk_steps for length in lengths),
             "commands": dict(Counter(_call_kind(segment.command) for segment in of_phase).most_common()),
         }
     return {
@@ -216,10 +224,10 @@ def main(argv: list[str] | None = None) -> int:
         if name in checked:
             raise SystemExit(f"two manifests name the {name} split; give each split once")
         reports = {
-            trajectory.trajectory_id: build_subgoal_label_report(trajectory, lookahead=args.lookahead)
+            trajectory.trajectory_id: build_subgoal_label_report(trajectory, chunk_steps=args.chunk_steps)
             for trajectory in read_split(store, path)
         }
-        summary = _summary(list(reports.values()), args.lookahead)
+        summary = _summary(list(reports.values()), args.chunk_steps)
         commands = [segment.command for report in reports.values() for segment in report.segments]
         summary["spans"] = {renderer.name: _span_lengths(renderer, commands) for renderer in renderers}
         over_bound += [
@@ -250,7 +258,7 @@ def main(argv: list[str] | None = None) -> int:
         }
         print(json.dumps({"event": "summary", "manifest": name, **summary}), flush=True)
     report = {
-        "lookahead": args.lookahead,
+        "chunk_steps": args.chunk_steps,
         "checks": {
             "holding_delay_steps": HOLDING_DELAY_STEPS,
             "holding_min_gap_m": HOLDING_MIN_GAP_M,

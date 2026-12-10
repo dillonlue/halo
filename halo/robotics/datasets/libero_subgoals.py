@@ -1,10 +1,9 @@
-"""Subgoal labels of LIBERO demonstrations: each step's phase (reach, grasp, carry, place) from the gripper command's
-close and open events one chunk ahead, one robot tool command per phase segment, and the checks that the labels
-describe the recorded motion (a close holds something, a carry lifts it, no segment is shorter than a chunk). Future
-events enter only the labels."""
+"""Subgoal labels of LIBERO demonstrations: each step's phase (reach, grasp, carry, place), cut where the gripper
+command switches and where its fingers settle, one robot tool command per phase segment, and the checks that the
+labels describe the recorded motion (a close holds something, a carry lifts it, no segment but the final place is
+shorter than a chunk). Future events enter only the labels."""
 
 import itertools
-import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -12,9 +11,11 @@ from types import MappingProxyType
 from typing import Literal
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
-from halo.robotics.libero import LIBERO_ACTION_SPEC
-from halo.robotics.policies.libero_tool_commands import ToolCommand
+from halo.robotics.libero import LIBERO_ACTION_SPEC, LIBERO_GRIPPER_INDEX, read_gripper_gap
+from halo.robotics.policies.libero_tool_commands import ToolCommand, resolve_tool_turn_degrees
+from halo.robotics.policies.libero_tool_executor import is_gripper_settled
 from halo.robotics.schema import RobotTrajectory
 
 # The gripper pattern of one grasp and one release: open, closed, open again.
@@ -26,12 +27,11 @@ HOLDING_DELAY_STEPS = 15
 HOLDING_MIN_GAP_M = 0.003
 # The least rise of the end effector, from a close to its highest point before the release, that lifts.
 LIFT_MIN_RISE_M = 0.02
-# A reach or carry command turns the end effector only when its segment turns it by more than this.
+# A reach or carry command turns the end effector only when its segment turns it by an angle of more than this.
 ROTATION_MIN_DEG = 5.0
 # The task instructions of LIBERO-Object and LIBERO-Spatial; ``object`` keeps a Spatial bowl's locative.
 _PICK_PLACE = re.compile(r"pick up the (?P<object>.+?) and place it (?:in|on) the (?P<target>.+)")
 _LOCATIVE = re.compile(r" (?:between|next to|from|on|in) ")
-_GRIPPER = LIBERO_ACTION_SPEC.component("gripper_close").start
 
 SubgoalPhase = Literal["reach", "grasp", "carry", "place"]
 
@@ -104,7 +104,7 @@ def gripper_events(trajectory: RobotTrajectory) -> GripperEvents:
             f"trajectory {trajectory.trajectory_id} acts under {trajectory.action_spec.name}; gripper_events reads "
             f"the gripper of {LIBERO_ACTION_SPEC.name}"
         )
-    commands = [transition.executed_action[_GRIPPER] for transition in trajectory.transitions]
+    commands = [transition.executed_action[LIBERO_GRIPPER_INDEX] for transition in trajectory.transitions]
     others = sorted({command for command in commands if command not in (-1.0, 1.0)})
     if others:
         raise ValueError(
@@ -120,28 +120,44 @@ def gripper_events(trajectory: RobotTrajectory) -> GripperEvents:
     )
 
 
-def label_subgoal_phases(events: GripperEvents, *, lookahead: int) -> tuple[SubgoalPhase, ...]:
-    """Each step's phase from the gripper events in the chunk of ``lookahead`` steps it starts, the expert's
-    ``chunk_size``: ``grasp`` when the chunk's first event is a close and ``place`` when it is an open; with no event
-    ahead, ``carry`` while closed, ``place`` after the final release (the last open, when no close follows it) and
-    ``reach`` otherwise, so a re-grasp after a mid-episode open reaches again."""
-    if lookahead < 1:
-        raise ValueError(f"label_subgoal_phases takes a lookahead of at least one step, got {lookahead}")
-    event_phases: dict[int, SubgoalPhase] = {
-        **dict.fromkeys(events.closes, "grasp"),
-        **dict.fromkeys(events.opens, "place"),
-    }
-    released = bool(events.opens) and (not events.closes or events.opens[-1] > events.closes[-1])
-    final_release = events.opens[-1] if released else len(events.commands)
-    phases: list[SubgoalPhase] = []
-    for step, command in enumerate(events.commands):
-        ahead = next((event_phases[s] for s in range(step, step + lookahead) if s in event_phases), None)
-        if ahead is not None:
-            phases.append(ahead)
-        elif command == 1:
-            phases.append("carry")
+def _settled_step(gaps: Sequence[float], event: int, stop: int, *, chunk_steps: int, opening: bool) -> int:
+    """The first step from ``event + chunk_steps`` on, before ``stop``, at which the gaps over the chunk before it
+    settled as :func:`is_gripper_settled` reads them; ``stop`` when none did."""
+    return next(
+        (
+            step
+            for step in range(event + chunk_steps, stop)
+            if is_gripper_settled(gaps[step - chunk_steps : step + 1], opening=opening)
+        ),
+        stop,
+    )
+
+
+def label_subgoal_phases(
+    events: GripperEvents, gaps: Sequence[float], *, chunk_steps: int
+) -> tuple[SubgoalPhase, ...]:
+    """Each step's phase from the gripper events and each step's finger gap, cut where a command would complete: before
+    the first event, reach while open and carry while closed; from a close, grasp until the gap settles over a chunk of
+    ``chunk_steps``, the expert's ``chunk_size``, as the LIBERO executor ends a ``set_gripper``, then carry to the next
+    event; from the final release (the last open, when no close follows it), place to the end; from any other open,
+    place until the gap settles open, then reach to the next close, so a re-grasp reaches again. A gripper phase whose
+    gap has not settled by the next event runs to that event."""
+    if chunk_steps < 1:
+        raise ValueError(f"label_subgoal_phases takes a chunk of at least one step, got {chunk_steps}")
+    if len(gaps) != len(events.commands):
+        raise ValueError(f"label_subgoal_phases takes a gap per step: {len(gaps)} for {len(events.commands)} steps")
+    steps = len(events.commands)
+    switches = sorted((*events.closes, *events.opens))
+    phases: list[SubgoalPhase] = ["carry" if events.commands[0] == 1 else "reach"] * steps
+    for event, stop in zip(switches, [*switches[1:], steps], strict=True):
+        closing = events.commands[event] == 1
+        if not closing and stop == steps:
+            # The final release places to the end, the retreat included.
+            settled = steps
         else:
-            phases.append("place" if step > final_release else "reach")
+            settled = _settled_step(gaps, event, stop, chunk_steps=chunk_steps, opening=not closing)
+        phases[event:settled] = ["grasp" if closing else "place"] * (settled - event)
+        phases[settled:stop] = ["carry" if closing else "reach"] * (stop - settled)
     return tuple(phases)
 
 
@@ -159,41 +175,20 @@ def subgoal_reasoning(phase: SubgoalPhase, instruction: str) -> str:
     return SUBGOAL_REASONING[phase].format(object=match["object"], head=head, target=match["target"])
 
 
-def _quaternion(axis_angle: np.ndarray) -> np.ndarray:
-    """The unit quaternion ``(w, x, y, z)`` of a rotation vector, any angle."""
-    angle = float(np.linalg.norm(axis_angle))
-    if angle == 0.0:
-        return np.array([1.0, 0.0, 0.0, 0.0])
-    return np.array([math.cos(angle / 2), *(math.sin(angle / 2) / angle * axis_angle)])
-
-
-def _rotation_delta_deg(start: np.ndarray, end: np.ndarray) -> np.ndarray:
-    """The world-frame rotation vector, in degrees, that turns the ``start`` orientation into ``end`` (both rotation
-    vectors), applied on the left as LIBERO's OSC applies a rotation delta."""
-    (w1, *v1), (w2, *v2) = _quaternion(start), _quaternion(end)
-    v1, v2 = np.asarray(v1), np.asarray(v2)
-    # end times the inverse of start.
-    w = w2 * w1 + float(v2 @ v1)
-    v = w1 * v2 - w2 * v1 - np.cross(v2, v1)
-    if w < 0:
-        w, v = -w, -v
-    sine = float(np.linalg.norm(v))
-    return np.zeros(3) if sine == 0.0 else np.degrees(2 * math.atan2(sine, w) / sine * v)
-
-
 def _segment_command(
-    phase: SubgoalPhase, start: int, end: int, instruction: str, positions: np.ndarray, rotations: np.ndarray
+    phase: SubgoalPhase, start: int, end: int, instruction: str, positions: np.ndarray, rotations: Rotation
 ) -> ToolCommand:
     """Grasp closes the gripper and place opens it; reach and carry move the end effector by the segment's world-frame
-    displacement from step ``start`` to step ``end``, turning it only past :data:`ROTATION_MIN_DEG`."""
+    displacement from step ``start`` to step ``end``, turning it, in Neso's fixed-axis XYZ Euler degrees, only when the
+    turn's angle passes :data:`ROTATION_MIN_DEG`."""
     reasoning = subgoal_reasoning(phase, instruction)
     if phase in ("grasp", "place"):
         return ToolCommand(reasoning, "set_gripper", {"gripper": "close" if phase == "grasp" else "open"})
     # Rounded as RobotToolCodec.encode writes a call: millimetre tenths and hundredths of a degree.
     arguments = {"eef_position_delta": [round(float(v), 4) for v in positions[end] - positions[start]]}
-    turn = _rotation_delta_deg(rotations[start], rotations[end])
-    if np.linalg.norm(turn) > ROTATION_MIN_DEG:
-        arguments["eef_rotation_delta_deg"] = [round(float(v), 2) for v in turn]
+    turn = rotations[end] * rotations[start].inv()
+    if np.degrees(turn.magnitude()) > ROTATION_MIN_DEG:
+        arguments["eef_rotation_delta_deg"] = [round(value, 2) for value in resolve_tool_turn_degrees(turn)]
     return ToolCommand(reasoning, "move_by", arguments)
 
 
@@ -217,19 +212,21 @@ def _grasp_problems(grasp: GraspCheck) -> list[str]:
     return problems
 
 
-def build_subgoal_label_report(trajectory: RobotTrajectory, *, lookahead: int) -> SubgoalLabelReport:
-    """``trajectory``'s phases at ``lookahead``, its segments' commands and their checks: a gripper pattern other than
-    :data:`SINGLE_GRASP_PATTERN`, a close that holds or lifts nothing, and a segment shorter than ``lookahead`` steps,
-    one decision's chunk, are problems. A segment's displacement runs to the next segment's first step; the last one
-    runs to the last recorded step, as a demonstration records no observation after its last action. Positions,
-    rotations, the finger gap (``robot0_gripper_qpos[0] - [1]``) and the height are the world-frame state's."""
+def build_subgoal_label_report(trajectory: RobotTrajectory, *, chunk_steps: int) -> SubgoalLabelReport:
+    """``trajectory``'s phases over chunks of ``chunk_steps``, its segments' commands and their checks. Problems: a
+    gripper pattern other than :data:`SINGLE_GRASP_PATTERN`, a close that holds or lifts nothing, a grasp whose fingers
+    never settle before the open (or the recording's end), and a segment shorter than one chunk, but for the final
+    place, which ends with the recording. A segment's displacement runs to the next segment's first step, so a reach
+    ends where the demonstrator closed; the last one runs to the last recorded step, as a demonstration records no
+    observation after its last action. Positions, rotations, the finger gap (:func:`read_gripper_gap`) and the height
+    are the world-frame state's."""
     events = gripper_events(trajectory)
-    phases = label_subgoal_phases(events, lookahead=lookahead)
-    instruction = trajectory.transitions[0].observation.instruction
     states = [transition.observation.state for transition in trajectory.transitions]
+    gaps = np.asarray([read_gripper_gap(state) for state in states])
+    phases = label_subgoal_phases(events, gaps, chunk_steps=chunk_steps)
+    instruction = trajectory.transitions[0].observation.instruction
     positions = np.asarray([state["robot0_eef_pos"] for state in states], dtype=np.float64)
-    rotations = np.asarray([state["robot0_eef_axis_angle"] for state in states], dtype=np.float64)
-    gaps = np.asarray([state["robot0_gripper_qpos"][0] - state["robot0_gripper_qpos"][1] for state in states])
+    rotations = Rotation.from_rotvec([state["robot0_eef_axis_angle"] for state in states])
     starts = [step for step in range(len(phases)) if step == 0 or phases[step] != phases[step - 1]]
     segments = tuple(
         SubgoalSegment(
@@ -257,9 +254,18 @@ def build_subgoal_label_report(trajectory: RobotTrajectory, *, lookahead: int) -
     problems = [] if events.pattern == SINGLE_GRASP_PATTERN else [f"gripper pattern {events.pattern}"]
     problems += [problem for grasp in grasps for problem in _grasp_problems(grasp)]
     problems += [
-        f"the {segment.phase} at steps {segment.start} to {segment.stop - 1} is shorter than one {lookahead}-step chunk"
-        for segment in segments
-        if segment.stop - segment.start < lookahead
+        f"the grasp at steps {segment.start} to {segment.stop - 1} never settles before "
+        + ("the open" if following is not None else "the recording ends")
+        for segment, following in zip(segments, [*segments[1:], None], strict=True)
+        if segment.phase == "grasp" and (following is None or following.phase != "carry")
+    ]
+    # A recording stops at native success, often a few steps after the final release.
+    final_place = len(segments) - 1 if segments[-1].phase == "place" else None
+    problems += [
+        f"the {segment.phase} at steps {segment.start} to {segment.stop - 1} is shorter than one {chunk_steps}-step "
+        "chunk"
+        for index, segment in enumerate(segments)
+        if segment.stop - segment.start < chunk_steps and index != final_place
     ]
     return SubgoalLabelReport(
         trajectory_id=trajectory.trajectory_id,

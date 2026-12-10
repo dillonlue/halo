@@ -1,6 +1,7 @@
 """Commands a policy writes on native LIBERO: one reasoning sentence and one call to the robot tools a fixed-base arm
 can run (:data:`LIBERO_ROBOT_TOOLS`), rendered through a family's own chat template as the assistant span the policy
-samples, and read back from a sampled span. A call may name its tool with Neso's ``mcp__robot.`` prefix."""
+samples, and read back from a sampled span. A call may name its tool with Neso's ``mcp__robot.`` prefix, and names a
+turn in fixed-axis XYZ Euler degrees, as Neso's tools read it."""
 
 import json
 from collections.abc import Mapping, Sequence
@@ -8,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from halo.robotics.policies.chat_policy import TOOL_CALL_OPENERS, TOOL_CALL_PATTERNS, ToolCallSyntax, parse_tool_calls
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS, validate_tool_call
@@ -22,6 +24,8 @@ NESO_TOOL_PREFIX = "mcp__robot."
 # demonstration can get, the top-drawer bowl's reach turning on all three axes, renders to 110 tokens under Neso-4B,
 # whose tokenizer writes each digit as its own token, and 87 under Ministral 3.
 LIBERO_TOOL_COMMAND_MAX_TOKENS = 112
+# scipy's name for fixed-axis (extrinsic) X, then Y, then Z Euler angles, the form of eef_rotation_delta_deg.
+_TURN_EULER_AXES = "xyz"
 
 
 @dataclass(frozen=True)
@@ -49,6 +53,20 @@ class ToolCommand:
         ``tool_calls`` entry."""
         call = {"name": self.name, "arguments": dict(self.arguments)}
         return {"role": "assistant", "content": self.reasoning, "tool_calls": [{"type": "function", "function": call}]}
+
+
+def resolve_tool_turn(command: ToolCommand) -> Rotation:
+    """The world-frame turn ``command``'s ``eef_rotation_delta_deg`` names, as Neso's robot tools read it: fixed-axis
+    XYZ Euler angles in degrees, composed before the entry orientation; no turn when the call names none."""
+    return Rotation.from_euler(
+        _TURN_EULER_AXES, command.arguments.get("eef_rotation_delta_deg", (0.0, 0.0, 0.0)), degrees=True
+    )
+
+
+def resolve_tool_turn_degrees(turn: Rotation) -> list[float]:
+    """The ``eef_rotation_delta_deg`` naming the world-frame ``turn``: its fixed-axis XYZ Euler angles in degrees,
+    which :func:`resolve_tool_turn` reads back."""
+    return [float(value) for value in turn.as_euler(_TURN_EULER_AXES, degrees=True)]
 
 
 def _chat_ids(

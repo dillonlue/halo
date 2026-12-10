@@ -16,15 +16,17 @@
 # src/lerobot/processor/env_processor.py, and libero_state follows that step's state concatenation. The arithmetic and
 # its fp32 order are unchanged.
 """Native LIBERO's fixed facts on Halo's side: the 7-D OSC_POSE action vector its Panda executes, the cameras and
-state vectors an episode records, the scene entries that name an episode, and the simulator backend that serves
-them; and the conversion every policy trained on LIBERO's datasets reads an observation through: the scene and wrist
-camera roles, the frame turn, lerobot's 8-D state with its axis-angle, and the gripper conventions of LIBERO's datasets.
-The GEM-4 LIBERO adapter (``policies/gem4/libero.py``) runs LIBERO's actions on RoboCasa instead."""
+state vectors an episode records, the end-effector pose and finger gap read from them, the scene entries that name an
+episode, and the simulator backend; and the conversion every policy trained on LIBERO's datasets reads an observation
+through: camera roles, frame turn, lerobot's 8-D state and the datasets' gripper conventions. The GEM-4 LIBERO adapter
+(``policies/gem4/libero.py``) runs LIBERO's actions on RoboCasa instead."""
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation
 
 from halo.robotics.frames import FrameOrientation
 from halo.robotics.schema import ActionComponent, ActionSpec
@@ -65,7 +67,9 @@ LIBERO_ACTION_SPEC = ActionSpec(
     high=(1.0,) * 7,
     control_frequency_hz=20.0,
 )
-_GRIPPER = LIBERO_ACTION_SPEC.component("gripper_close").start
+LIBERO_GRIPPER_INDEX = LIBERO_ACTION_SPEC.component("gripper_close").start
+# The gripper command in force at step 0: the server's settle steps open the gripper (halo-libero's SETTLE_ACTION).
+LIBERO_SETTLED_GRIPPER_COMMAND = -1.0
 
 # The state lerobot's LIBERO datasets and environment hand a policy: the world-frame eef position, the axis-angle of the
 # eef quaternion and the two finger joints, each vector and its size, in order.
@@ -81,6 +85,32 @@ LIBERO_BACKEND = SimulatorBackend(
     scene_ids=LIBERO_SCENE_IDS,
     scene_splits=("libero_spatial", "libero_object", "libero_goal", "libero_10"),
 )
+
+
+@dataclass(frozen=True)
+class EndEffectorPose:
+    """A world-frame end-effector pose: ``position`` in metres and ``rotation``, the orientation."""
+
+    position: np.ndarray
+    rotation: Rotation
+
+
+def read_end_effector_pose(state: Mapping[str, Sequence[float]]) -> EndEffectorPose:
+    """The pose a native LIBERO observation's state records: ``robot0_eef_pos`` and the xyzw quaternion
+    ``robot0_eef_quat``, read as a unit quaternion. Raises, naming them, on vectors the state lacks."""
+    missing = [key for key in ("robot0_eef_pos", "robot0_eef_quat") if key not in state]
+    if missing:
+        raise ValueError(f"read_end_effector_pose reads robot0_eef_pos and robot0_eef_quat; {missing} missing")
+    return EndEffectorPose(
+        np.asarray(state["robot0_eef_pos"], dtype=np.float64), Rotation.from_quat(state["robot0_eef_quat"])
+    )
+
+
+def read_gripper_gap(state: Mapping[str, Sequence[float]]) -> float:
+    """The finger joints' separation ``robot0_gripper_qpos[0] - [1]`` in metres, a native observation's or a
+    demonstration's."""
+    fingers = state["robot0_gripper_qpos"]
+    return float(fingers[0]) - float(fingers[1])
 
 
 def lerobot_axis_angle(quat: torch.Tensor) -> torch.Tensor:
@@ -138,12 +168,14 @@ def libero_actions_from_openvla(actions: torch.Tensor) -> torch.Tensor:
         raise ValueError(
             f"libero_actions_from_openvla takes {LIBERO_ACTION_SPEC.dim}-D actions, got {actions.shape[-1]}"
         )
-    return torch.cat([actions[..., :_GRIPPER], libero_gripper_command(actions[..., _GRIPPER:])], dim=-1)
+    return torch.cat(
+        [actions[..., :LIBERO_GRIPPER_INDEX], libero_gripper_command(actions[..., LIBERO_GRIPPER_INDEX:])], dim=-1
+    )
 
 
 def openvla_actions_from_libero(actions: np.ndarray) -> np.ndarray:
     """LIBERO's actions ``[N, 7]`` with the gripper in OpenVLA's convention, ``1 - clip(g, 0, 1)`` (1 open, 0 closed),
     the form OpenVLA's LIBERO datasets and the statistics of the releases trained on them hold."""
     converted = actions.copy()
-    converted[:, _GRIPPER] = 1.0 - np.clip(converted[:, _GRIPPER], 0.0, 1.0)
+    converted[:, LIBERO_GRIPPER_INDEX] = 1.0 - np.clip(converted[:, LIBERO_GRIPPER_INDEX], 0.0, 1.0)
     return converted
