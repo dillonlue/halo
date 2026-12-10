@@ -59,9 +59,11 @@ model, takes the default. `collect_rollouts.py`, `rl_update_check.py` and `check
   steps, and a call that would pass that is refused before its chunk is built. A call must name a declared tool and
   only its declared arguments, numbers as JSON numbers: a misspelled key, `true` or a string where a number belongs,
   or a `move_base` that names no motion makes the whole output invalid instead of moving less than asked.
+  `validate_tool_call` holds that check, and the [LIBERO commands](vlm-conditioning.md#commands) run it too.
   `parse_tool_calls` reads Qwen3.5's XML calls and Ministral 3's `[TOOL_CALLS]name[ARGS]{json}` calls from the
-  completion text. Every `<tool_call>` or `[TOOL_CALLS]` must begin a complete call, and every Qwen
-  `<parameter=...>` must close, so an answer cut off mid-call is invalid and none of its earlier calls run.
+  completion text, in the syntax `TOOL_CALL_SYNTAXES` names for the family's `model_type`. Every `<tool_call>` or
+  `[TOOL_CALLS]` must begin a complete call, and every Qwen `<parameter=...>` must close, so an answer cut off mid-call
+  is invalid and none of its earlier calls run.
   `ChatPolicy.decode` takes the calls a server's tool parser returned in their place.
 
 `RobotToolCodec.encode` turns a demonstrated chunk into the calls that reproduce its net motion, for SFT targets. It

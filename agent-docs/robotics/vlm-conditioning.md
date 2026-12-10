@@ -146,6 +146,41 @@ Loading a saved expert reads the backbone and processor its record names, at its
 over them. `collect_rollouts.py --policy flow_expert --model <expert>` runs it on a frozen LIBERO cohort or seeded
 tasks, with `--seed` and a Flow-SDE schedule as for SmolVLA.
 
+## Commands
+
+`libero_tool_commands.py` (`halo/robotics/policies/`) defines the command a policy writes on native LIBERO as text:
+one reasoning sentence and one call to `LIBERO_ROBOT_TOOLS`, the [robot tools](chat-policies.md#action-formats)
+without `move_base`. A `ToolCommand` holds exactly the arguments its tool declares, and the
+[demonstration labels](demonstrations.md#subgoal-labels) are commands.
+
+- `render_tool_command_ids(processor, command, chat_template_kwargs=...)` renders the command as an assistant turn
+  with `tool_calls` through the family's own chat template and returns the ids after the generation prompt, through
+  the turn's end, the tokenizer's `eos_token`. The span is the same after any prompt, with a tools block or without.
+- `find_tool_command(processor, span_ids, syntax)` reads a span back, or returns None unless it ends at its first turn
+  end and holds a reasoning sentence, then exactly one call with the declared arguments, and nothing after the call.
+  A tool named with Neso-18K's `mcp__robot.` prefix is the same tool.
+
+The reach of the milk task, as each family writes it after its generation prompt:
+
+```text
+Ministral 3:  The milk is the target; reaching it first.[TOOL_CALLS]move_by[ARGS]{"eef_position_delta": [0.1234, -0.0567, -0.2]}</s>
+Neso-4B:      The milk is the target; reaching it first.
+
+              <tool_call>
+              <function=move_by>
+              <parameter=eef_position_delta>
+              [0.1234, -0.0567, -0.2]
+              </parameter>
+              </function>
+              </tool_call><|im_end|>
+```
+
+`LIBERO_TOOL_COMMAND_MAX_TOKENS` bounds a span at 112 tokens. The longest label any LIBERO-Object or LIBERO-Spatial
+task can get, the top-drawer bowl's reach turning on all three axes, renders to 110 tokens under Neso-4B, whose
+tokenizer writes each digit as its own token, and 87 under Ministral 3. The demonstrations' own labels reach 106 and 83,
+with medians of 42 to 48 and 29 to 35 tokens. A Neso-18K SFT checkpoint of Ministral 3 writes the same spans as
+Ministral 3.
+
 ## Training
 
 The [LIBERO flow SFT path](flow-expert.md#on-native-libero) trains the VLM family with `flow_family: vlm`.

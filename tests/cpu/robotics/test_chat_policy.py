@@ -16,9 +16,14 @@ from PIL import Image
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.policies.chat_policy import (
     _SYSTEM_PROMPTS,
+    TOOL_CALL_OPENERS,
+    TOOL_CALL_PATTERNS,
+    TOOL_CALL_SYNTAXES,
     ActionFormat,
+    ChatFamily,
     ChatPolicy,
     ChatPromptFormat,
+    ToolCallSyntax,
     assistant_message,
     decision_messages,
     parse_tool_calls,
@@ -247,6 +252,11 @@ def test_the_digest_follows_the_frames_and_the_engine_request_carries_their_pixe
 
 def test_every_action_format_has_a_system_prompt():
     assert set(_SYSTEM_PROMPTS) == set(get_args(ActionFormat))
+
+
+def test_every_chat_family_has_its_syntax_and_every_syntax_its_call_opener_and_pattern():
+    assert set(TOOL_CALL_SYNTAXES) == set(get_args(ChatFamily))
+    assert set(TOOL_CALL_OPENERS) == set(TOOL_CALL_PATTERNS) == set(get_args(ToolCallSyntax))
 
 
 def test_an_unknown_action_format_tool_call_syntax_or_prompt_version_is_refused(tmp_path):

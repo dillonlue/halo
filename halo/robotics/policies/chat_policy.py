@@ -7,7 +7,9 @@ import hashlib
 import io
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Literal, get_args
 
 import numpy as np
@@ -22,6 +24,8 @@ from halo.robotics.schema import ImageRef, PolicyOutput, RobotTrajectory
 
 ActionFormat = Literal["action_tokens", "robot_tools"]
 ToolCallSyntax = Literal["qwen_xml", "mistral"]
+# The model types that act as chat policies, as their composite config names them.
+ChatFamily = Literal["qwen3_5", "mistral3"]
 # How a decision's text parts are written: 1, each its own content part, which Qwen3.5's template joins with no
 # separator ("...the fridge doors.robot0_agentview_left at step 40:"); 2, each on a line of its own.
 ChatPromptVersion = Literal[1, 2]
@@ -38,13 +42,25 @@ _SYSTEM_PROMPTS: dict[ActionFormat, str] = {
         "and degrees in the robot base frame: +x forward, +y left, +z up."
     ),
 }
-# Qwen3.5's XML calls: <tool_call><function=NAME><parameter=KEY>VALUE</parameter>...</function></tool_call>.
-_QWEN_CALL = re.compile(r"<tool_call>\s*<function=([^>\s]+)>(.*?)</function>\s*</tool_call>", re.S)
-_QWEN_PARAMETER = re.compile(r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>", re.S)
-# Ministral 3's calls: [TOOL_CALLS]NAME[ARGS]{json}, repeated.
-_MISTRAL_CALL = re.compile(
-    r"\[TOOL_CALLS\]\s*([A-Za-z_][\w.]*)\s*\[ARGS\]\s*(\{.*?\})(?=\s*\[TOOL_CALLS\]|\s*$|</s>)", re.S
+TOOL_CALL_SYNTAXES: Mapping[ChatFamily, ToolCallSyntax] = MappingProxyType(
+    {"qwen3_5": "qwen_xml", "mistral3": "mistral"}
 )
+# The text each syntax opens a call with.
+TOOL_CALL_OPENERS: Mapping[ToolCallSyntax, str] = MappingProxyType(
+    {"qwen_xml": "<tool_call>", "mistral": "[TOOL_CALLS]"}
+)
+# One call of each syntax, its name and its arguments as groups: Qwen3.5's XML,
+# <tool_call><function=NAME><parameter=KEY>VALUE</parameter>...</function></tool_call>, and Ministral 3's
+# [TOOL_CALLS]NAME[ARGS]{json}, followed by another call or the end.
+TOOL_CALL_PATTERNS: Mapping[ToolCallSyntax, re.Pattern[str]] = MappingProxyType(
+    {
+        "qwen_xml": re.compile(r"<tool_call>\s*<function=([^>\s]+)>(.*?)</function>\s*</tool_call>", re.S),
+        "mistral": re.compile(
+            r"\[TOOL_CALLS\]\s*([A-Za-z_][\w.]*)\s*\[ARGS\]\s*(\{.*?\})(?=\s*\[TOOL_CALLS\]|\s*$|</s>)", re.S
+        ),
+    }
+)
+_QWEN_PARAMETER = re.compile(r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>", re.S)
 # The state vector robot tool calls expand from, whether or not the prompt shows it.
 _EEF_POSITION_KEY = "robot0_base_to_eef_pos"
 
@@ -185,7 +201,7 @@ def parse_tool_calls(text: str, syntax: ToolCallSyntax) -> list[dict[str, Any]]:
     """The tool calls a completion wrote in its model's own syntax, as ``[{"name", "arguments"}]``; arguments that
     are not JSON stay strings, and the codec refuses them. Raises when a call opener does not begin a complete call,
     as an answer cut off mid-call leaves it, so a truncated answer runs none of its calls."""
-    opener, pattern = ("<tool_call>", _QWEN_CALL) if syntax == "qwen_xml" else ("[TOOL_CALLS]", _MISTRAL_CALL)
+    opener, pattern = TOOL_CALL_OPENERS[syntax], TOOL_CALL_PATTERNS[syntax]
     calls = []
     start = text.find(opener)
     while start != -1:

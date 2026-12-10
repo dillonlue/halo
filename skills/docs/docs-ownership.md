@@ -220,7 +220,7 @@ changes.
 | `halo/robotics/policies/distributions/` | `agent-docs/robotics/flow-sde.md` |
 | `halo/robotics/policies/smolvla/` | `agent-docs/robotics/smolvla.md` |
 | `halo/robotics/policies/flow_expert/`, `halo/robotics/policies/flow_policy.py`, `halo/robotics/policies/time_embedding.py`, `halo/robotics/policies/value_head.py`, `halo/robotics/policies/libero_flow_family.py`, `halo/robotics/policies/libero_flow_families.py`, `scripts/training/libero_flow_sft.py` | `agent-docs/robotics/flow-expert.md` |
-| `halo/robotics/policies/vlm_conditioning/` | `agent-docs/robotics/vlm-conditioning.md` |
+| `halo/robotics/policies/vlm_conditioning/`, `halo/robotics/policies/libero_tool_commands.py` | `agent-docs/robotics/vlm-conditioning.md` |
 | `halo/robotics/policies/normalization.py` | `agent-docs/robotics/README.md` |
 | `halo/robotics/policies/fingerprints.py` | `agent-docs/robotics/rl.md` |
 | `halo/robotics/policies/demonstrated_decisions.py`, `halo/robotics/policies/gem4/demonstration_chunks.py`, `halo/robotics/policies/gem4/checkpoints.py`, `halo/configs/robotics.py`, `scripts/training/robocasa_gem4_sft.py` | `agent-docs/robotics/robocasa-sft.md` |
@@ -229,7 +229,7 @@ changes.
 | `halo/robotics/evaluation/` | `agent-docs/robotics/evaluation.md` |
 | `halo/robotics/rl/` | `agent-docs/robotics/rl.md` |
 | `halo/trainers/continuous_policy/`, `halo/configs/continuous_policy.py`, `scripts/training/robot_policy_rl.py`, `scripts/robocasa/rl_rounds.py` | `agent-docs/robotics/rl.md`, `agent-docs/reference/configuration-reference.md` |
-| `halo/robotics/datasets/`, `halo/robotics/robocasa.py`, `packages/halo-robocasa/src/halo_robocasa/demonstrations.py` | `agent-docs/robotics/demonstrations.md` |
+| `halo/robotics/datasets/`, `halo/robotics/robocasa.py`, `packages/halo-robocasa/src/halo_robocasa/demonstrations.py`, `scripts/before_training/check_libero_subgoals.py` | `agent-docs/robotics/demonstrations.md` |
 | `halo/environments/{environment_base,registry}.py`, `halo/environments/episodes/{messages,episode_keys,turn_recovery,reasoning_effort}.py`, `halo/environments/tools/accounting.py`, `halo/environments/rollouts/episode_loop.py` | `agent-docs/training-methods/async-grpo/environments/{README,custom}.md`, `agent-docs/training-methods/async-grpo/{episodes,reasoning}.md` |
 | `halo/environments/episodes/episode_scoring.py` | `agent-docs/training-methods/grpo/rewards/README.md`, `agent-docs/training-methods/async-grpo/environments/custom.md` |
 | `halo/environments/protocols/` | `agent-docs/training-methods/async-grpo/environments/protocols/{native-tool-use,react,mcp}.md` |

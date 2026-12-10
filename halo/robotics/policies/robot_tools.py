@@ -6,6 +6,7 @@ Distances are metres and degrees in the robot base frame (+x forward, +y left, +
 
 import json
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -96,9 +97,6 @@ ROBOT_TOOLS = (
 )
 
 
-_TOOL_PARAMETERS = {tool["function"]["name"]: tool["function"]["parameters"] for tool in ROBOT_TOOLS}
-
-
 @dataclass(frozen=True)
 class RobotToolState:
     """What expanding a call needs from the episode: the end effector's position in the base frame (for
@@ -115,40 +113,48 @@ def _blank(steps: int, gripper: float, mode: float) -> np.ndarray:
     return chunk
 
 
-def _validate_arguments(name: Any, arguments: Any) -> dict[str, Any]:
-    """``arguments`` of a call to tool ``name``, unchanged; raises on an unknown tool, arguments that are not an
-    object, a key the tool does not declare (a misspelling would otherwise move nothing), a missing required key, and
-    a ``move_base`` with no motion named at all."""
-    if name not in _TOOL_PARAMETERS:
+def _validate_number(value: Any, key: str) -> None:
+    # JSON true would otherwise count as 1.
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"{key} must be a finite number, got {value!r}")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        raise ValueError(f"{key} must be a finite number, got an integer too large for a float") from None
+    if not finite:
+        raise ValueError(f"{key} must be a finite number, got {value!r}")
+
+
+def validate_tool_call(name: Any, arguments: Any, tools: Sequence[Mapping[str, Any]] = ROBOT_TOOLS) -> dict[str, Any]:
+    """``arguments`` of a call to tool ``name`` among ``tools``, unchanged. Raises on an unknown tool, arguments that
+    are not an object, a key the tool does not declare (a misspelling would otherwise move nothing), a missing required
+    key, a call naming no argument (a ``move_base`` with no motion) and a value off its declared type: an array is an
+    end-effector vector of three finite numbers, a number is finite and no bool, a string is one of its enum."""
+    parameters = next((tool["function"]["parameters"] for tool in tools if tool["function"]["name"] == name), None)
+    if parameters is None:
         raise ValueError(f"unknown tool {name!r}")
     if not isinstance(arguments, dict):
         raise ValueError(f"arguments must be an object, got {arguments!r}")
-    declared = _TOOL_PARAMETERS[name]
-    unknown = sorted(set(arguments) - set(declared["properties"]))
+    unknown = sorted(set(arguments) - set(parameters["properties"]))
     if unknown:
-        raise ValueError(f"unknown arguments {unknown}; {name} takes {sorted(declared['properties'])}")
-    missing = sorted(set(declared.get("required", ())) - set(arguments))
+        raise ValueError(f"unknown arguments {unknown}; {name} takes {sorted(parameters['properties'])}")
+    missing = sorted(set(parameters.get("required", ())) - set(arguments))
     if missing:
         raise ValueError(f"missing {', '.join(missing)}")
     if not arguments:
-        raise ValueError(f"names none of {sorted(declared['properties'])}")
+        raise ValueError(f"names none of {sorted(parameters['properties'])}")
+    for key, value in arguments.items():
+        schema = parameters["properties"][key]
+        if schema["type"] == "array":
+            if not isinstance(value, list) or len(value) != 3:
+                raise ValueError(f"{key} must be three finite numbers, got {value!r}")
+            for item in value:
+                _validate_number(item, key)
+        elif schema["type"] == "number":
+            _validate_number(value, key)
+        elif value not in schema["enum"]:
+            raise ValueError(f"{key} must be {' or '.join(repr(v) for v in schema['enum'])}, got {value!r}")
     return arguments
-
-
-def _number(value: Any, key: str) -> float:
-    # JSON true would otherwise count as 1.
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-        raise ValueError(f"{key} must be a finite number, got {value!r}")
-    return float(value)
-
-
-def _vector(arguments: dict[str, Any], key: str) -> np.ndarray | None:
-    if key not in arguments:
-        return None
-    value = arguments[key]
-    if not isinstance(value, list) or len(value) != 3:
-        raise ValueError(f"{key} must be three finite numbers, got {value!r}")
-    return np.array([_number(v, key) for v in value])
 
 
 def _steps(full_scale_steps: float, budget: int) -> int:
@@ -182,8 +188,8 @@ def _arm_chunk(translation: np.ndarray, rotation_rad: np.ndarray, gripper: float
 
 def _base_chunk(arguments: dict[str, Any], gripper: float, budget: int) -> np.ndarray:
     step_s = 1.0 / _SPEC.control_frequency_hz
-    forward, left, torso = (_number(arguments.get(key, 0.0), key) for key in ("forward_m", "left_m", "torso_m"))
-    yaw = math.radians(_number(arguments.get("yaw_deg", 0.0), "yaw_deg"))
+    forward, left, torso = (float(arguments.get(key, 0.0)) for key in ("forward_m", "left_m", "torso_m"))
+    yaw = math.radians(float(arguments.get("yaw_deg", 0.0)))
     per_step_translation, per_step_yaw = _BASE_TRANSLATION.scale * step_s, _BASE_YAW.scale * step_s
     steps = _steps(
         max(
@@ -221,26 +227,22 @@ class RobotToolCodec:
             try:
                 if isinstance(arguments, str):
                     arguments = json.loads(arguments)
-                arguments = _validate_arguments(name, arguments)
+                arguments = validate_tool_call(name, arguments)
                 if name == "move_by":
-                    translation = _vector(arguments, "eef_position_delta")
-                    rotation = _vector(arguments, "eef_rotation_delta_deg")
-                    rotation_rad = np.radians(rotation if rotation is not None else np.zeros(3))
-                    chunk = _arm_chunk(translation, rotation_rad, gripper, budget)
+                    translation = np.asarray(arguments["eef_position_delta"], dtype=np.float64)
+                    rotation = np.asarray(arguments.get("eef_rotation_delta_deg", (0.0, 0.0, 0.0)), dtype=np.float64)
+                    chunk = _arm_chunk(translation, np.radians(rotation), gripper, budget)
                     position = position + translation
                 elif name == "move_to":
-                    target = _vector(arguments, "eef_position")
+                    target = np.asarray(arguments["eef_position"], dtype=np.float64)
                     chunk = _arm_chunk(target - position, np.zeros(3), gripper, budget)
                     position = target
                 elif name == "set_gripper":
-                    if arguments["gripper"] not in ("open", "close"):
-                        raise ValueError(f"gripper must be 'open' or 'close', got {arguments['gripper']!r}")
                     gripper = 1.0 if arguments["gripper"] == "close" else -1.0
                     chunk = _blank(_steps(_GRIPPER_STEPS, budget), gripper, _ARM_MODE)
                 else:
                     chunk = _base_chunk(arguments, gripper, budget)
-            # OverflowError: an integer too large for a float, such as a 400-digit one.
-            except (ValueError, TypeError, OverflowError) as error:
+            except ValueError as error:
                 return DecodedActions(empty, f"{name}: {error}")
             chunks.append(chunk)
             budget -= len(chunk)

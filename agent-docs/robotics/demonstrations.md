@@ -183,3 +183,64 @@ windows = build_split_windows(
   targets differ from its own trajectory's recorded steps. A window cut from a flat frame index across an
   episode boundary fails the last check.
 - Windows are a function of the manifest digests and the arguments; a run records those to rebuild them.
+
+## Subgoal labels
+
+`halo/robotics/datasets/libero_subgoals.py` labels every step of a LIBERO-Object or LIBERO-Spatial demonstration
+with a phase and gives each phase segment one [robot tool command](vlm-conditioning.md#commands). The labels read
+future gripper events; a window's input stays its own step's payload.
+
+A gripper event is a switch of the recorded gripper command: a close to +1 or an open to -1. Step t's phase comes
+from the events in the chunk `[t, t + H)`, H being the expert's `chunk_size`:
+
+- the chunk's first event is a close: grasp; an open: place;
+- no event: carry while closed, place after the final release (the last open, when no close follows it), reach
+  otherwise, so a re-grasp after a mid-episode open reaches again.
+
+A segment is a maximal run of one phase. Its command holds for every window inside it, and `window_commands` marks
+each segment's first decision, the one that samples the command:
+
+- grasp: `set_gripper` close; place: `set_gripper` open;
+- reach and carry: `move_by` with the segment's world-frame displacement of `robot0_eef_pos` to the next segment's
+  first step (the last segment runs to the last recorded step), plus `eef_rotation_delta_deg`, the world-frame turn,
+  when it exceeds 5 degrees.
+
+A delta needs no origin. Neither the demonstrations nor the LIBERO server record the robot base, but the base is a
+fixed, unrotated body, so world axes are base axes. Built environments place it at (-0.6, 0, 0) in every LIBERO-Object
+task (floor arena) and at (-0.66, 0, 0.912) in every LIBERO-Spatial task (table arena). Each
+command's reasoning is its phase's `SUBGOAL_REASONING` sentence, filled from the instruction: "The black bowl between
+the plate and the ramekin is the target; reaching it first."
+
+### Checking the labels
+
+```bash
+python scripts/before_training/check_libero_subgoals.py \
+    /path/to/manifests/libero_object/train.json /path/to/manifests/libero_spatial/train.json \
+    --store /path/to/store --out /path/to/checker \
+    --processor mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f \
+    --processor molinx-ai/Neso-4B@76f75446e79cadde4990f2fce670cb3d394f69b4
+```
+
+The script flags a demonstration when any of these fail:
+
+- the gripper pattern (the first command, then each switch's) is one grasp, `-1 +1 -1`;
+- 15 steps after each close the finger gap (`robot0_gripper_qpos[0] - [1]`) exceeds 0.003 m. Fingers closed on
+  nothing settle 0.0021 to 0.0026 m apart, and a bowl's rim keeps them 0.003 m apart or more;
+- the end effector rises at least 0.02 m from each close to its highest point before the release;
+- no segment is shorter than one chunk.
+
+Every command must render through each `--processor` and read back unchanged, or the script stops, and it exits 1
+when a span passes `LIBERO_TOOL_COMMAND_MAX_TOKENS`. `report.json` holds the counts, each demonstration's segments,
+commands and problems, and the span lengths per processor. `contact_sheets/<suite>/<split>/` holds the scene and
+wrist frames at each segment's first step for `--sample` random demonstrations and every flagged one, for a person to
+confirm that grasps start at the object and places over the target.
+
+On the seed-0 train splits, every one-grasp demonstration passes every check, and every flagged one has another
+pattern:
+
+| Suite | Demonstrations | One grasp | Flagged | Reach and carry segments turning past 5 degrees |
+|---|---|---|---|---|
+| LIBERO-Object | 411 | 371 | 40 (36 with two grasps, 3 with three, 1 ending closed) | 686 of 902 |
+| LIBERO-Spatial | 390 | 359 | 31 (22 with two grasps, 2 with three, 7 ending closed) | 720 of 818 |
+
+Carry holds 47% of the steps, reach 31%, place 15% to 16% and grasp 6% to 7%.

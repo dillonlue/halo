@@ -6,7 +6,6 @@ native LIBERO."""
 import functools
 import json
 from pathlib import Path
-from typing import Literal
 
 import numpy as np
 import torch
@@ -16,7 +15,7 @@ from halo.model_loading.dtype import cast_parameters_to_run_dtype
 from halo.model_loading.finalization import finalize_loaded_model
 from halo.robotics.artifacts import ImageStore, TensorStore
 from halo.robotics.frames import FrameOrientation
-from halo.robotics.policies.chat_policy import ChatPolicy, ChatPromptFormat, ChatPromptVersion, ToolCallSyntax
+from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES, ChatPolicy, ChatPromptFormat, ChatPromptVersion
 from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_blocks,
     gem4_bounds_from_blocks,
@@ -44,8 +43,6 @@ from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint, load
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_workers import ChatModelWorker, FlowModelWorker, Gem4ModelWorker
 
-ChatFamily = Literal["qwen3_5", "mistral3"]
-_TOOL_SYNTAX: dict[ChatFamily, ToolCallSyntax] = {"qwen3_5": "qwen_xml", "mistral3": "mistral"}
 # Written into a rollout store: the bounds its GEM-4 decisions were normalized with.
 GEM4_BOUNDS_FILE = "robocasa_bounds.json"
 # Written beside a chat SFT dataset, and kept in the run directory of a checkpoint trained on it: the prompt format.
@@ -104,10 +101,10 @@ def load_chat_policy(
     finalize_loaded_model(model)
     processor = AutoProcessor.from_pretrained(model_name, revision=revision)
     family = model.config.model_type
-    if family not in _TOOL_SYNTAX:
-        raise ValueError(f"{model_name} is a {family!r} model; chat policies cover {sorted(_TOOL_SYNTAX)}")
+    if family not in TOOL_CALL_SYNTAXES:
+        raise ValueError(f"{model_name} is a {family!r} model; chat policies cover {sorted(TOOL_CALL_SYNTAXES)}")
     policy = ChatPolicy(
-        f"{model_name}@{revision}", prompt, images, tool_call_syntax=_TOOL_SYNTAX[family], processor=processor
+        f"{model_name}@{revision}", prompt, images, tool_call_syntax=TOOL_CALL_SYNTAXES[family], processor=processor
     )
     return policy, ChatModelWorker(model, processor, policy_version=policy_version)
 
