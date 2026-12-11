@@ -1,5 +1,5 @@
-"""Train a LIBERO flow expert on demonstrations and optional primitive commands, with command labels for families
-that predict them. Saves the trained expert and any trained backbone for rollout and evaluation."""
+"""Train a LIBERO flow expert on demonstrations with optional primitive and command-teacher targets.
+Save the expert and any trained backbone for rollout and evaluation."""
 
 import functools
 import logging
@@ -33,6 +33,7 @@ from halo.model_loading.liger.dispatch import finalize_liger_after_direct_load
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.datasets.action_windows import build_split_windows
 from halo.robotics.datasets.libero_subgoals import read_flagged_demonstrations
+from halo.robotics.datasets.libero_teacher import build_teacher_rows
 from halo.robotics.datasets.splits import read_split
 from halo.robotics.evaluation.command_following import (
     CommandAlignmentCallback,
@@ -108,7 +109,12 @@ def _reject_off_family_args(args: LiberoFlowSFTScriptArguments, family: LiberoFl
             "it warm-started from; set init_expert"
         )
     if not is_command_flow_family(family):
-        reject_unsupported_args(context, subgoal_report=args.subgoal_report, primitive_store=args.primitive_store)
+        reject_unsupported_args(
+            context,
+            subgoal_report=args.subgoal_report,
+            primitive_store=args.primitive_store,
+            teacher_store=args.teacher_store,
+        )
         reject_non_default_args(context, args, "exclude_flagged", "instruction_dropout")
         return
     if not args.exclude_flagged:
@@ -218,6 +224,14 @@ def main():
         if not primitives["train"]:
             raise ValueError("primitive_manifests contain no training windows. Use a populated primitive train split.")
         train_rows += family.window_rows(policy, primitive_store, primitives["train"], stride=args.decision_stride)
+    if args.teacher_manifest is not None:
+        train_rows += build_teacher_rows(
+            TrajectoryStore(args.teacher_store),
+            Path(args.teacher_manifest),
+            policy.adapter,
+            chunk_len=policy.config.chunk_size,
+            stride=args.decision_stride,
+        )
     if args.instruction_dropout:
         train_rows = with_dropped_instructions(train_rows, fraction=args.instruction_dropout, seed=sft_config.seed)
     eval_rows = family.window_rows(policy, store, windows["validation"], stride=args.eval_decision_stride)

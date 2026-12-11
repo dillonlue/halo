@@ -8,13 +8,23 @@ import asyncio
 import itertools
 import json
 
+import numpy as np
 import pytest
 
 from halo.robotics.artifacts import TrajectoryStore
-from halo.robotics.libero import LIBERO_BACKEND, LIBERO_SCENE_CAMERA, LIBERO_WRIST_CAMERA
+from halo.robotics.datasets.libero_teacher import build_teacher_rows
+from halo.robotics.datasets.splits import write_split_manifests
+from halo.robotics.libero import LIBERO_BACKEND, LIBERO_SCENE_CAMERA, LIBERO_WRIST_CAMERA, lerobot_libero_state
 from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES
+from halo.robotics.policies.flow_expert.conditioning import COMMAND_FEATURES_INPUT, SPAN_SAMPLED_INPUT
+from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
 from halo.robotics.policies.libero_policy import build_libero_embodiment
-from halo.robotics.policies.libero_tool_commands import ToolCommand, find_tool_command, render_tool_command_ids
+from halo.robotics.policies.libero_tool_commands import (
+    LIBERO_TOOL_COMMAND_MAX_TOKENS,
+    ToolCommand,
+    find_tool_command,
+    render_tool_command_ids,
+)
 from halo.robotics.policies.libero_tool_executor import LIBERO_TOOL_EXECUTOR, ToolCommandExecution
 from halo.robotics.policies.libero_tool_policy import LiberoToolCommandPolicy
 from halo.robotics.policies.policy_base import StepControllerBase
@@ -26,6 +36,7 @@ from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
 from tests.common.models import MINISTRAL_3_3B, PINNED_REVISIONS
 from tests.common.repo import REPO_ROOT
 from tests.common.simulator_servers import LIBERO
+from tests.common.tiny_vlm_backbones import tiny_command_flow_policy
 from tests.common.tokenizers import load_cached_processor
 
 _DEMONSTRATION = json.loads((REPO_ROOT / "tests/common/libero_spatial_segment_commands.json").read_text())[
@@ -203,6 +214,52 @@ def test_the_teacher_collection_stores_a_success_as_it_finishes(processor, tmp_p
         )
     [stored] = list(store)
     assert stored.success and stored.episode.episode_id == specs[0].episode_id
+
+
+def test_teacher_rows_end_at_the_command_boundary_and_skip_capped_commands(processor, tmp_path):
+    store = TrajectoryStore(tmp_path / "store")
+    commands = [
+        ToolCommand("Stay here.", "move_by", {"eef_position_delta": [0, 0, 0]}),
+        ToolCommand("Move far.", "move_by", {"eef_position_delta": [2, 0, 0]}),
+        ToolCommand("Grasp.", "set_gripper", {"gripper": "close"}),
+    ]
+    collection = _collect(
+        store.images,
+        [LIBERO.episode(horizon=80, image_width=16, image_height=16)],
+        _policy(processor, store),
+        _LabelWorker(processor, commands),
+        success_at=58,
+        collect=collect_teacher_trajectories,
+        store=store,
+    )
+    [trajectory] = collection.trajectories
+    assert [record["outcome"] for record in trajectory.provenance["step_controller_outcomes"]] == [
+        "completed",
+        "step_cap",
+        None,
+    ]
+    write_split_manifests(store, {"train": [trajectory.trajectory_id]}, tmp_path, metadata={})
+    policy = tiny_command_flow_policy(
+        "mistral3", max_span_tokens=LIBERO_TOOL_COMMAND_MAX_TOKENS, command_features=True
+    )
+    chunk = policy.config.chunk_size
+    rows = build_teacher_rows(store, tmp_path / "train.json", policy.adapter, chunk_len=chunk, stride=1)
+    first, _, final = trajectory.decisions
+    expected = [(d, offset) for d in (first, final) for offset in range(d.executed_steps)]
+    for row, (decision, offset) in zip(rows, expected, strict=True):
+        steps = trajectory.transitions[decision.step_index : decision.step_index + decision.executed_steps]
+        actions = [t.executed_action for t in steps[offset : offset + chunk]]
+        assert row["span_ids"] == list(decision.output.token_ids)
+        assert row["command_steps"] == offset
+        assert row["state"] == lerobot_libero_state(steps[offset].observation.state).tolist()
+        assert row["command_state"] == lerobot_libero_state(steps[0].observation.state).tolist()
+        assert row["target_mask"] == [i < len(actions) for i in range(chunk)]
+        np.testing.assert_array_equal(row["actions"][: len(actions)], actions)
+        assert not np.any(row["actions"][len(actions) :])
+    batch = LIBERO_FLOW_FAMILIES["vlm_command"].collator(policy)([rows[first.executed_steps - 1], rows[-1]])
+    assert not batch[SPAN_SAMPLED_INPUT].any()
+    assert batch["target_mask"].sum(dim=1).tolist() == [1, 1]
+    assert batch[COMMAND_FEATURES_INPUT][0].ne(batch[COMMAND_FEATURES_INPUT][1]).any()
 
 
 class _NoStepController(StepControllerBase):

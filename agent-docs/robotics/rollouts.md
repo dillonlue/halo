@@ -141,7 +141,7 @@ Its seed is the leading 63 bits of the sha256 over `DECISION_DRAWS_VERSION`, the
 | Stream | Draws | Worker |
 |---|---|---|
 | `flow_noise` | the initial noise, then each transition's noise | `FlowModelWorker`, `CommandFlowModelWorker` |
-| `span_tokens` | each span token | `CommandFlowModelWorker` |
+| `span_tokens` | each sampled span token | `CommandFlowModelWorker`, or `CommandSpanModelWorker` at a positive temperature |
 | `action_noise` | the Gaussian's noise | `Gem4ModelWorker` under a sampling `seed` |
 
 A decision's draws therefore depend on nothing but the seed and its key. The batch it shares, its row, the arrival
@@ -211,7 +211,7 @@ python scripts/robocasa/collect_rollouts.py --policy smolvla --model HuggingFace
 `--command-temperature` (1.0 by default) and bounded by `--command-max-tokens` (by default the span bound its record
 holds), recorded beside the schedule in each decision's sampling settings. A cohort that freezes no span settings takes
 the flags'; one that freezes them refuses flags that differ. `--temperature`, a span bound past the record's, and the
-`--command-*` flags on any other policy stop the run before the model loads, as does an expert of the other kind under
+`--command-*` flags on a policy that draws no command span stop the run before the model loads, as does an expert of the other kind under
 either flow policy. The summary adds `command_valid_rate`, the share of sampled spans that parsed to a command,
 `commands_per_episode`, the parsed ones, `chunks_per_command`, the decisions each parsed command ran, its own
 included, and `replan_reasons`, how often each reason ended a command:
@@ -220,6 +220,23 @@ included, and `replan_reasons`, how often each reason ended a command:
 python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <expert> \
     --cohort <libero cohort.json> --seed 1 --command-temperature 1.0 --sim-endpoints <urls> --store <rollouts>
 ```
+
+`--policy command_teacher` loads the Phase-1 command expert's VLM and processor. Each decision renders the
+checkpoint's scene and wrist frames, state and instruction. The VLM generates a command, and the
+[LIBERO executor](vlm-conditioning.md#executing-commands) chooses the actions until the command completes, reaches
+the checkpoint's step cap, or the episode ends. Leave `--executed-steps` unset for this policy.
+
+```bash
+python scripts/robocasa/collect_rollouts.py --policy command_teacher --model <phase-1 expert> \
+    --task pick_up_the_alphabet_soup --scene-split libero_object --episodes 4 --seed 11 \
+    --horizon 300 --sim-endpoints <urls> --store <teacher-store>
+```
+
+The teacher decodes greedily by default. A positive `--command-temperature` draws spans with the run's
+`--seed`. Each decision records the unpadded prompt, command tokens, their sampling log-probabilities and the
+executed actions. The summary counts every attempted episode. Successful trajectories reach the store as they finish,
+and `manifests/train.json` pins this collection's successes for command flow SFT. Each collection takes a store
+without a published training manifest.
 
 On a GPU node, MuJoCo renders through NVIDIA EGL when the server runs with `MUJOCO_GL=egl`, on the GPU CUDA shows
 it ([Render device](robocasa-simulator.md#render-device)).

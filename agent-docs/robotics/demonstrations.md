@@ -358,3 +358,16 @@ dropped as `episode_ended`. On the seed-0 train splits (CPU job 19366151, 39 min
 A command family trains on them beside the demonstrations ([VLM conditioning → Training](vlm-conditioning.md#training)),
 and the command check reports its [paired sensitivity](evaluation.md#paired-command-sensitivity) on the held-out ones.
 `tests/cpu/robotics/test_libero_primitives.py` builds them on the fake server.
+
+## Command-teacher episodes
+
+Set `teacher_store` to the LIBERO command teacher's output store and `teacher_manifest` to its
+`manifests/train.json` in a [command-flow SFT recipe](vlm-conditioning.md#training). Each training row carries the
+span the teacher sampled, its issuing pose and the number of actions executed since then. The training processor
+must decode the span to the text the teacher recorded. These rows train the flow expert on executed actions through
+the command's last step. The target mask excludes padding and the next command's actions.
+
+The manifest must contain successful tool-executor rollouts with one [recorded outcome](rollouts.md#step-controllers)
+per decision. A command that reached its step cap contributes no rows. A command cut short by task success contributes
+its observed actions if it ended before the cap. Each eligible decision contributes a row at its first observation
+and every `decision_stride` steps thereafter.

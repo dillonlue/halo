@@ -16,6 +16,7 @@ from halo.robotics.policies.libero_tool_commands import ToolCommand
 from halo.robotics.policies.libero_tool_executor import (
     GRIPPER_OPEN_MIN_M,
     MOVE_BY_FINAL_HOLD_STEPS,
+    PHASE1_GRASP_LIFT_M,
     POSITION_TOLERANCE_M,
     ROTATION_TOLERANCE_RAD,
     ToolCommandExecution,
@@ -80,7 +81,7 @@ class _Panda:
         self.steps += 1
 
 
-def _execute(command, panda, *, gripper_command=-1.0, chunk_steps=8, max_steps=400):
+def _execute(command, panda, *, gripper_command=-1.0, chunk_steps=8, max_steps=400, grasp_lift_m=0.0):
     """Runs ``command`` on ``panda`` to its end: the execution, its actions and the positions before each step and
     after the last."""
     execution = ToolCommandExecution(
@@ -89,6 +90,7 @@ def _execute(command, panda, *, gripper_command=-1.0, chunk_steps=8, max_steps=4
         gripper_command=gripper_command,
         chunk_steps=chunk_steps,
         max_steps=max_steps,
+        grasp_lift_m=grasp_lift_m,
     )
     actions, positions = [], [panda.position]
     while (action := execution.next_action(panda.observation())) is not None:
@@ -243,6 +245,28 @@ def test_an_open_that_stops_short_of_open_ends_at_the_step_cap():
     open_ = ToolCommand("Release.", "set_gripper", {"gripper": "open"})
     execution, actions, _ = _execute(open_, panda, max_steps=40)
     assert execution.outcome == "step_cap" and len(actions) == 40 and panda.gap == pytest.approx(0.05)
+
+
+def test_teacher_grasp_lifts_after_settling_and_only_on_the_first_close():
+    panda = _Panda((0, 0, 0.92), _DOWN, object_width=0.02)
+    close = ToolCommand("Grasp.", "set_gripper", {"gripper": "close"})
+    execution, actions, poses = _execute(close, panda, grasp_lift_m=PHASE1_GRASP_LIFT_M)
+    assert execution.outcome == "completed"
+    np.testing.assert_array_equal(actions[:, 6], 1.0)
+    # The fingers need six steps to reach the object and eight more to establish a steady gap.
+    np.testing.assert_allclose(poses[:15], np.broadcast_to(poses[0], (15, 3)), atol=1e-12)
+    assert poses[-1, 2] - poses[0, 2] == pytest.approx(PHASE1_GRASP_LIFT_M)
+    repeated, actions, _ = _execute(close, panda, gripper_command=1.0, grasp_lift_m=PHASE1_GRASP_LIFT_M)
+    assert repeated.outcome == "completed"
+    np.testing.assert_allclose(actions[:, :6], 0.0, atol=1e-12)
+
+
+def test_teacher_grasp_capped_during_the_lift_is_incomplete():
+    panda = _Panda((0, 0, 0.92), _DOWN, object_width=0.02)
+    close = ToolCommand("Grasp.", "set_gripper", {"gripper": "close"})
+    execution, _, poses = _execute(close, panda, grasp_lift_m=PHASE1_GRASP_LIFT_M, max_steps=17)
+    assert execution.outcome == "step_cap"
+    assert 0 < poses[-1, 2] - poses[0, 2] < PHASE1_GRASP_LIFT_M
 
 
 def test_move_to_is_refused_as_libero_records_no_base_position():

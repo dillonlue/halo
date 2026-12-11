@@ -364,7 +364,7 @@ pose, clipped per component to the controller's full scale, 0.05 m and 0.5 rad, 
   as Neso's tools read it: fixed-axis XYZ Euler degrees, composed in the world frame before the entry orientation
   (`resolve_tool_turn`), the form the [labels](demonstrations.md#subgoal-labels) write
   (`resolve_tool_turn_degrees`). The gripper keeps the command in force.
-- `set_gripper` commands its gripper and holds the entry pose.
+- `set_gripper` holds the wrist at the entry pose while the fingers settle.
 - `move_to` is refused: it names a position in the robot base frame, and LIBERO records no robot base.
 
 `LIBERO_MOVE_LIMITS` are 0.29 m/s, 2.4 m/s², 0.48 rad/s and 3.3 rad/s², about the 90th percentile of the
@@ -380,7 +380,11 @@ A command ends at the first observation where it completed, or at its step cap:
 | Command | Completed when |
 |---|---|
 | `move_by` | the quintic and 5 held steps ran, and the end effector is within 5 mm of the target, and within 0.05 rad when the command turns |
-| `set_gripper` | the finger gap, `robot0_gripper_qpos[0] - [1]`, moved less than 1 mm over the last chunk and, opening, stands at least 0.07 m |
+| `set_gripper` | the finger gap, `robot0_gripper_qpos[0] - [1]`, moved less than 1 mm over the last chunk and, opening, stands at least 0.07 m. A Phase-1 teacher also finishes its lift on an open-to-close command |
+
+The [Phase-1 teacher](rollouts.md#running-it) lifts 10 cm along world z after the fingers settle on a new close.
+It uses the same quintic and position tolerance as a move. Opening or repeating a close holds the wrist in place.
+The trajectory records the lift in metres under `tool_executor.grasp_lift_m`.
 
 `LiberoToolCommandPolicy` (`libero_tool_policy.py`) binds a tool-call policy to native LIBERO. Its worker answers the
 shared LIBERO payload with `span_ids`, the span through its turn end, and `token_logprobs`. The binding reads the
@@ -447,14 +451,11 @@ ended within 1.6 cm of the height where its demonstrator closed, from five init 
 
 Limits:
 
-- No loader builds this policy from a checkpoint, so it runs only from Python, as the tests run it.
 - The fixture's 0.30 m reach took 50 and 62 steps on the real server, past a 6-chunk cap of 48 steps.
-- The demonstrator keeps moving while its fingers settle: over a grasp segment the end effector travels a median
-  6.4 cm on LIBERO-Object's one-grasp train demonstrations and 9.7 cm on LIBERO-Spatial's, mostly lifting. The labels
-  keep that motion inside the segment, as the flow expert reads them, and the executor holds the arm through
-  `set_gripper`. So an executor replaying labels verbatim, or a teacher whose VLM learned from them, carries from the
-  unlifted grasp pose by a displacement measured from the lifted one: on the real server the fixture's carry pressed
-  into the table, and its open never reached 0.07 m.
+- Phase-1 carry commands assume a raised grasp. In 50 LIBERO-Spatial episodes from the recovery-75 command policy,
+  all 16 sampled carries immediately following a close asked for a downward move. The eight pairs in successful
+  episodes began their carries a median 10.6 cm above the issuing grasp pose. The teacher's lift accounts for this
+  vertical motion. It cannot reproduce the lateral motion of a particular demonstration.
 - RoboCasa's `RobotToolCodec` reads `eef_rotation_delta_deg` as a rotation vector in degrees, so past small turns one
   call turns the arm differently on RoboCasa and on LIBERO.
 
@@ -514,6 +515,7 @@ The `vlm_command` family trains its commands on the same demonstrations
   at `decision_stride`, after the demonstrations'. A primitive's rows carry its command from its first step and none
   samples it: the command was given, not chosen from the observation, so they add flow matching alone. The bounds stay
   the demonstrations'.
+- `teacher_store` and `teacher_manifest` add flow-matching targets from [command-teacher episodes](demonstrations.md#command-teacher-episodes).
 - `instruction_dropout` shows `Task: follow the command` in place of the instruction on that share of the rows that
   carry their span, drawn from the run's seed. Frames, state and span stay, and a planning row keeps its instruction,
   since its cross-entropy asks the backbone to write the command from the task.

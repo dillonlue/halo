@@ -1,9 +1,8 @@
-"""A recorded episode's decision points as SFT reads them: what a policy would have seen before each, and the chunk the
-demonstrator executed from there, as recorded or as a fixed-length window masked past the episode's end. Only
-demonstrations are SFT targets: a policy rollout is refused."""
+"""Demonstration decision contexts and fixed-length action targets with masked padding."""
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import Self
 
 import numpy as np
 
@@ -61,6 +60,15 @@ class ActionWindow:
     def observation(self) -> RobotObservation:
         return self.context.observations[-1]
 
+    @classmethod
+    def from_actions(
+        cls, trajectory_id: str, step_index: int, context: DecisionContext, actions: np.ndarray, chunk_len: int
+    ) -> Self:
+        """Pad the recorded action prefix to the fixed chunk length, masking each padded position."""
+        targets = np.zeros((chunk_len, actions.shape[1]), dtype=np.float64)
+        targets[: len(actions)] = actions
+        return cls(trajectory_id, step_index, context, targets, np.arange(chunk_len) < len(actions))
+
 
 def demonstrated_decisions(
     trajectory: RobotTrajectory,
@@ -75,8 +83,9 @@ def demonstrated_decisions(
     executed actions, fewer at the episode's end."""
     if trajectory.source == "policy_rollout":
         raise ValueError(
-            f"{trajectory.trajectory_id} is a policy rollout; SFT targets come from demonstrations (a successful "
-            "rollout can be relabelled as a recovery_demonstration only by a person who checked it)"
+            f"{trajectory.trajectory_id} is a policy rollout in a demonstration manifest. "
+            "Supply LIBERO command-teacher episodes through teacher_manifest or have a person verify a successful "
+            "recovery demonstration before relabelling it"
         )
     transitions = trajectory.transitions
     actions = np.asarray([t.executed_action for t in transitions], dtype=np.float64)
@@ -113,13 +122,6 @@ def build_action_windows(
         trajectory, policy_class=policy_class, stride=stride, chunk_len=chunk_len, history=history
     )
     for decision in decisions:
-        steps = len(decision.actions)
-        actions = np.zeros((chunk_len, trajectory.action_spec.dim), dtype=np.float64)
-        actions[:steps] = decision.actions
-        yield ActionWindow(
-            trajectory_id=trajectory.trajectory_id,
-            step_index=decision.step_index,
-            context=decision.context,
-            actions=actions,
-            target_mask=np.arange(chunk_len) < steps,
+        yield ActionWindow.from_actions(
+            trajectory.trajectory_id, decision.step_index, decision.context, decision.actions, chunk_len
         )

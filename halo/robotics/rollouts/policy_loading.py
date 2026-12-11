@@ -16,6 +16,7 @@ from halo.model_loading.finalization import finalize_loaded_model
 from halo.robotics.artifacts import ImageStore, TensorStore
 from halo.robotics.frames import FrameOrientation
 from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES, ChatPolicy, ChatPromptFormat, ChatPromptVersion
+from halo.robotics.policies.flow_expert.checkpoints import read_flow_expert_record
 from halo.robotics.policies.gem4.checkpoints import (
     gem4_bounds_blocks,
     gem4_bounds_from_blocks,
@@ -31,6 +32,8 @@ from halo.robotics.policies.gem4.release import LiberoRelease, load_release, rea
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, Gem4RobotPolicy
 from halo.robotics.policies.libero_flow_families import is_command_flow_family, resolve_libero_flow_family
 from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
+from halo.robotics.policies.libero_tool_executor import PHASE1_GRASP_LIFT_M
+from halo.robotics.policies.libero_tool_policy import LiberoToolCommandPolicy
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.smolvla.libero import (
     SmolVLALiberoPolicy,
@@ -40,10 +43,12 @@ from halo.robotics.policies.smolvla.libero import (
 )
 from halo.robotics.policies.smolvla.model import SmolVLAPolicy
 from halo.robotics.policies.smolvla.release import load_smolvla_checkpoint, load_smolvla_tokenizer
+from halo.robotics.policies.vlm_conditioning.libero import libero_flow_embodiment, vlm_flow_libero_fingerprints
 from halo.robotics.robocasa import ROBOCASA_STATE_KEYS
 from halo.robotics.rollouts.policy_workers import (
     ChatModelWorker,
     CommandFlowModelWorker,
+    CommandSpanModelWorker,
     FlowModelWorker,
     Gem4ModelWorker,
 )
@@ -332,6 +337,52 @@ def load_libero_flow_expert(
     return policy, worker
 
 
+def _load_libero_command_model(expert: str | Path, device: str):
+    family = resolve_libero_flow_family(expert)
+    if not is_command_flow_family(family):
+        raise ValueError(
+            f"{expert} holds a {family.name!r} expert, which samples no command span: load it with "
+            "load_libero_flow_expert"
+        )
+    model, checkpoint_dir = family.load(expert, device=device)
+    return family, model, checkpoint_dir
+
+
+def load_libero_command_teacher(
+    expert: str | Path,
+    images: ImageStore,
+    *,
+    device: str,
+    policy_version: int = 0,
+    max_batch: int = COMMAND_FLOW_MAX_BATCH,
+    seed: int = 0,
+) -> tuple[LiberoToolCommandPolicy, CommandSpanModelWorker]:
+    """Load a Phase-1 command VLM and its saved processor to issue commands to the native LIBERO executor."""
+    family, model, checkpoint_dir = _load_libero_command_model(expert, device)
+    record = read_flow_expert_record(checkpoint_dir, family.record_format)
+    policy = LiberoToolCommandPolicy(
+        f"command_teacher:{expert}",
+        images,
+        model.adapter.processor,
+        TOOL_CALL_SYNTAXES[model.adapter.model_type],
+        embodiment_adapter=libero_flow_embodiment(model.adapter.prompt),
+        chunk_steps=model.config.chunk_size,
+        max_command_steps=model.config.max_command_steps,
+        grasp_lift_m=PHASE1_GRASP_LIFT_M,
+        fingerprints=vlm_flow_libero_fingerprints(checkpoint_dir, record),
+    )
+    worker = CommandSpanModelWorker(
+        model,
+        family.observations(model, device=device),
+        describe_numerics=functools.partial(family.numerics, model),
+        policy_version=policy_version,
+        seed=seed,
+        max_batch=max_batch,
+        batch_window_s=FLOW_BATCH_WINDOW_S,
+    )
+    return policy, worker
+
+
 def load_libero_command_flow_expert(
     expert: str | Path,
     images: ImageStore,
@@ -348,13 +399,7 @@ def load_libero_command_flow_expert(
     does, on ``max_batch`` rows, which each rollout records with the rest of the family's numerics, reads each span in
     the family's tool-call syntax and seeds each decision's tokens and noise from ``seed`` and the decision's key.
     Raises for an expert of a family whose decisions sample no command."""
-    family = resolve_libero_flow_family(expert)
-    if not is_command_flow_family(family):
-        raise ValueError(
-            f"{expert} holds a {family.name!r} expert, which samples no command span: load it with "
-            "load_libero_flow_expert"
-        )
-    model, checkpoint_dir = family.load(expert, device=device)
+    family, model, checkpoint_dir = _load_libero_command_model(expert, device)
     policy = family.binding(expert, model, checkpoint_dir, images, tensors)
     worker = CommandFlowModelWorker(
         model,

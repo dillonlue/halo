@@ -157,6 +157,12 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
             "demonstrations, each row carrying its primitive's command; unset = none."
         },
     )
+    teacher_store: str | None = field(
+        default=None, metadata={"help": "Trajectory store of successful LIBERO command-teacher episodes."}
+    )
+    teacher_manifest: str | None = field(
+        default=None, metadata={"help": "Train split of teacher_store supplying command-conditioned FM targets."}
+    )
     instruction_dropout: float = field(
         default=0.0,
         metadata={
@@ -176,6 +182,8 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
         require_finite(owner, ge=0, lt=1, instruction_dropout=self.instruction_dropout)
         if (self.primitive_store is None) != (self.primitive_manifests is None):
             raise ValueError(f"{owner}: primitive_manifests are read from primitive_store; set both, or neither")
+        if (self.teacher_store is None) != (self.teacher_manifest is None):
+            raise ValueError(f"{owner}: teacher_manifest and teacher_store must be set together")
         train = [self.dataset] if isinstance(self.dataset, str) else self.dataset
         if self.eval_manifests is not None and len(self.eval_manifests) != len(train):
             raise ValueError(

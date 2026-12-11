@@ -19,7 +19,7 @@ from halo.robotics.policies.chat_policy import ToolCallSyntax
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.distributions.row_draws import draw_normal
-from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertPolicy
+from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertPolicy, SampledSpans
 from halo.robotics.policies.flow_expert.conditioning import SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT
 from halo.robotics.policies.gem4.processing import build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_numerics
@@ -472,7 +472,13 @@ def resolve_command_flow_sampling(sampling: Mapping[str, Any]) -> CommandFlowSam
             f"{FLOW_SCHEDULE_SAMPLING!r}; these sampling settings hold {sorted(sampling)}. Sample with "
             "build_command_flow_sampling"
         )
-    command = sampling[COMMAND_SAMPLING]
+    temperature, max_tokens = resolve_command_span_settings(sampling[COMMAND_SAMPLING])
+    schedule = resolve_flow_schedule({FLOW_SCHEDULE_SAMPLING: sampling[FLOW_SCHEDULE_SAMPLING]})
+    return CommandFlowSampling(schedule=schedule, temperature=temperature, max_tokens=max_tokens)
+
+
+def resolve_command_span_settings(command: Mapping[str, Any], *, allow_greedy: bool = False) -> tuple[float, int]:
+    """Return the sampling temperature and token bound. A teacher can also decode greedily at temperature zero."""
     if not isinstance(command, Mapping) or set(command) != {"temperature", "max_tokens"}:
         raise ValueError(
             f"a command span is drawn from the full softmax at a temperature over a token bound, given as "
@@ -480,15 +486,95 @@ def resolve_command_flow_sampling(sampling: Mapping[str, Any]) -> CommandFlowSam
             "distribution than the update scores"
         )
     temperature, max_tokens = command["temperature"], command["max_tokens"]
-    if isinstance(temperature, bool) or not isinstance(temperature, int | float) or not 0 < temperature < math.inf:
-        raise ValueError(f"a command span is drawn at a positive, finite temperature, got {temperature!r}")
+    if (
+        isinstance(temperature, bool)
+        or not isinstance(temperature, int | float)
+        or not 0 <= temperature < math.inf
+        or (temperature == 0 and not allow_greedy)
+    ):
+        valid = "nonnegative" if allow_greedy else "positive"
+        raise ValueError(f"a command span is drawn at a {valid}, finite temperature, got {temperature!r}")
     if type(max_tokens) is not int or max_tokens < 1:
         raise ValueError(f"a command span's token bound is an int from 1, got {max_tokens!r}")
-    schedule = resolve_flow_schedule({FLOW_SCHEDULE_SAMPLING: sampling[FLOW_SCHEDULE_SAMPLING]})
-    return CommandFlowSampling(schedule=schedule, temperature=float(temperature), max_tokens=max_tokens)
+    return float(temperature), max_tokens
 
 
-class CommandFlowModelWorker(PolicyWorkerBase):
+class CommandSpanModelWorker(PolicyWorkerBase):
+    """Draw the Phase-1 VLM's tool calls for execution on LIBERO and return the tokens and their log-probabilities."""
+
+    def __init__(
+        self,
+        model: CommandFlowExpertPolicy,
+        build_observations: Callable[[Sequence[Mapping[str, Any]]], Mapping[str, torch.Tensor]],
+        *,
+        describe_numerics: Callable[..., dict[str, Any]],
+        policy_version: int,
+        seed: int = 0,
+        **batching,
+    ):
+        super().__init__(policy_version=policy_version, **batching)
+        self.model = model.eval()
+        self.build_observations = build_observations
+        self.describe_numerics = describe_numerics
+        self.seed = seed
+
+    @property
+    def numerics(self) -> dict[str, Any]:
+        return self.describe_numerics(batch_size=self.max_batch)
+
+    def resolve_draw_seed(self, sampling: Mapping[str, Any]) -> int | None:
+        temperature, _ = resolve_command_span_settings(sampling, allow_greedy=True)
+        return self.seed if temperature else None
+
+    @torch.no_grad()
+    def act_batch(
+        self, payloads: list[dict[str, Any]], sampling: dict[str, Any], keys: Sequence[DecisionKey] | None = None
+    ) -> list[dict[str, Any]]:
+        temperature, bound = resolve_command_span_settings(sampling, allow_greedy=True)
+        if not 1 <= len(payloads) <= self.max_batch:
+            raise ValueError(
+                f"CommandSpanModelWorker received {len(payloads)} decisions for max_batch={self.max_batch}"
+            )
+        rows = _padded(payloads, self.max_batch)
+        spans, ids = self._sample_spans(rows, len(payloads), keys, temperature, bound)
+        prompts = spans.observations["input_ids"]
+        attended = spans.observations["attention_mask"].bool()
+        return [
+            {
+                "prompt_token_ids": prompts[i][attended[i]].tolist(),
+                "span_ids": span,
+                "token_logprobs": spans.log_probs[i, : len(span)].tolist() if temperature else [0.0] * len(span),
+            }
+            for i, span in enumerate(ids[: len(payloads)])
+        ]
+
+    def _sample_spans(
+        self,
+        rows: list[dict[str, Any]],
+        drawn: int,
+        keys: Sequence[DecisionKey] | None,
+        temperature: float,
+        bound: int,
+    ) -> tuple[SampledSpans, list[list[int]]]:
+        streams = None
+        if temperature:
+            streams = self._generators(require_decision_keys(keys, drawn, type(self).__name__), "span_tokens")
+        spans = self.model.sample_span(
+            dict(self.build_observations(rows)),
+            temperature=temperature or 1.0,
+            generator=streams,
+            greedy=temperature == 0,
+            max_tokens=bound,
+            drawn_rows=drawn,
+        )
+        ids, lengths = spans.observations[SPAN_IDS_INPUT].cpu(), spans.observations[SPAN_LENGTHS_INPUT].tolist()
+        return spans, [ids[row, :length].tolist() for row, length in enumerate(lengths)]
+
+    def _generators(self, keys: Sequence[DecisionKey], stream: DrawStream) -> list[torch.Generator]:
+        return build_decision_generators(self.seed, _padded(keys, self.max_batch), stream, self.model.device)
+
+
+class CommandFlowModelWorker(CommandSpanModelWorker):
     """A :class:`~halo.robotics.policies.flow_expert.command_policy.CommandFlowExpertPolicy` answering a batch of
     decisions under :func:`resolve_command_flow_sampling`'s settings. A planning decision, whose payload's ``span_ids``
     is None, draws a span with ``sample_span``, reads it back with ``find_tool_command`` through the adapter's processor
@@ -516,18 +602,17 @@ class CommandFlowModelWorker(PolicyWorkerBase):
         build_command_features: Callable[[Sequence[Mapping[str, Any]]], torch.Tensor] | None = None,
         **batching,
     ):
-        super().__init__(policy_version=policy_version, **batching)
-        self.model = model.eval()
-        self.build_observations = build_observations
+        super().__init__(
+            model,
+            build_observations,
+            describe_numerics=describe_numerics,
+            policy_version=policy_version,
+            seed=seed,
+            **batching,
+        )
         self.build_command_features = build_command_features
         self.tool_call_syntax = tool_call_syntax
         self.latent_shape = tuple(latent_shape)
-        self.describe_numerics = describe_numerics
-        self.seed = seed
-
-    @property
-    def numerics(self) -> dict[str, Any]:
-        return self.describe_numerics(batch_size=self.max_batch)
 
     def batch_key(self, payload: dict[str, Any], sampling: dict[str, Any]) -> Any:
         """The sampling settings and whether the decision plans, so a forward fills its rows with one kind."""
@@ -555,23 +640,11 @@ class CommandFlowModelWorker(PolicyWorkerBase):
                 answers.update(zip(rows, answered, strict=True))
         return [answers[row] for row in range(len(payloads))]
 
-    def _generators(self, keys: list[DecisionKey], stream: DrawStream) -> list[torch.Generator]:
-        """One generator per row of a forward of ``keys``' decisions, padded to ``max_batch`` as its rows are."""
-        return build_decision_generators(self.seed, _padded(keys, self.max_batch), stream, self.model.device)
-
     def _plan(
         self, payloads: list[dict[str, Any]], keys: list[DecisionKey], settings: CommandFlowSampling
     ) -> list[dict[str, Any]]:
         rows = _padded(payloads, self.max_batch)
-        spans = self.model.sample_span(
-            dict(self.build_observations(rows)),
-            temperature=settings.temperature,
-            generator=self._generators(keys, "span_tokens"),
-            max_tokens=settings.max_tokens,
-            drawn_rows=len(payloads),
-        )
-        ids, lengths = spans.observations[SPAN_IDS_INPUT].cpu(), spans.observations[SPAN_LENGTHS_INPUT].tolist()
-        drawn = [ids[row, : lengths[row]].tolist() for row in range(len(rows))]
+        spans, drawn = self._sample_spans(rows, len(payloads), keys, settings.temperature, settings.max_tokens)
         conditioning = spans.conditioning
         if conditioning.command_features is not None:
             if self.build_command_features is None:
@@ -599,7 +672,7 @@ class CommandFlowModelWorker(PolicyWorkerBase):
             answers.append(
                 {
                     "span_ids": span,
-                    "span_log_probs": spans.log_probs[row, : lengths[row]].cpu().tolist(),
+                    "span_log_probs": spans.log_probs[row, : len(span)].cpu().tolist(),
                     "text": processor.tokenizer.decode(span, skip_special_tokens=False),
                     "command": command,
                     **({} if command is None else path),

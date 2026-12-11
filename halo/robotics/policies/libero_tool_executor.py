@@ -1,6 +1,6 @@
 """Closed-loop execution of a LIBERO tool command on native LIBERO's Panda, each action an OSC_POSE delta from the pose
 measured before its step: ``move_by`` tracks Neso's rest-to-rest quintic, at LIBERO's demonstrators' pace, to the
-entry pose plus the delta and holds it; ``set_gripper`` holds the entry pose while the gripper moves. A command ends
+entry pose plus the delta and holds it; a teacher grasp can lift after the gripper settles. A command ends
 when it completes or at its step cap, and ``move_to`` is refused, as LIBERO records no robot base position."""
 
 import math
@@ -33,6 +33,8 @@ GRIPPER_STEADY_M = 0.001
 GRIPPER_OPEN_MIN_M = 0.07
 # Names the rule that picks each action in a rollout's embodiment record; bumped when an action is chosen otherwise.
 LIBERO_TOOL_EXECUTOR = "halo-libero-tool-executor/2"
+# The Phase-1 policy issues its carries from the raised grasp pose, about 10 cm above the close on successful rolls.
+PHASE1_GRASP_LIFT_M = 0.10
 _PERIOD_S = 1.0 / LIBERO_ACTION_SPEC.control_frequency_hz
 _POSITION = LIBERO_ACTION_SPEC.component("end_effector_position")
 _ROTATION = LIBERO_ACTION_SPEC.component("end_effector_rotation")
@@ -118,7 +120,7 @@ class ToolCommandExecution(StepControllerBase):
     scale (0.05 m and 0.5 rad per component), with the gripper command. ``move_by`` keeps ``gripper_command``, the one
     in force, and its references follow the quintic from the entry pose to :func:`resolve_move_by_target` over the
     shortest time within :data:`LIBERO_MOVE_LIMITS`, then hold the target. ``set_gripper`` commands its gripper and
-    holds the entry pose.
+    holds the entry pose. With ``grasp_lift_m``, an open-to-close command lifts that far after the fingers settle.
 
     The command ends at the first observation where it completed, or once it ran ``max_steps``, as ``outcome``
     records: a ``move_by`` completes after its quintic and :data:`MOVE_BY_FINAL_HOLD_STEPS` held steps, at a pose
@@ -134,6 +136,7 @@ class ToolCommandExecution(StepControllerBase):
         gripper_command: float,
         chunk_steps: int,
         max_steps: int,
+        grasp_lift_m: float = 0.0,
     ):
         reject_unexecutable_command(command)
         if chunk_steps < 1 or max_steps < 1:
@@ -142,19 +145,26 @@ class ToolCommandExecution(StepControllerBase):
             )
         if gripper_command not in (-1.0, 1.0):
             raise ValueError(f"LIBERO's gripper command is -1 (open) or +1 (close), got {gripper_command}")
+        if not math.isfinite(grasp_lift_m) or grasp_lift_m < 0:
+            raise ValueError(f"grasp_lift_m must be finite and nonnegative, got {grasp_lift_m}")
         self.command = command
         self.chunk_steps, self.max_steps = chunk_steps, max_steps
         self.entry = read_end_effector_pose(entry_state)
         self.steps = 0
         self.outcome: ToolCommandOutcome | None = None
         self._gaps: list[float] = []
+        self._motion_start: int | None = 0
         if command.name == "set_gripper":
             self.gripper_command = resolve_gripper_command(command)
-            self.target = self.entry
-            self._reference_steps = 0
-            return
-        self.gripper_command = gripper_command
-        self.target = resolve_move_by_target(command, self.entry)
+            self._motion_start = None
+            if grasp_lift_m == 0 or self.gripper_command <= gripper_command:
+                self.target = self.entry
+                self._reference_steps = 0
+                return
+            self.target = EndEffectorPose(self.entry.position + (0, 0, grasp_lift_m), self.entry.rotation)
+        else:
+            self.gripper_command = gripper_command
+            self.target = resolve_move_by_target(command, self.entry)
         self._translation = self.target.position - self.entry.position
         self._turn = (self.target.rotation * self.entry.rotation.inv()).as_rotvec()
         limits = LIBERO_MOVE_LIMITS
@@ -178,7 +188,7 @@ class ToolCommandExecution(StepControllerBase):
         if self.steps == self.max_steps:
             self.outcome = "step_cap"
             return None
-        reference = self._reference(self.steps)
+        reference = self.entry if self._motion_start is None else self._reference(self.steps - self._motion_start)
         action = np.zeros(LIBERO_ACTION_SPEC.dim)
         action[_POSITION.start : _POSITION.stop] = (reference.position - pose.position) / _POSITION.scale
         rotation = (reference.rotation * pose.rotation.inv()).as_rotvec()
@@ -189,12 +199,16 @@ class ToolCommandExecution(StepControllerBase):
         return tuple(float(value) for value in action)
 
     def _completed(self, state: Mapping[str, Sequence[float]], pose: EndEffectorPose) -> bool:
-        if self.command.name == "set_gripper":
+        if self._motion_start is None:
             self._gaps.append(read_gripper_gap(state))
             window = self._gaps[-(self.chunk_steps + 1) :]
-            return len(window) > self.chunk_steps and is_gripper_settled(window, opening=self.gripper_command < 0)
+            if len(window) <= self.chunk_steps or not is_gripper_settled(window, opening=self.gripper_command < 0):
+                return False
+            if self._reference_steps == 0:
+                return True
+            self._motion_start = self.steps
         rotates = "eef_rotation_delta_deg" in self.command.arguments
-        held = self.steps >= self._reference_steps + MOVE_BY_FINAL_HOLD_STEPS
+        held = self.steps - self._motion_start >= self._reference_steps + MOVE_BY_FINAL_HOLD_STEPS
         return held and is_pose_reached(pose, self.target, rotates=rotates)
 
     def _reference(self, step: int) -> EndEffectorPose:

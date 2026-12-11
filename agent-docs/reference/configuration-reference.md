@@ -787,6 +787,8 @@ LIBERO suite, plus the fields below ([Flow expert → On native LIBERO](../robot
 | `exclude_flagged` | `bool` | `true` | A command family leaves out every demonstration `subgoal_report` flags from its train and validation windows; `false` keeps them. A family that writes no command refuses `false`. |
 | `primitive_store` | `str \| None` | `None` | Trajectory store `build_libero_primitives.py` wrote; set with `primitive_manifests`, or neither. A family that writes no command refuses it. |
 | `primitive_manifests` | `list[str] \| None` | `None` | Train split manifests of `primitive_store` whose primitives a command family trains on beside the demonstrations, each row carrying its primitive's command and none sampling it; the bounds stay the demonstrations'. Unset = none. |
+| `teacher_store` | `str \| None` | `None` | Store containing successful LIBERO command-teacher episodes. Set together with `teacher_manifest`. |
+| `teacher_manifest` | `str \| None` | `None` | Pinned train split of `teacher_store` that supplies [command-conditioned action targets](../robotics/demonstrations.md#command-teacher-episodes). |
 | `instruction_dropout` | `float` | `0.0` | Share of a command family's training rows that carry their span and show `follow the command` in place of the instruction, frames and state kept, in `[0, 1)`; planning rows keep theirs. A family that writes no command refuses another value. |
 
 ### RobotPolicyRLScriptArguments

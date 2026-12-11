@@ -9,6 +9,7 @@ import functools
 import json
 import math
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +26,7 @@ from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore, fi
 from halo.robotics.datasets.action_windows import build_split_windows
 from halo.robotics.datasets.libero_primitives import primitive_segment
 from halo.robotics.datasets.libero_subgoals import build_subgoal_label_report, subgoal_reasoning
-from halo.robotics.datasets.splits import read_split
+from halo.robotics.datasets.splits import read_split, write_split_manifests
 from halo.robotics.evaluation.command_following import command_alignment_metrics, command_swap_responses
 from halo.robotics.libero import lerobot_libero_state
 from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES
@@ -42,6 +43,7 @@ from halo.robotics.policies.vlm_conditioning.command_libero import NEUTRAL_INSTR
 from halo.robotics.policies.vlm_conditioning.commands import CommandConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.libero import vlm_flow_libero_fingerprints
 from halo.robotics.rollouts.policy_loading import load_libero_command_flow_expert
+from halo.robotics.schema import PolicyDecision, PolicyOutput, Termination
 from tests.common.lerobot_libero import ingest_lerobot_libero
 from tests.common.libero_primitives import build_fake_primitives
 from tests.common.repo import load_script_module
@@ -526,6 +528,60 @@ def test_primitives_train_beside_the_demonstrations_and_instruction_dropout_spar
         _train(monkeypatch, empty)
 
 
+@pytest.mark.parametrize("cap", [2, 48])
+def test_sft_adds_the_teacher_manifest_as_flow_targets(ingested, backbone, tmp_path, monkeypatch, cap):
+    store = TrajectoryStore(tmp_path / "store")
+    demonstration = next(read_split(store, _manifests(ingested, "train")[0]))
+    steps = demonstration.transitions[:2]
+    processor = _family_policy(tmp_path, ingested).adapter.processor
+    command = ToolCommand("Close the gripper.", "set_gripper", {"gripper": "close"})
+    span = render_tool_command_ids(processor, command, chat_template_kwargs={})
+    output = PolicyOutput(
+        policy_id="teacher",
+        policy_version=0,
+        action_chunk=tuple(t.executed_action for t in steps),
+        sampling={},
+        text=processor.tokenizer.decode(list(span), skip_special_tokens=False),
+        token_ids=span,
+        token_logprobs=(0.0,) * len(span),
+    )
+    teacher = replace(
+        demonstration,
+        source="policy_rollout",
+        trajectory_id="teacher-success",
+        transitions=tuple(
+            replace(step, decision_index=0, chunk_offset=i, success=i == len(steps) - 1)
+            for i, step in enumerate(steps)
+        ),
+        decisions=(PolicyDecision(0, 0, "a" * 64, output, len(steps)),),
+        final_observation=demonstration.transitions[len(steps)].observation,
+        termination=Termination("success", len(steps) - 1),
+        provenance={
+            "embodiment_adapter": {"tool_executor": {"max_command_steps": cap}},
+            "step_controller_outcomes": [{"decision_index": 0, "outcome": None}],
+        },
+    )
+    store.write(teacher)
+    write_split_manifests(store, {"train": [teacher.trajectory_id]}, tmp_path / "teacher", metadata={})
+    parsed = _command_recipe(
+        tmp_path,
+        ingested,
+        teacher_store=str(store.root),
+        teacher_manifest=str(tmp_path / "teacher" / "train.json"),
+        max_steps=1,
+    )
+    if cap == len(steps):
+        with pytest.raises(ValueError, match="no uncapped teacher actions"):
+            _train(monkeypatch, parsed)
+        return
+    trainer = _train(monkeypatch, parsed)
+    added = trainer.train_dataset[-2:]
+    assert added["span_ids"] == [list(span)] * 2 and added["span_sampled"] == [False] * 2
+    assert added["command_steps"] == [0, 1]
+    assert added["target_mask"] == [[True, True, False, False], [True, False, False, False]]
+    np.testing.assert_array_equal(added["actions"][0][:2], output.action_chunk)
+
+
 def test_a_report_that_labeled_otherwise_or_missed_a_manifest_is_refused(ingested, backbone, tmp_path, monkeypatch):
     """A report missing a validation manifest, one labeled over another chunk, and one whose entries lack their flags
     are each refused before any row is cut."""
@@ -569,6 +625,8 @@ def test_a_report_that_labeled_otherwise_or_missed_a_manifest_is_refused(ingeste
             r"does not support .*\['subgoal_report'\]",
         ),
         ({"primitive_store": "/p", "primitive_manifests": ["/m.json"]}, r"does not support .*\['primitive_store'\]"),
+        ({"teacher_store": "/t", "teacher_manifest": "/m.json"}, r"does not support .*\['teacher_store'\]"),
+        ({"teacher_manifest": "/m.json"}, "teacher_manifest and teacher_store must be set together"),
         ({"instruction_dropout": 0.5}, r"does not support .*\['instruction_dropout'\]"),
         ({"instruction_dropout": 1.0}, r"instruction_dropout must be in \[0, 1\)"),
         ({"primitive_store": "/p"}, "primitive_manifests are read from primitive_store; set both, or neither"),

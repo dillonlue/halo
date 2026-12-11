@@ -16,7 +16,7 @@ from halo.robotics.policies.libero_tool_executor import (
     reject_unexecutable_command,
 )
 from halo.robotics.policies.policy_base import CONTROLLED_ACTIONS, DecisionContext, PreparedDecision
-from halo.robotics.schema import PolicyOutput
+from halo.robotics.schema import PolicyFingerprints, PolicyOutput
 
 
 class LiberoToolCommandPolicy(LiberoPolicyBase):
@@ -36,8 +36,10 @@ class LiberoToolCommandPolicy(LiberoPolicyBase):
         syntax: ToolCallSyntax,
         *,
         embodiment_adapter: Mapping[str, Any],
+        fingerprints: PolicyFingerprints | None = None,
         chunk_steps: int,
         max_command_steps: int,
+        grasp_lift_m: float = 0.0,
     ):
         if max_command_steps <= chunk_steps:
             raise ValueError(
@@ -46,9 +48,13 @@ class LiberoToolCommandPolicy(LiberoPolicyBase):
                 "max_command_steps above chunk_steps"
             )
         executor = {"rule": LIBERO_TOOL_EXECUTOR, "chunk_steps": chunk_steps, "max_command_steps": max_command_steps}
+        if grasp_lift_m:
+            executor["grasp_lift_m"] = grasp_lift_m
         super().__init__(policy_id, images, embodiment_adapter={**embodiment_adapter, "tool_executor": executor})
         self.processor, self.syntax = processor, syntax
+        self.fingerprints = fingerprints
         self.chunk_steps, self.max_command_steps = chunk_steps, max_command_steps
+        self.grasp_lift_m = grasp_lift_m
 
     def read_command(self, raw: Mapping[str, Any]) -> ToolCommand:
         """The command ``raw``'s span writes. Raises when it writes none native LIBERO executes: no single valid call
@@ -79,6 +85,7 @@ class LiberoToolCommandPolicy(LiberoPolicyBase):
             gripper_command=LIBERO_SETTLED_GRIPPER_COMMAND if previous is None else previous[LIBERO_GRIPPER_INDEX],
             chunk_steps=self.chunk_steps,
             max_steps=self.max_command_steps,
+            grasp_lift_m=self.grasp_lift_m,
         )
 
     def interpret(
@@ -102,6 +109,7 @@ class LiberoToolCommandPolicy(LiberoPolicyBase):
             text=self._text(raw),
             token_ids=tuple(int(token) for token in raw["span_ids"]),
             token_logprobs=tuple(float(value) for value in raw["token_logprobs"]),
+            fingerprints=self.fingerprints,
         )
 
     def _text(self, raw: Mapping[str, Any]) -> str:

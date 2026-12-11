@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import get_args
 
 from halo.robotics.artifacts import ImageStore, TrajectoryStore
-from halo.robotics.datasets.splits import read_split
+from halo.robotics.datasets.splits import read_split, write_split_manifests
 from halo.robotics.evaluation.cohorts import EvaluationCohort, read_cohort
 from halo.robotics.feedback.feedback_workers import (
     FeedbackTrigger,
@@ -38,11 +38,17 @@ from halo.robotics.policies.gem4.native_libero import GEM4_LIBERO_CAMERA_FOR, Ge
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import GEM4_SCENE_CAMERA, GEM4_WRIST_CAMERA, Gem4RobotPolicy
 from halo.robotics.policies.libero_flow_families import is_command_flow_family, resolve_libero_flow_family
+from halo.robotics.policies.libero_tool_policy import LiberoToolCommandPolicy
 from halo.robotics.policies.policy_base import RobotPolicyBase
 from halo.robotics.policies.smolvla.libero import SmolVLALiberoPolicy
 from halo.robotics.policies.smolvla.release import get_native_num_steps, resolve_smolvla_checkpoint
 from halo.robotics.robocasa import ROBOCASA_BACKEND, ROBOCASA_CAMERAS, ROBOCASA_STATE_KEYS
-from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts, reject_unread_feedback
+from halo.robotics.rollouts.episode_runner import (
+    RolloutSettings,
+    collect_rollouts,
+    collect_teacher_trajectories,
+    reject_unread_feedback,
+)
 from halo.robotics.rollouts.policy_loading import (
     GEM4_BOUNDS_FILE,
     demonstration_arrays,
@@ -51,6 +57,7 @@ from halo.robotics.rollouts.policy_loading import (
     load_gem4_native_libero_policy,
     load_gem4_policy,
     load_libero_command_flow_expert,
+    load_libero_command_teacher,
     load_libero_flow_expert,
     load_smolvla_libero_policy,
     read_gem4_bounds,
@@ -63,6 +70,7 @@ from halo.robotics.rollouts.policy_workers import (
     build_command_flow_sampling,
     build_flow_sampling,
     resolve_command_flow_sampling,
+    resolve_command_span_settings,
     resolve_flow_schedule,
 )
 from halo.robotics.schema import EpisodeSpec
@@ -78,13 +86,16 @@ _LIBERO_FLOW_POLICIES = ("smolvla", "flow_expert", "command_flow_expert")
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--policy", required=True, choices=["chat", "gem4", *_LIBERO_FLOW_POLICIES], help="policy kind"
+        "--policy",
+        required=True,
+        choices=["chat", "gem4", "command_teacher", *_LIBERO_FLOW_POLICIES],
+        help="policy kind",
     )
     parser.add_argument(
         "--model",
         required=True,
         help="Hub id or checkpoint directory (GEM-4: release dir or checkpoint; SmolVLA: the release or a saved "
-        "policy; flow_expert and command_flow_expert: the directory a LIBERO flow family saved the expert to)",
+        "policy; flow_expert, command_flow_expert and command_teacher: the saved LIBERO expert directory)",
     )
     parser.add_argument("--revision", default=None, help="Hub revision of --model")
     parser.add_argument(
@@ -198,13 +209,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--command-temperature",
         type=float,
         default=None,
-        help="command_flow_expert: temperature its command spans are drawn at from the full softmax (default 1.0)",
+        help="command span temperature (command_flow_expert default 1.0, command_teacher default 0 for greedy)",
     )
     parser.add_argument(
         "--command-max-tokens",
         type=int,
         default=None,
-        help="command_flow_expert: tokens a command span may take, its terminator included (default: the span bound "
+        help="tokens a command span may take, its terminator included (default: the span bound "
         "the expert's record holds)",
     )
     parser.add_argument(
@@ -259,18 +270,18 @@ def _resolve_policy_class(args: argparse.Namespace, backend: SimulatorBackend) -
     on LIBERO and through ``--gem4-adapter`` on RoboCasa. Exits for a policy with no binding there, for
     ``--gem4-adapter`` on LIBERO, and for a saved expert whose family samples a command under ``--policy flow_expert``
     or none under ``--policy command_flow_expert``."""
-    if args.policy in ("flow_expert", "command_flow_expert"):
+    if args.policy in ("flow_expert", "command_flow_expert", "command_teacher"):
         try:
             family = resolve_libero_flow_family(args.model)
         except ValueError as error:
             raise SystemExit(f"--policy {args.policy} --model {args.model}: {error}") from None
-        if is_command_flow_family(family) != (args.policy == "command_flow_expert"):
-            other = "flow_expert" if args.policy == "command_flow_expert" else "command_flow_expert"
+        if is_command_flow_family(family) != (args.policy != "flow_expert"):
+            other = "flow_expert" if args.policy != "flow_expert" else "command_flow_expert"
             raise SystemExit(
                 f"--model {args.model} holds a {family.name!r} expert, whose decisions sample "
                 f"{'a command span and ' if is_command_flow_family(family) else ''}a flow path: give --policy {other}"
             )
-        bindings = (family.binding_class,)
+        bindings = (LiberoToolCommandPolicy if args.policy == "command_teacher" else family.binding_class,)
     else:
         gem4_on_robocasa = Gem4LiberoPolicy if args.gem4_adapter == "libero" else Gem4RobotPolicy
         bindings = {
@@ -355,6 +366,10 @@ def _load_policy(
             device=args.device,
             policy_version=args.policy_version,
             seed=args.seed,
+        )
+    if policy_class is LiberoToolCommandPolicy:
+        return load_libero_command_teacher(
+            args.model, store.images, device=args.device, policy_version=args.policy_version, seed=args.seed or 0
         )
     if args.policy == "flow_expert":
         return load_libero_flow_expert(
@@ -508,12 +523,12 @@ def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> No
     another policy than a command flow expert, and what a flow policy's run cannot honour: GEM-4's bounds, a
     temperature, no --seed, a --revision of a saved flow expert, whose record names its backbone's, and an episode that
     does not render a LIBERO camera."""
-    if args.policy != "command_flow_expert" and (
+    if args.policy not in ("command_flow_expert", "command_teacher") and (
         args.command_temperature is not None or args.command_max_tokens is not None
     ):
         raise SystemExit(
-            "--command-temperature and --command-max-tokens set how a command flow expert draws its spans; give "
-            "--policy command_flow_expert"
+            "--command-temperature and --command-max-tokens configure span sampling; give "
+            "--policy command_flow_expert or command_teacher"
         )
     if args.policy not in _LIBERO_FLOW_POLICIES:
         if any(value is not None for value in (args.flow_schedule, args.flow_scale, args.flow_steps)):
@@ -521,8 +536,9 @@ def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> No
                 f"--flow-schedule names a flow-matching policy's sampler; give --policy one of "
                 f"{sorted(_LIBERO_FLOW_POLICIES)}"
             )
-        return
-    if args.seed is None:
+        if args.policy != "command_teacher":
+            return
+    if args.policy != "command_teacher" and args.seed is None:
         raise SystemExit(
             f"--policy {args.policy} draws each decision's noise from --seed; give the seed an evaluation repeats under, "
             "and each RL collection its own"
@@ -542,9 +558,9 @@ def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> No
         if value is not None
     ]
     if given:
+        sampler = "only command spans" if args.policy == "command_teacher" else "under --flow-schedule"
         raise SystemExit(
-            f"--policy {args.policy} samples under --flow-schedule and normalizes with its own statistics; drop "
-            f"{', '.join(given)}"
+            f"--policy {args.policy} samples {sampler} and normalizes with its own statistics; drop {', '.join(given)}"
         )
     for camera in LIBERO_CAMERAS:
         unseen = [spec.episode_id for spec in specs if camera not in spec.cameras]
@@ -604,6 +620,8 @@ def _command_settings(args: argparse.Namespace) -> dict:
 def _flags_sampling(args: argparse.Namespace) -> dict:
     """The sampling settings the flags name without a cohort: a flow policy's schedule, which it must be given, with a
     command flow expert's span settings, or another policy's temperature, by default RolloutSettings'."""
+    if args.policy == "command_teacher":
+        return {"temperature": args.command_temperature if args.command_temperature is not None else 0.0}
     if args.policy in _LIBERO_FLOW_POLICIES:
         schedule = resolve_flow_schedule_args(args, _native_num_steps(args))
         if schedule is None:
@@ -643,6 +661,10 @@ def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None)
                 frozen.sampling[COMMAND_SAMPLING]["temperature"],
             )
             asked["--command-max-tokens"] = (args.command_max_tokens, frozen.sampling[COMMAND_SAMPLING]["max_tokens"])
+        elif args.policy == "command_teacher":
+            asked["--command-temperature"] = (args.command_temperature, frozen.sampling.get("temperature"))
+            if "max_tokens" in frozen.sampling:
+                asked["--command-max-tokens"] = (args.command_max_tokens, frozen.sampling["max_tokens"])
         conflicts = [f"{flag} {given}" for flag, (given, kept) in asked.items() if given is not None and given != kept]
         if conflicts:
             raise SystemExit(
@@ -652,7 +674,20 @@ def _rollout_settings(args: argparse.Namespace, cohort: EvaluationCohort | None)
         sampling, executed_steps = dict(frozen.sampling), frozen.executed_steps
         if args.policy == "command_flow_expert" and COMMAND_SAMPLING not in sampling:
             sampling[COMMAND_SAMPLING] = _command_settings(args)
-    if args.policy in _LIBERO_FLOW_POLICIES:
+    if args.policy == "command_teacher":
+        if executed_steps is not None:
+            raise SystemExit("the LIBERO executor runs each teacher command to its outcome; drop --executed-steps")
+        bound = _record_span_bound(args)
+        sampling.setdefault("max_tokens", bound if args.command_max_tokens is None else args.command_max_tokens)
+        try:
+            temperature, max_tokens = resolve_command_span_settings(sampling, allow_greedy=True)
+        except ValueError as error:
+            raise SystemExit(f"--policy command_teacher cannot sample with {sampling}: {error}") from None
+        if max_tokens > bound:
+            raise SystemExit(f"--command-max-tokens {max_tokens} exceeds the checkpoint's span bound {bound}")
+        if temperature and args.seed is None:
+            raise SystemExit("a stochastic command_teacher seeds each decision's tokens; give --seed")
+    elif args.policy in _LIBERO_FLOW_POLICIES:
         resolve = resolve_command_flow_sampling if args.policy == "command_flow_expert" else resolve_flow_schedule
         try:
             resolve(sampling)
@@ -758,6 +793,9 @@ async def _collect(
     async with _simulator_pool(args, store.images, cohort) as pool:
         started = time.monotonic()
         try:
+            if args.policy == "command_teacher":
+                collection = await collect_teacher_trajectories(pool, specs, policy, worker, settings, store)
+                return list(collection.trajectories), time.monotonic() - started
             rollouts = await collect_rollouts(pool, specs, policy, worker, settings, feedback_hook=hook)
             elapsed = time.monotonic() - started
         finally:
@@ -805,12 +843,22 @@ def main(argv: list[str] | None = None) -> int:
     _reject_flow_flags(args, specs)
     _reject_feedback_flags(args, policy_class, _resolve_backend(args, cohort))
     store = TrajectoryStore(args.store)
+    teacher = args.policy == "command_teacher"
+    manifest_dir = store.root / "manifests"
+    if teacher and (manifest_dir / "train.json").exists():
+        raise SystemExit(
+            f"{manifest_dir}/train.json already pins a teacher collection; give this collection its own --store"
+        )
     args.store.mkdir(parents=True, exist_ok=True)
     policy, worker = _policy(args, policy_class, store, settings.sampling)
     trajectories, elapsed = asyncio.run(_collect(args, store, policy, worker, cohort, specs, settings))
+    if teacher:
+        successes = [trajectory.trajectory_id for trajectory in trajectories if trajectory.success]
+        write_split_manifests(store, {"train": successes}, manifest_dir, metadata={"source": "command_teacher"})
     steps = decisions = invalid = 0
     for trajectory in trajectories:
-        store.write(trajectory)
+        if not teacher:
+            store.write(trajectory)
         steps += len(trajectory.transitions)
         decisions += len(trajectory.decisions)
         invalid += sum(not d.output.valid for d in trajectory.decisions)
