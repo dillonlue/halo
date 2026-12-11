@@ -28,7 +28,9 @@ A rollout is a `policy_rollout` [trajectory](README.md):
 - the feedback events shown, the initial-state digest the simulator reported, the realized scene, the
   identity of the simulator the episode ran on, and the policy's `embodiment_adapter`: for GEM-4, its adapter
   (`robocasa` or `libero`), domain row and cameras, and for the LIBERO adapter its frame turns; for a chat policy,
-  its [prompt version](chat-policies.md#prompt-format) from version 2 on.
+  its [prompt version](chat-policies.md#prompt-format) from version 2 on;
+- under a worker that keys its draws, `draws`: the derivation's `version`, the `seed` and the `rollout_index`
+  ([Decision draws](#decision-draws)). A rollout without `draws` names no key for its draws.
 
 An undecodable output is recorded with its reason and no actions, and the episode ends as `invalid_action`.
 `RolloutSettings.max_policy_lag` raises `StalePolicyError` when a worker answers from weights older than the newest
@@ -66,19 +68,19 @@ batch of its own. An episode cancelled while its decision waits drops only its o
   Gaussian with per-element log-densities at 1, and a refusal at any other temperature
   ([RL → Exploration](rl.md#exploration)). A sampling forward always holds `max_batch` rows
   (`collect_rollouts.py --gem4-batch-size`, 8 by default), its padding repeating the last decision, because the
-  batch shape rounds the bf16 mean and an update rescores each sample at one shape. The worker's `numerics` (dtype,
-  each tower's attention kernel, batch size, `fp32_action_decoder`, exploration standard deviation) go into every
-  rollout's provenance as
+  batch shape rounds the bf16 mean and an update rescores each sample at one shape. A `seed` in the sampling
+  settings keys each decision's draw ([Decision draws](#decision-draws)); without one, the draws come from torch's
+  default generator, and `collect_rollouts.py` passes none. The worker's `numerics` (dtype, each tower's attention
+  kernel, batch size, `fp32_action_decoder`, exploration standard deviation) go into every rollout's provenance as
   `inference`, and each sampled output names the policy's `PolicyFingerprints`
   ([RL → The policy update](rl.md#the-policy-update)).
 - `FlowModelWorker` runs a [flow policy](flow-expert.md#the-flowpolicy-interface): it encodes the batch once, denoises
   one path per row under the Flow-SDE schedule its sampling settings name, `{"flow_schedule": {kind, scale,
   num_steps}}` (`build_flow_sampling`), and decodes the final states. Settings that hold anything else, a temperature
-  among them, raise. One generator, seeded once, draws every row's initial noise and transition noise, so the members
-  of a group sharing a start draw independently. Which decisions share a forward follows the episodes' timing, so a
-  collection does not repeat under the same seed; a recorded path replays and rescores bit for bit at its recorded
-  numerics. Each
-  answer holds the path, its grid and, under a stochastic schedule, each transition's log-density. Every forward holds
+  among them, raise. Each decision draws its initial noise and then its transition noise from a generator of its own
+  ([Decision draws](#decision-draws)), so the members of a group sharing a start draw independently. A recorded path
+  replays and rescores bit for bit at its recorded numerics. Each answer holds the path, its grid and, under a
+  stochastic schedule, each transition's log-density. Every forward holds
   `max_batch` rows, its padding repeating the last decision, and its `numerics` come from the policy's
   `describe_numerics(batch_size=max_batch)`, which every rollout records as `inference`. `forward_numerics`
   (`halo/robotics/policies/inference_numerics.py`) gives the dtype, attention kernels and batch size both workers'
@@ -92,8 +94,8 @@ batch of its own. An episode cancelled while its decision waits drops only its o
   re-encodes the span its payload carries on its own observation, through the decoder up to one layer above the read
   layer, and denoises, drawing no token. Its `batch_key` adds whether a decision plans, so each forward of
   `max_batch` rows (`load_libero_command_flow_expert` gives 4) fills from the queue with one kind, and only the rows
-  the window leaves empty repeat the last decision. A padding row draws no token, and one seeded generator draws
-  every token and all noise. A planning answer holds the span's ids, fp32 log-probabilities, text and parsed
+  the window leaves empty repeat the last decision. A padding row draws no token. Each decision has separate generators
+  for its span and flow noise ([Decision draws](#decision-draws)). A planning answer holds the span's ids, fp32 log-probabilities, text and parsed
   command, read through the adapter's processor; a span that parsed to none gets no path. The binding renders each
   decision's prompt ids.
 
@@ -127,6 +129,33 @@ other.
 Two runs of one cohort start from identical simulator states. NVIDIA EGL on two A100 nodes rendered a few pixels
 of some frames one intensity level apart (about 0.01% of a 256×256 frame), so a policy can see slightly different
 inputs across machines.
+
+## Decision draws
+
+`run_policy_episode` sends each decision to the worker under a `DecisionKey`: the episode id, the rollout index and
+the decision index. `collect_rollouts` gives the `k`-th spec of an episode id rollout index `k`, counted in spec
+order, so a group's members are told apart and a rerun of the same specs keys every decision alike.
+`build_decision_generators` (`halo/robotics/rollouts/decision_draws.py`) seeds one generator per decision and stream.
+Its seed is the leading 63 bits of the sha256 over `DECISION_DRAWS_VERSION`, the run seed, the key and the stream:
+
+| Stream | Draws | Worker |
+|---|---|---|
+| `flow_noise` | the initial noise, then each transition's noise | `FlowModelWorker`, `CommandFlowModelWorker` |
+| `span_tokens` | each span token | `CommandFlowModelWorker` |
+| `action_noise` | the Gaussian's noise | `Gem4ModelWorker` under a sampling `seed` |
+
+A decision's draws therefore depend on nothing but the seed and its key. The batch it shares, its row, the arrival
+order and the length of the other spans in its forward leave them unchanged. A padding row repeats the last decision's
+key for its flow noise and keeps an empty command span. The flow samplers take one generator per row
+(`halo/robotics/policies/distributions/row_draws.py`). A worker that keys its draws refuses a batch without keys, and
+`resolve_draw_seed` names the seed each rollout records as `draws`. A session the pool restarts redraws the same
+values. The update scores the recorded states and tokens and reads no key, so a rollout rescores alike with or without
+`draws`.
+
+For evaluation, a seed fixes every decision's draw. Two runs of one policy on one cohort under one seed repeat each
+other, given the same frames and batch shape. Two policies, or two rounds' updates, run under one seed draw the same
+noise at every decision of one key. Their comparison is paired: at a shared start, their first decisions differ by the
+weights alone. A comparison across seeds measures the noise as well as the policies.
 
 ## Running it
 
@@ -168,7 +197,8 @@ smolvla` and `--policy flow_expert` need a sampler and a replanning period,
 from its cohort or from `--flow-schedule` (`zero`, the native Euler
 sampler, `sqrt_tau` or `sqrt_odds`, with `--flow-scale` and `--flow-steps`) and `--executed-steps`; the release
 replans after every action. Without `--flow-steps` the schedule takes the checkpoint's own step count. `--seed`, which
-it requires, seeds its noise: two collections of one cohort under one seed would draw from one noise stream. A
+it requires, seeds each decision's noise, so two collections of one cohort under one seed repeat each other
+([Decision draws](#decision-draws)). A
 temperature, GEM-4's bounds, a cohort frozen with a temperature or one of another simulator's episodes stop it before
 the model loads:
 

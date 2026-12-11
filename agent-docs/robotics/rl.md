@@ -667,8 +667,9 @@ to -1.138 and 0.394.
 3. The update's last checkpoint becomes the next round's policy. The worker reloads it from disk; no weights are
    pushed.
 4. Under `--eval-cohort`, `collect_rollouts.py` runs the update once on that deterministic cohort into
-   `<round>/eval`, a flow policy's noise seeded at `--seed` every round, without corrections. Under rule feedback it
-   runs it again with them into `<round>/eval-feedback`.
+   `<round>/eval`, a flow policy's noise seeded at `--seed` every round, without corrections, so each round's
+   evaluation draws the same noise at each decision ([Decision draws](rollouts.md#decision-draws)). Under rule
+   feedback it runs it again with them into `<round>/eval-feedback`.
 
 Only the last `--keep-policies` rounds keep their weights. A round starts from fresh optimizer state.
 `<out>/rounds.jsonl` records one line per round:

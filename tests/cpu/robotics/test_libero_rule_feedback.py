@@ -368,7 +368,7 @@ class ReplayPolicy(RobotPolicyBase):
 
 
 class NullWorker(PolicyWorkerBase):
-    def act_batch(self, payloads, sampling):
+    def act_batch(self, payloads, sampling, keys=None):
         return [{} for _ in payloads]
 
 

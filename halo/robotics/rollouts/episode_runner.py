@@ -6,6 +6,7 @@ settings, and every step the observation before it and the action executed."""
 
 import asyncio
 import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -14,6 +15,7 @@ import numpy as np
 
 from halo.robotics.artifacts import TrajectoryStore
 from halo.robotics.policies.policy_base import CONTROLLED_ACTIONS, DecisionContext, RobotPolicyBase, StepControllerBase
+from halo.robotics.rollouts.decision_draws import DECISION_DRAWS_VERSION, DecisionKey
 from halo.robotics.rollouts.policy_workers import PolicyWorkerBase
 from halo.robotics.schema import (
     ActionSpec,
@@ -76,6 +78,14 @@ def _settings_record(settings: RolloutSettings) -> dict[str, Any]:
         "max_policy_lag": settings.max_policy_lag,
         "history": settings.history,
     }
+
+
+def _draws_record(worker: PolicyWorkerBase, sampling: dict[str, Any], rollout_index: int) -> dict[str, Any]:
+    """The provenance entry naming what seeded a rollout's keyed draws, empty where its worker keys none."""
+    seed = worker.resolve_draw_seed(sampling)
+    if seed is None:
+        return {}
+    return {"draws": {"version": DECISION_DRAWS_VERSION, "seed": seed, "rollout_index": rollout_index}}
 
 
 def reject_unread_feedback(policy_class: type[RobotPolicyBase]) -> None:
@@ -187,14 +197,17 @@ async def run_policy_episode(
     simulator_identity: dict[str, Any],
     newest_policy_version: Callable[[], int] | None = None,
     feedback_hook: FeedbackHook | None = None,
+    rollout_index: int = 0,
 ) -> RobotTrajectory:
-    """One episode on ``session``; the trajectory's provenance records ``simulator_identity``, the identity of the
-    simulator the session runs on, the worker's ``numerics`` as ``inference`` where it declares them, and as
-    ``step_controller_outcomes`` how each controlled decision's controller ended (None when the episode ended first).
-    Each decision's context holds, and its ``feedback_indices`` list, the corrections the policy's class shows
-    (:meth:`RobotPolicyBase.resolve_shown_feedback`). Raises before the hook's first call for a ``feedback_hook`` the
-    policy does not read, and before the first decision for ``executed_steps`` beside a policy that runs step
-    controllers."""
+    """One episode on ``session``, run as rollout ``rollout_index`` of its episode: each decision reaches the worker
+    under the :class:`DecisionKey` of the episode id, that index and its own. The trajectory's provenance records
+    ``simulator_identity``, the identity of the simulator the session runs on, the worker's ``numerics`` as
+    ``inference`` where it declares them, as ``draws`` the derivation version, seed and rollout index its keyed draws
+    came from where the worker keys any, and as ``step_controller_outcomes`` how each controlled decision's controller
+    ended (None when the episode ended first). Each decision's context holds, and its ``feedback_indices`` list, the
+    corrections the policy's class shows (:meth:`RobotPolicyBase.resolve_shown_feedback`). Raises before the hook's
+    first call for a ``feedback_hook`` the policy does not read, and before the first decision for ``executed_steps``
+    beside a policy that runs step controllers."""
     if feedback_hook is not None:
         reject_unread_feedback(type(policy))
     reject_cut_controlled_decisions(type(policy), settings)
@@ -224,7 +237,8 @@ async def run_policy_episode(
             decision_observations=tuple(observations[decision.step_index] for decision in decisions),
         )
         prepared = policy.prepare(context)
-        raw, version = await worker.act(prepared.payload, settings.sampling)
+        key = DecisionKey(session.episode.episode_id, rollout_index, len(decisions))
+        raw, version = await worker.act(prepared.payload, settings.sampling, key)
         if newest_policy_version is not None and settings.max_policy_lag is not None:
             newest = newest_policy_version()
             if version < newest - settings.max_policy_lag:
@@ -301,6 +315,7 @@ async def run_policy_episode(
             "simulator_host": session.simulator_host,
             "embodiment_adapter": policy.embodiment_adapter,
             **({} if worker.numerics is None else {"inference": worker.numerics}),
+            **_draws_record(worker, settings.sampling, rollout_index),
             **({"step_controller_outcomes": controller_outcomes} if controller_outcomes else {}),
         },
     )
@@ -318,28 +333,41 @@ async def collect_rollouts(
     **episode_kwargs: Any,
 ) -> list[RobotTrajectory]:
     """Runs every spec through the started pool, at most ``max_in_flight`` at once (the pool's capacity when None), in
-    spec order of the result; ``on_trajectory`` sees each episode as it finishes. Raises before any session opens for
-    a ``feedback_hook`` the policy does not read, and for ``executed_steps`` beside a policy that runs step
-    controllers."""
+    spec order of the result; ``on_trajectory`` sees each episode as it finishes. The ``k``-th spec of an episode id
+    runs as that episode's rollout ``k``, which keys its decisions, so a rerun of the same specs keys every decision
+    alike whatever order the episodes finish in. Raises before any session opens for a ``feedback_hook`` the policy
+    does not read, and for ``executed_steps`` beside a policy that runs step controllers."""
     if episode_kwargs.get("feedback_hook") is not None:
         reject_unread_feedback(type(policy))
     reject_cut_controlled_decisions(type(policy), settings)
     identity = pool.require_server_info()["identity"]
     limit = asyncio.Semaphore(max_in_flight or pool.capacity)
+    rollouts_of: Counter[str] = Counter()
+    rollout_indices = []
+    for spec in specs:
+        rollout_indices.append(rollouts_of[spec.episode_id])
+        rollouts_of[spec.episode_id] += 1
 
-    async def one(spec: EpisodeSpec) -> RobotTrajectory:
+    async def one(spec: EpisodeSpec, rollout_index: int) -> RobotTrajectory:
         async with limit:
             trajectory = await pool.run_episode(
                 spec,
                 lambda client, session: run_policy_episode(
-                    client, session, policy, worker, settings, simulator_identity=identity, **episode_kwargs
+                    client,
+                    session,
+                    policy,
+                    worker,
+                    settings,
+                    simulator_identity=identity,
+                    rollout_index=rollout_index,
+                    **episode_kwargs,
                 ),
             )
         if on_trajectory is not None:
             on_trajectory(trajectory)
         return trajectory
 
-    return list(await asyncio.gather(*(one(spec) for spec in specs)))
+    return list(await asyncio.gather(*(one(spec, index) for spec, index in zip(specs, rollout_indices, strict=True))))
 
 
 async def collect_teacher_trajectories(

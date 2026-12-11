@@ -1,6 +1,6 @@
 """Policy inference workers: a model on one device that answers prepared decisions in batches. Concurrent episodes
-submit one decision each; the worker gathers what arrives within ``batch_window_s`` (up to ``max_batch``) into one
-forward. Every answer carries the policy version that produced it."""
+submit one decision each, named by its key; the worker gathers what arrives within ``batch_window_s`` (up to
+``max_batch``) into one forward. Every answer carries the policy version that produced it."""
 
 import asyncio
 import base64
@@ -18,11 +18,18 @@ from PIL import Image
 from halo.robotics.policies.chat_policy import ToolCallSyntax
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.policies.distributions.row_draws import draw_normal
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertPolicy
 from halo.robotics.policies.flow_expert.conditioning import SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT
 from halo.robotics.policies.gem4.processing import build_gem4_batch
 from halo.robotics.policies.gem4.provenance import gem4_numerics
 from halo.robotics.policies.libero_tool_commands import find_tool_command
+from halo.robotics.rollouts.decision_draws import (
+    DecisionKey,
+    DrawStream,
+    build_decision_generators,
+    require_decision_keys,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +38,14 @@ FLOW_SCHEDULE_SAMPLING = "flow_schedule"
 # The sampling setting a command flow decision adds: how its span is drawn, as ``{"temperature", "max_tokens"}``.
 COMMAND_SAMPLING = "command"
 
-# A decision waiting for a forward: its payload, sampling settings, batch key and the future its answer goes to.
-_QueuedDecision = tuple[dict[str, Any], dict[str, Any], Any, asyncio.Future]
+
+@dataclass(frozen=True)
+class _QueuedDecision:
+    payload: dict[str, Any]
+    sampling: dict[str, Any]
+    batch_key: Any
+    decision_key: DecisionKey | None
+    future: asyncio.Future
 
 
 class PolicyWorkerBase(ABC):
@@ -49,8 +62,11 @@ class PolicyWorkerBase(ABC):
         self.decisions_answered = 0
 
     @abstractmethod
-    def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
-        """One forward over ``payloads`` with one sampling setting; a raw result per payload, in order."""
+    def act_batch(
+        self, payloads: list[dict[str, Any]], sampling: dict[str, Any], keys: Sequence[DecisionKey] | None = None
+    ) -> list[dict[str, Any]]:
+        """One forward over ``payloads`` with one sampling setting; a raw result per payload, in order. ``keys`` names
+        each payload's decision, or is None where the caller names none."""
 
     @property
     def numerics(self) -> dict[str, Any] | None:
@@ -59,18 +75,27 @@ class PolicyWorkerBase(ABC):
         return None
 
     def batch_key(self, payload: dict[str, Any], sampling: dict[str, Any]) -> Any:
-        """What decisions sharing a forward have in common: their sampling settings."""
+        """The sampling settings shared by decisions in one forward."""
         return sampling
 
-    async def act(self, payload: dict[str, Any], sampling: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """The raw result for one decision and the policy version that produced it. Raises what :meth:`batch_key`
-        raises on the decision, before it is queued."""
-        key = self.batch_key(payload, sampling)
+    def resolve_draw_seed(self, sampling: Mapping[str, Any]) -> int | None:
+        """The seed that, with each decision's key, seeds the decision's draws under ``sampling``
+        (:func:`~halo.robotics.rollouts.decision_draws.build_decision_generators`); None where no draw is keyed."""
+        return None
+
+    async def act(
+        self, payload: dict[str, Any], sampling: dict[str, Any], key: DecisionKey | None = None
+    ) -> tuple[dict[str, Any], int]:
+        """The raw result for one decision and the policy version that produced it. ``key`` names the decision; a
+        worker that keys its draws refuses a decision without one."""
+        batch_key = self.batch_key(payload, sampling)
+        if key is None and self.resolve_draw_seed(sampling) is not None:
+            require_decision_keys(None, 1, type(self).__name__)
         if self._queue is None:
             self._queue = asyncio.Queue()
             self._runner = asyncio.get_running_loop().create_task(self._serve())
         future = asyncio.get_running_loop().create_future()
-        await self._queue.put((payload, sampling, key, future))
+        await self._queue.put(_QueuedDecision(payload, sampling, batch_key, key, future))
         return await future
 
     async def _serve(self) -> None:
@@ -81,8 +106,8 @@ class PolicyWorkerBase(ABC):
         while True:
             if not held:
                 held.append(await self._queue.get())
-            key = held[0][2]
-            taken = [index for index, item in enumerate(held) if item[2] == key][: self.max_batch]
+            key = held[0].batch_key
+            taken = [index for index, item in enumerate(held) if item.batch_key == key][: self.max_batch]
             batch = [held[index] for index in taken]
             held = [item for index, item in enumerate(held) if index not in taken]
             deadline = asyncio.get_running_loop().time() + self.batch_window_s
@@ -94,27 +119,38 @@ class PolicyWorkerBase(ABC):
                     item = await asyncio.wait_for(self._queue.get(), timeout)
                 except TimeoutError:
                     break
-                (batch if item[2] == key else held).append(item)
-            sampling = batch[0][1]
+                (batch if item.batch_key == key else held).append(item)
+            keys = [item.decision_key for item in batch]
             try:
-                results = await asyncio.to_thread(self.act_batch, [item[0] for item in batch], sampling)
+                results = await asyncio.to_thread(
+                    self.act_batch,
+                    [item.payload for item in batch],
+                    batch[0].sampling,
+                    None if any(key is None for key in keys) else keys,
+                )
             except Exception as error:
-                for *_, future in batch:
-                    if not future.done():
-                        future.set_exception(error)
+                for item in batch:
+                    if not item.future.done():
+                        item.future.set_exception(error)
                 continue
             self.batches_run += 1
             self.decisions_answered += len(batch)
             # A decision whose episode was cancelled meanwhile holds a cancelled future, and setting it would raise
             # here and stop this loop for every other episode.
-            for (*_, future), result in zip(batch, results, strict=True):
-                if not future.done():
-                    future.set_result((result, self.policy_version))
+            for item, result in zip(batch, results, strict=True):
+                if not item.future.done():
+                    item.future.set_result((result, self.policy_version))
 
     async def close(self) -> None:
         if self._runner is not None:
             self._runner.cancel()
             await asyncio.gather(self._runner, return_exceptions=True)
+
+
+def _padded[T](rows: Sequence[T], size: int) -> list[T]:
+    """``rows`` padded to ``size`` by repeating the last. A padding row repeats the last decision's key too, so it
+    draws what that decision draws and moves no other row's draw."""
+    return [*rows, *[rows[-1]] * (size - len(rows))]
 
 
 def _decode_data_uri(url: str) -> Image.Image:
@@ -163,7 +199,9 @@ class ChatModelWorker(PolicyWorkerBase):
         self.max_new_tokens = max_new_tokens
 
     @torch.no_grad()
-    def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
+    def act_batch(
+        self, payloads: list[dict[str, Any]], sampling: dict[str, Any], keys: Sequence[DecisionKey] | None = None
+    ) -> list[dict[str, Any]]:
         temperature, top_p = sampling.get("temperature", 1.0), sampling.get("top_p", 1.0)
         rescorable = temperature > 0 and top_p >= 1.0
         results = []
@@ -227,7 +265,9 @@ class Gem4ModelWorker(PolicyWorkerBase):
     draws from its Gaussian at the policy's exploration standard deviation, with per-element log-densities. Any other
     temperature raises, as do sampling settings naming an ``action_std`` the policy does not hold. A sampling forward
     always holds ``max_batch`` rows, the shape an update scores the samples at, its padding repeating the last
-    decision. ``build_batch`` builds the forward's inputs from the payloads, as :func:`gem4_inputs` takes it."""
+    decision. Under a ``seed`` in the sampling settings, each decision's noise comes from a generator of its own,
+    seeded from that seed and its key; without one, from torch's default generator. ``build_batch`` builds the
+    forward's inputs from the payloads, as :func:`gem4_inputs` takes it."""
 
     def __init__(
         self,
@@ -247,8 +287,15 @@ class Gem4ModelWorker(PolicyWorkerBase):
     def numerics(self) -> dict[str, Any]:
         return gem4_numerics(self.model, batch_size=self.max_batch)
 
+    def resolve_draw_seed(self, sampling: Mapping[str, Any]) -> int | None:
+        if sampling.get("temperature", 0.0) != 1 or sampling.get("seed") is None:
+            return None
+        return int(sampling["seed"])
+
     @torch.no_grad()
-    def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
+    def act_batch(
+        self, payloads: list[dict[str, Any]], sampling: dict[str, Any], keys: Sequence[DecisionKey] | None = None
+    ) -> list[dict[str, Any]]:
         if len(payloads) > self.max_batch:
             raise ValueError(f"Gem4ModelWorker answers at most max_batch={self.max_batch} decisions per forward")
         temperature = sampling.get("temperature", 0.0)
@@ -264,13 +311,15 @@ class Gem4ModelWorker(PolicyWorkerBase):
                 f"the sampling settings name action_std {sampling['action_std']}, but the policy's log standard "
                 f"deviations are {log_std}: load it with load_gem4_policy(action_std=...)"
             )
-        device = self.model.device
         sample = temperature == 1
         generator = None
-        if sampling.get("seed") is not None:
-            generator = torch.Generator(device=device).manual_seed(int(sampling["seed"]))
+        if (seed := self.resolve_draw_seed(sampling)) is not None:
+            keys = require_decision_keys(keys, len(payloads), type(self).__name__)
+            generator = build_decision_generators(
+                seed, _padded(keys, self.max_batch), "action_noise", self.model.device
+            )
         # The batch shape rounds the bf16 mean, so a recorded density holds only at the shape it was computed at.
-        rows = payloads + [payloads[-1]] * (self.max_batch - len(payloads)) if sample else payloads
+        rows = _padded(payloads, self.max_batch) if sample else payloads
         inputs = gem4_inputs(self.model, self.tokenizer, rows, self.build_batch)
         output = self.model(**inputs, sample=sample, generator=generator)
         actions = output.sampled_actions if output.sampled_actions is not None else output.mean_actions
@@ -310,17 +359,16 @@ def _denoised_answers(
     model,
     conditioning: Any,
     schedule: FlowSdeSchedule,
-    generator: torch.Generator,
+    generators: Sequence[torch.Generator],
     *,
     latent_shape: tuple[int, ...],
-    batch: int,
     answered: int,
 ) -> list[dict[str, Any]]:
-    """The first ``answered`` rows of one Flow-SDE chain over ``conditioning``'s ``batch`` decisions, each row's initial
-    noise ``[*latent_shape]`` and its transition noise drawn from ``generator``: its decoded chunk, its path, the grid
-    and, under a stochastic schedule, each transition's log-density."""
-    noise = torch.randn((batch, *latent_shape), generator=generator, dtype=torch.float32, device=model.device)
-    trace = sample_flow_trace(lambda x, tau: model.velocity(x, tau, conditioning), schedule, noise, generator)
+    """The first ``answered`` rows of one Flow-SDE chain over ``conditioning``'s decisions, one per generator, each
+    row's initial noise ``[*latent_shape]`` and then its transition noise drawn from its own generator: its decoded
+    chunk, its path, the grid and, under a stochastic schedule, each transition's log-density."""
+    noise = draw_normal((len(generators), *latent_shape), generators, device=model.device)
+    trace = sample_flow_trace(lambda x, tau: model.velocity(x, tau, conditioning), schedule, noise, generators)
     actions = model.decode_actions(trace.states[:, -1]).cpu().numpy()
     states = trace.states.cpu().numpy()
     log_densities = None if trace.log_densities is None else trace.log_densities.cpu().numpy()
@@ -342,10 +390,11 @@ class FlowModelWorker(PolicyWorkerBase):
     """A flow-matching policy (:class:`~halo.robotics.policies.flow_policy.FlowPolicy`) answering a batch of decisions
     in one denoising chain. ``build_observations(payloads)`` builds the observation tensors on the policy's device,
     which it encodes once for every velocity call of the chain. Every forward holds ``max_batch`` rows, its padding
-    repeating the last decision, and ``describe_numerics(batch_size=max_batch)`` names how it computes, so an update can score the
-    recorded paths at the shape they were sampled at. Each row's initial noise ``[*latent_shape]`` and its transition
-    noise come from one generator, seeded by ``seed``, so rows and batches draw independently. Each answer holds the
-    decoded chunk, the row's path, its grid and, under a stochastic schedule, each transition's log-density."""
+    repeating the last decision, and ``describe_numerics(batch_size=max_batch)`` names how it computes, so an update
+    can score the recorded paths at the shape they were sampled at. Each decision's initial noise ``[*latent_shape]``
+    and transition noise come from a generator of its own, seeded from ``seed`` and the decision's key, so a decision
+    draws the same noise in any batch. Each answer holds the decoded chunk, the row's path, its grid and, under a
+    stochastic schedule, each transition's log-density."""
 
     def __init__(
         self,
@@ -363,27 +412,31 @@ class FlowModelWorker(PolicyWorkerBase):
         self.build_observations = build_observations
         self.latent_shape = tuple(latent_shape)
         self.describe_numerics = describe_numerics
-        self.generator = torch.Generator(device=model.device).manual_seed(seed)
+        self.seed = seed
 
     @property
     def numerics(self) -> dict[str, Any]:
         return self.describe_numerics(batch_size=self.max_batch)
 
+    def resolve_draw_seed(self, sampling: Mapping[str, Any]) -> int:
+        return self.seed
+
     @torch.no_grad()
-    def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
+    def act_batch(
+        self, payloads: list[dict[str, Any]], sampling: dict[str, Any], keys: Sequence[DecisionKey] | None = None
+    ) -> list[dict[str, Any]]:
         if len(payloads) > self.max_batch:
             raise ValueError(f"FlowModelWorker answers at most max_batch={self.max_batch} decisions per forward")
         schedule = resolve_flow_schedule(sampling)
+        keys = require_decision_keys(keys, len(payloads), type(self).__name__)
         # The batch shape rounds the bf16 velocity, so a recorded density holds only at the shape it was computed at.
-        rows = payloads + [payloads[-1]] * (self.max_batch - len(payloads))
-        conditioning = self.model.encode_observation(self.build_observations(rows))
+        conditioning = self.model.encode_observation(self.build_observations(_padded(payloads, self.max_batch)))
         return _denoised_answers(
             self.model,
             conditioning,
             schedule,
-            self.generator,
+            build_decision_generators(self.seed, _padded(keys, self.max_batch), "flow_noise", self.model.device),
             latent_shape=self.latent_shape,
-            batch=len(rows),
             answered=len(payloads),
         )
 
@@ -442,12 +495,12 @@ class CommandFlowModelWorker(PolicyWorkerBase):
     in ``tool_call_syntax`` and runs the Flow-SDE chain on its encode. A motor decision, whose payload carries an
     earlier decision's ``span_ids``, re-encodes that span on its own observation and runs the chain, drawing no token.
     ``build_observations(payloads)`` builds the observation tensors on the policy's device, each payload's span carried.
-    Each kind runs in forwards of its own, every one of ``max_batch`` rows, filled from the queue with decisions of its
-    kind before its padding repeats the last decision, so an update scores each row at the shape it was sampled at;
-    ``describe_numerics(batch_size=max_batch)`` names how they compute. One generator, seeded by ``seed``, draws every
-    span token, initial noise and transition noise, and a padding row draws no token. A planning answer holds the
-    span's ids, each token's fp32 log-probability, the span's text and the command it parsed to; every answer but for a
-    span that parsed to none holds the decoded chunk and the path."""
+    Each kind runs in forwards of its own, every one of ``max_batch`` rows, its padding repeating the last decision, so
+    an update scores each row at the shape it was sampled at; ``describe_numerics(batch_size=max_batch)`` names how they
+    compute. Each decision draws its span tokens from one generator and its initial and transition noise from another,
+    both seeded from ``seed`` and the decision's key, so a decision draws the same span and noise in any batch. A
+    planning answer holds the span's ids, each token's fp32 log-probability, the span's text and the command it parsed
+    to; every answer but for a span that parsed to none holds the decoded chunk and the path."""
 
     def __init__(
         self,
@@ -467,7 +520,7 @@ class CommandFlowModelWorker(PolicyWorkerBase):
         self.tool_call_syntax = tool_call_syntax
         self.latent_shape = tuple(latent_shape)
         self.describe_numerics = describe_numerics
-        self.generator = torch.Generator(device=model.device).manual_seed(seed)
+        self.seed = seed
 
     @property
     def numerics(self) -> dict[str, Any]:
@@ -477,32 +530,44 @@ class CommandFlowModelWorker(PolicyWorkerBase):
         """The sampling settings and whether the decision plans, so a forward fills its rows with one kind."""
         return payload["span_ids"] is None, sampling
 
+    def resolve_draw_seed(self, sampling: Mapping[str, Any]) -> int:
+        return self.seed
+
     @torch.no_grad()
-    def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
+    def act_batch(
+        self, payloads: list[dict[str, Any]], sampling: dict[str, Any], keys: Sequence[DecisionKey] | None = None
+    ) -> list[dict[str, Any]]:
         if len(payloads) > self.max_batch:
             raise ValueError(
                 f"CommandFlowModelWorker answers at most max_batch={self.max_batch} decisions per forward"
             )
         settings = resolve_command_flow_sampling(sampling)
+        keys = require_decision_keys(keys, len(payloads), type(self).__name__)
         planning = [row for row, payload in enumerate(payloads) if payload["span_ids"] is None]
         motor = [row for row, payload in enumerate(payloads) if payload["span_ids"] is not None]
         answers = {}
-        if planning:
-            answers.update(zip(planning, self._plan([payloads[row] for row in planning], settings), strict=True))
-        if motor:
-            answers.update(zip(motor, self._carry([payloads[row] for row in motor], settings), strict=True))
+        for rows, answer in ((planning, self._plan), (motor, self._carry)):
+            if rows:
+                answered = answer([payloads[row] for row in rows], [keys[row] for row in rows], settings)
+                answers.update(zip(rows, answered, strict=True))
         return [answers[row] for row in range(len(payloads))]
 
     def _forward_rows(self, payloads: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
         """The observations of ``payloads`` padded to ``max_batch`` rows by repeating the last."""
-        return dict(self.build_observations(payloads + [payloads[-1]] * (self.max_batch - len(payloads))))
+        return dict(self.build_observations(_padded(payloads, self.max_batch)))
 
-    def _plan(self, payloads: list[dict[str, Any]], settings: CommandFlowSampling) -> list[dict[str, Any]]:
+    def _generators(self, keys: list[DecisionKey], stream: DrawStream) -> list[torch.Generator]:
+        """One generator per row of a forward of ``keys``' decisions, padded to ``max_batch`` as its rows are."""
+        return build_decision_generators(self.seed, _padded(keys, self.max_batch), stream, self.model.device)
+
+    def _plan(
+        self, payloads: list[dict[str, Any]], keys: list[DecisionKey], settings: CommandFlowSampling
+    ) -> list[dict[str, Any]]:
         observations = self._forward_rows(payloads)
         spans = self.model.sample_span(
             observations,
             temperature=settings.temperature,
-            generator=self.generator,
+            generator=self._generators(keys, "span_tokens"),
             max_tokens=settings.max_tokens,
             drawn_rows=len(payloads),
         )
@@ -510,9 +575,8 @@ class CommandFlowModelWorker(PolicyWorkerBase):
             self.model,
             spans.conditioning,
             settings.schedule,
-            self.generator,
+            self._generators(keys, "flow_noise"),
             latent_shape=self.latent_shape,
-            batch=self.max_batch,
             answered=len(payloads),
         )
         ids, lengths = spans.observations[SPAN_IDS_INPUT].cpu(), spans.observations[SPAN_LENGTHS_INPUT].tolist()
@@ -532,15 +596,16 @@ class CommandFlowModelWorker(PolicyWorkerBase):
             )
         return answers
 
-    def _carry(self, payloads: list[dict[str, Any]], settings: CommandFlowSampling) -> list[dict[str, Any]]:
+    def _carry(
+        self, payloads: list[dict[str, Any]], keys: list[DecisionKey], settings: CommandFlowSampling
+    ) -> list[dict[str, Any]]:
         observations = self._forward_rows(payloads)
         conditioning = self.model.adapter.encode(self.model.backbone, observations, span_logits=False)
         return _denoised_answers(
             self.model,
             conditioning,
             settings.schedule,
-            self.generator,
+            self._generators(keys, "flow_noise"),
             latent_shape=self.latent_shape,
-            batch=self.max_batch,
             answered=len(payloads),
         )

@@ -14,6 +14,7 @@ from transformers.models.gemma4.modeling_gemma4 import Gemma4TextModel
 from transformers.models.siglip.modeling_siglip import SiglipVisionModel
 from transformers.utils import ModelOutput
 
+from halo.robotics.policies.distributions.row_draws import RowGenerators
 from halo.robotics.policies.gem4.action_distribution import StateIndependentGaussian
 from halo.robotics.policies.gem4.action_head import Gem4ActionHead, Gem4HeadBlock
 from halo.robotics.policies.gem4.config import Gem4Config
@@ -132,7 +133,7 @@ class Gem4Policy(PreTrainedModel):
         actions: torch.Tensor | None = None,
         action_mask: torch.Tensor | None = None,
         sample: bool = False,
-        generator: torch.Generator | None = None,
+        generator: RowGenerators = None,
         perturb_head_input: bool = True,
         use_cache: bool = False,
     ) -> Gem4PolicyOutput:
@@ -140,8 +141,9 @@ class Gem4Policy(PreTrainedModel):
         ``[B, prompt_max_len]``, right-padded; ``proprio`` is ``[B, proprio_dim]`` and ``actions``
         ``[B, T, total_action_dim]``, both normalized; ``wrist_mask`` (default all True) zeroes a missing wrist view and
         ``action_mask`` ``[B, T]`` (default all True) drops steps from the loss. ``sample`` draws actions from the
-        Gaussian; the mean is returned either way. ``perturb_head_input=False`` drops the train-time noise on the
-        action head's input, so a training forward scores a recorded sample as the inference forward drew it."""
+        Gaussian with ``generator``, one generator across the batch or one per row; the mean is returned either way.
+        ``perturb_head_input=False`` drops the train-time noise on the action head's input, so a training forward
+        scores a recorded sample as the inference forward drew it."""
         sequence = self.encode_sequence(
             scene_image,
             wrist_image,

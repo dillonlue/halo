@@ -6,6 +6,8 @@ import math
 import torch
 from torch import nn
 
+from halo.robotics.policies.distributions.row_draws import RowGenerators, draw_normal
+
 _HALF_LOG_TWO_PI = 0.5 * math.log(2 * math.pi)
 
 
@@ -46,13 +48,12 @@ class StateIndependentGaussian(nn.Module):
             return log_std
         return log_std.clamp(math.log(self.std_bounds[0]), math.log(self.std_bounds[1]))
 
-    def sample(
-        self, mean: torch.Tensor, generator: torch.Generator | None = None
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+    def sample(self, mean: torch.Tensor, generator: RowGenerators = None) -> tuple[torch.Tensor, torch.Tensor]:
         """Actions drawn around ``mean`` (fp32, detached: a draw is data) and their per-element log-densities, which
-        carry the gradient to ``mean`` and ``log_std`` that a policy-gradient update needs."""
+        carry the gradient to ``mean`` and ``log_std`` that a policy-gradient update needs. ``generator`` draws the
+        noise, one generator across the batch or one per row (:func:`draw_normal`)."""
         mean = mean.float()
-        noise = torch.randn(mean.shape, generator=generator, device=mean.device, dtype=torch.float32)
+        noise = draw_normal(mean.shape, generator, device=mean.device)
         # Left in the graph, the draw would cancel the mean out of its own log-density, whose gradient then vanishes.
         actions = (mean + noise * self.effective_log_std().exp()).detach()
         return actions, self.log_prob(mean, actions)

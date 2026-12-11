@@ -54,7 +54,7 @@ class _LabelWorker(PolicyWorkerBase):
             [render_tool_command_ids(processor, command, chat_template_kwargs=kwargs) for command in commands]
         )
 
-    def act_batch(self, payloads, sampling):
+    def act_batch(self, payloads, sampling, keys=None):
         spans = [next(self.spans) for _ in payloads]
         return [{"span_ids": list(span), "token_logprobs": [0.0] * len(span)} for span in spans]
 

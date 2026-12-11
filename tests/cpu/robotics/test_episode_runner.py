@@ -51,7 +51,7 @@ class ScriptedWorker(PolicyWorkerBase):
         self.garbage_at = garbage_at
         self.batch_sizes = []
 
-    def act_batch(self, payloads, sampling):
+    def act_batch(self, payloads, sampling, keys=None):
         self.batch_sizes.append(len(payloads))
         return [{"garbage": p["step"] == self.garbage_at} for p in payloads]
 
@@ -229,7 +229,7 @@ def test_a_forward_holds_one_key_and_a_held_back_decision_heads_the_next():
         def batch_key(self, payload, sampling):
             return payload["kind"]
 
-        def act_batch(self, payloads, sampling):
+        def act_batch(self, payloads, sampling, keys=None):
             forwards.append([payload["n"] for payload in payloads])
             return [{"echo": payload["n"]} for payload in payloads]
 
@@ -257,7 +257,7 @@ def test_a_cancelled_decision_leaves_the_worker_serving_the_others(forward_fails
     release = threading.Event()
 
     class BlockingWorker(PolicyWorkerBase):
-        def act_batch(self, payloads, sampling):
+        def act_batch(self, payloads, sampling, keys=None):
             release.wait(5)
             if forward_fails and any(p["n"] == 1 for p in payloads):
                 raise RuntimeError("forward failed")

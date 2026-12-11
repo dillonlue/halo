@@ -177,8 +177,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--seed",
         type=int,
         default=None,
-        help="seed of the first --task episode, later ones adding 1 (default 0), and of a flow policy's noise generator, "
-        "which needs its own per collection",
+        help="seed of the first --task episode, later ones adding 1 (default 0), and of a flow policy's noise: each "
+        "decision's draw follows from it and the decision's episode, rollout and index, so a rerun under one seed "
+        "repeats the collection",
     )
     parser.add_argument("--horizon", type=int, default=None, help="steps before an episode stops (with --task)")
     parser.add_argument("--image-size", type=int, default=256, help="square frame size (default 256, the datasets')")
@@ -523,8 +524,8 @@ def _reject_flow_flags(args: argparse.Namespace, specs: list[EpisodeSpec]) -> No
         return
     if args.seed is None:
         raise SystemExit(
-            f"--policy {args.policy} draws its noise from --seed; give each collection its own, since two collections "
-            "of one cohort under one seed draw from one noise stream"
+            f"--policy {args.policy} draws each decision's noise from --seed; give the seed an evaluation repeats under, "
+            "and each RL collection its own"
         )
     if args.policy != "smolvla" and args.revision is not None:
         raise SystemExit(

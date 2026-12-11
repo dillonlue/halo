@@ -147,6 +147,7 @@ train splits, cut where each command completes: 58 and 74 steps.
   - under `greedy` a drafted token stands when it is the encode's argmax, which replaces the first that is not, so a
     greedy span is the encode's slot-by-slot argmax.
 
+  A generator sequence gives each row its own stream for drafts, acceptance draws and replacement tokens.
   It encodes the frames once. A batch takes one draft and one encode when every drafted token stands. Each round with
   a rejection adds an encode, and a draft unless every redrawn row ended at its redrawn token. It holds the encode's
   fp32 span logits, 59 MB per row on Ministral 3 and 111 MB on Qwen3.5 at the 112-token bound, and their log-softmax

@@ -7,6 +7,7 @@ import dataclasses
 import functools
 import math
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -180,17 +181,23 @@ def command_span_ids(policy: CommandFlowExpertPolicy, command: ToolCommand) -> l
     return list(render_tool_command_ids(policy.adapter.processor, command, chat_template_kwargs=kwargs))
 
 
-def change_span_drafts(adapter: CommandConditioningAdapterBase, change: Callable[[SpanDraft], SpanDraft]) -> None:
+def change_span_drafts(adapter: CommandConditioningAdapterBase, change: Callable[[SpanDraft], SpanDraft]) -> ExitStack:
     """Has every step of ``adapter``'s cached decode, its prefill included, hand on ``change`` of its draft."""
+    restore = ExitStack()
     prefill, step = adapter.prefill_span_draft, adapter.step_span_draft
+    restore.callback(setattr, adapter, "prefill_span_draft", prefill)
+    restore.callback(setattr, adapter, "step_span_draft", step)
     adapter.prefill_span_draft = lambda *args, **kwargs: change(prefill(*args, **kwargs))
     adapter.step_span_draft = lambda *args, **kwargs: change(step(*args, **kwargs))
+    return restore
 
 
-def force_command_span(policy: CommandFlowExpertPolicy, span: list[int], temperature: float) -> None:
+def force_command_span(
+    policy: CommandFlowExpertPolicy, span: list[int], temperature: float, rows: list[int] | None = None
+) -> ExitStack:
     """Raises the logit of ``span[j]`` at span slot ``j`` of every forward that projects the span's logits and of every
     draft step that predicts slot ``j``, so a draw at ``temperature`` writes ``span`` with probability about ``1 -
-    exp(-20)`` per token, and leaves every other forward as it is."""
+    exp(-20)`` per token, in the requested rows. Close the returned stack to restore the policy."""
     head = policy.backbone.get_output_embeddings()
     slots, ids = torch.arange(len(span)), torch.tensor(span)
     raised = temperature * (math.log(head.out_features) + 20)
@@ -199,17 +206,23 @@ def force_command_span(policy: CommandFlowExpertPolicy, span: list[int], tempera
         if logits.shape[1] != policy.adapter.max_span_tokens:
             return logits
         logits = logits.clone()
-        logits[:, slots, ids] += raised
+        forced = torch.arange(logits.shape[0]) if rows is None else torch.tensor(rows, dtype=torch.long)
+        logits[forced[:, None], slots, ids] += raised
         return logits
 
     def raise_draft(draft: SpanDraft) -> SpanDraft:
-        rows = ((draft.slots >= 0) & (draft.slots < len(span))).nonzero().flatten()
+        forced = (
+            torch.arange(len(draft.slots), device=draft.slots.device) if rows is None else draft.slots.new_tensor(rows)
+        )
+        slots = draft.slots[forced]
+        forced = forced[(slots >= 0) & (slots < len(span))]
         logits = draft.logits.clone()
-        logits[rows, ids.to(rows.device)[draft.slots[rows]]] += raised
+        logits[forced, ids.to(forced.device)[draft.slots[forced]]] += raised
         return dataclasses.replace(draft, logits=logits)
 
-    head.register_forward_hook(raise_span)
-    change_span_drafts(policy.adapter, raise_draft)
+    restore = change_span_drafts(policy.adapter, raise_draft)
+    restore.callback(head.register_forward_hook(raise_span).remove)
+    return restore
 
 
 def build_forced_span_loader(loader, command: ToolCommand = MOVE_TO):

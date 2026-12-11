@@ -280,7 +280,7 @@ def load_smolvla_libero_policy(
     """SmolVLA on native LIBERO: the release by its Hub id or directory, or a saved policy, at its stored dtypes. The
     policy records each decision's path in ``tensors`` with the fingerprints of the files it loaded. The worker runs
     every forward on ``max_batch`` rows, which each rollout records with the rest of :func:`smolvla_numerics`, and
-    draws its noise from ``seed``."""
+    seeds each decision's noise from ``seed`` and the decision's key."""
     smolvla, checkpoint = load_smolvla_checkpoint(model, revision=revision, device=device)
     policy = build_smolvla_libero_policy(model, smolvla, checkpoint, images, tensors)
     worker = FlowModelWorker(
@@ -309,8 +309,8 @@ def load_libero_flow_expert(
     """A saved flow expert of any LIBERO flow family on native LIBERO, from the directory its family saved it to and
     over the backbone its record names. The binding records each decision's path in ``tensors`` with the fingerprints
     of the files it loaded. The worker builds every forward's inputs as the family's training collator does, on
-    ``max_batch`` rows, which each rollout records with the rest of the family's numerics, and draws its noise from
-    ``seed``."""
+    ``max_batch`` rows, which each rollout records with the rest of the family's numerics, and seeds each decision's
+    noise from ``seed`` and the decision's key."""
     family = resolve_libero_flow_family(expert)
     if is_command_flow_family(family):
         raise ValueError(
@@ -346,8 +346,8 @@ def load_libero_command_flow_expert(
     its record names. The binding records each decision's span and path, the path in ``tensors``, with the
     fingerprints of the files it loaded. The worker builds every forward's inputs as the family's training collator
     does, on ``max_batch`` rows, which each rollout records with the rest of the family's numerics, reads each span in
-    the family's tool-call syntax and draws its tokens and noise from ``seed``. Raises for an expert of a family whose
-    decisions sample no command."""
+    the family's tool-call syntax and seeds each decision's tokens and noise from ``seed`` and the decision's key.
+    Raises for an expert of a family whose decisions sample no command."""
     family = resolve_libero_flow_family(expert)
     if not is_command_flow_family(family):
         raise ValueError(

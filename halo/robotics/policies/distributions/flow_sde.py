@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import torch
 
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.policies.distributions.row_draws import RowGenerators, draw_normal
 
 VelocityFn = Callable[[torch.Tensor, torch.Tensor], torch.Tensor]
 
@@ -182,11 +183,12 @@ def sample_flow_trace(
     velocity_fn: VelocityFn,
     schedule: FlowSdeSchedule,
     initial_noise: torch.Tensor,
-    generator: torch.Generator | None = None,
+    generator: RowGenerators = None,
 ) -> FlowSdeTrace:
     """Denoises ``initial_noise [B, *latent]`` through every step of ``schedule`` without gradient and returns the
     trace. ``velocity_fn(x [B, *latent], tau [B])`` is the only model coupling; ``generator`` draws the transition
-    noise. Every step of a nonzero schedule is stochastic and records its log-density."""
+    noise, one generator across the batch or one per row (:func:`draw_normal`). Every step of a nonzero schedule is
+    stochastic and records its log-density."""
     stochastic = schedule.kind != "zero"
     x = initial_noise.detach().float()
     states, log_densities = [x], []
@@ -194,8 +196,7 @@ def sample_flow_trace(
         for tau, diffusion in zip(schedule.start_times, schedule.diffusion_scales, strict=True):
             mean, std = transition_moments(x, _step_velocity(velocity_fn, x, tau), tau, schedule.step_size, diffusion)
             if stochastic:
-                noise = torch.randn(mean.shape, generator=generator, dtype=torch.float32, device=mean.device)
-                x = mean + std * noise
+                x = mean + std * draw_normal(mean.shape, generator, device=mean.device)
                 log_densities.append(transition_log_density(x, mean, std))
             else:
                 x = mean

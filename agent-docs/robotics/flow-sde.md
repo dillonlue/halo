@@ -86,7 +86,10 @@ returns a frozen `FlowSdeTrace`:
 
 `velocity_fn(x [B, *latent], tau [B]) -> v` is the only model coupling. The caller owns the conditioning and calls the
 model through its wrapped forward. It receives a copy of each state, so writing into its input changes neither the
-trace nor the caller's noise. `generator` draws the transition noise, and the caller draws `initial_noise`.
+trace nor the caller's noise. `generator` draws the transition noise, and the caller draws `initial_noise`. One
+generator draws across the batch; a list of generators, one per row, draws each row from its own
+(`halo/robotics/policies/distributions/row_draws.py`), as the rollout workers do
+([Decision draws](rollouts.md#decision-draws)).
 The trace refuses a non-fp32 or attached tensor, mismatched shapes, and densities under zero diffusion or none under
 nonzero diffusion.
 

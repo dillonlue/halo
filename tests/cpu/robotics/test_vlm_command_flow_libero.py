@@ -51,7 +51,7 @@ from halo.robotics.rollouts.policy_workers import (
 from halo.robotics.schema import FeedbackEvent, PolicyFingerprints, RobotObservation
 from tests.common.flow_expert_backbone import tiny_flow_expert_config
 from tests.common.repo import load_script_module
-from tests.common.robot_episodes import digest_of
+from tests.common.robot_episodes import build_decision_keys, digest_of
 from tests.common.simulator_servers import LIBERO, LIBERO_FAKE
 from tests.common.tiny_vlm_backbones import (
     MOVE_TO,
@@ -210,15 +210,19 @@ def test_the_worker_fills_each_forward_with_one_kind_and_a_packed_span_scores_as
     )
     kinds = []
     act_batch = worker.act_batch
-    worker.act_batch = lambda rows, sampling: kinds.append([row["span_ids"] is None for row in rows]) or act_batch(
-        rows, sampling
-    )
+    worker.act_batch = lambda rows, sampling, keys: kinds.append(
+        [row["span_ids"] is None for row in rows]
+    ) or act_batch(rows, sampling, keys)
     sampling = build_command_flow_sampling(SDE, temperature=TEMPERATURE, max_tokens=policy.adapter.max_span_tokens)
     queued = [payloads[True][0], payloads[False][0], payloads[True][1], payloads[False][1]]
 
+    keys = build_decision_keys(len(queued))
+
     async def run():
         try:
-            return await asyncio.gather(*(worker.act(payload, sampling) for payload in queued))
+            return await asyncio.gather(
+                *(worker.act(payload, sampling, key) for payload, key in zip(queued, keys, strict=True))
+            )
         finally:
             await worker.close()
 
@@ -228,8 +232,8 @@ def test_the_worker_fills_each_forward_with_one_kind_and_a_packed_span_scores_as
     sample_span = policy.sample_span
     policy.sample_span = lambda *args, **kwargs: drawn.append(sample_span(*args, **kwargs)) or drawn[-1]
     try:
-        for payload, packed in zip(payloads[True], answers[::2], strict=True):
-            [alone] = act_batch([payload], sampling)
+        for payload, packed, key in zip(payloads[True], answers[::2], keys[::2], strict=True):
+            [alone] = act_batch([payload], sampling, [key])
             assert packed["span_ids"] == alone["span_ids"] == command_span_ids(policy, MOVE_TO)
             assert packed["span_log_probs"] == alone["span_log_probs"]
             assert drawn[-1].observations["span_lengths"].tolist() == [len(alone["span_ids"]), 0]
@@ -357,7 +361,9 @@ def test_the_worker_refuses_a_span_bound_past_the_adapter_s(tmp_path):
     }
     bound = LIBERO_TOOL_COMMAND_MAX_TOKENS + 1
     with pytest.raises(ValueError, match=f"draws at most the adapter's max_span_tokens 112 .* got max_tokens {bound}"):
-        worker.act_batch([payload], build_command_flow_sampling(SDE, temperature=1.0, max_tokens=bound))
+        worker.act_batch(
+            [payload], build_command_flow_sampling(SDE, temperature=1.0, max_tokens=bound), build_decision_keys(1)
+        )
 
 
 def _state(y: float = 0.0, *, gap: float = 0.04, rotation: Rotation = START_ROTATION) -> dict:

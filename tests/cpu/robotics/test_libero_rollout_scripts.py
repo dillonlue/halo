@@ -109,7 +109,7 @@ def test_collect_rollouts_seeds_smolvla_s_noise_with_seed(monkeypatch, tmp_path)
         policy_class = COLLECT._resolve_policy_class(args, COLLECT._resolve_backend(args, None))
         sampling = COLLECT._rollout_settings(args, None).sampling
         _, worker = COLLECT._policy(args, policy_class, TrajectoryStore(args.store), sampling)
-        assert worker.generator.initial_seed() == seed
+        assert worker.resolve_draw_seed(sampling) == seed
 
 
 def test_a_schedule_without_steps_takes_the_policy_s_native_step_count(tmp_path):
@@ -155,7 +155,7 @@ _SMOLVLA = (
         (("--policy", "smolvla", "--executed-steps", "1", "--seed", "0"), "samples under --flow-schedule; give it"),
         (("--policy", "smolvla", "--executed-steps", "1", "--flow-scale", "0.4"), "give it too"),
         (("--policy", "smolvla", "--flow-schedule", "sqrt_tau", "--flow-steps", "4"), "give them"),
-        (_SMOLVLA[:-2], "give each collection its own"),
+        (_SMOLVLA[:-2], "draws each decision's noise from --seed"),
         (("--policy", "gem4", "--flow-schedule", "sqrt_tau", "--scene-split", "target"), "give --policy one of"),
     ],
 )

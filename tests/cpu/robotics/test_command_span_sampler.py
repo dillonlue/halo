@@ -147,6 +147,29 @@ def test_padding_rows_draw_no_token_and_the_drawn_rows_draw_as_alone(policy):
         policy.sample_span(observations, temperature=1.0, drawn_rows=9)
 
 
+def test_row_streams_reproduce_rejected_drafts_after_permuting_the_batch(policy, monkeypatch):
+    observations = tiny_command_observations(policy.adapter, list(range(1, 5)))
+    encodes = []
+    encode = policy.adapter.encode
+    monkeypatch.setattr(policy.adapter, "encode", lambda *a, **k: encodes.append(None) or encode(*a, **k))
+
+    def sample(order):
+        streams = [torch.Generator().manual_seed(i) for i in order]
+        rows = {name: x[order] for name, x in observations.items()}
+        result = policy.sample_span(rows, temperature=1.0, generator=streams)
+        return {
+            key: (span, streams[i].get_state())
+            for i, (key, span) in enumerate(zip(order, _spans_of(result.observations), strict=True))
+        }
+
+    expected = sample([0, 1, 2, 3])
+    assert len(encodes) > 1, "the biased draft should exercise rejection and redraw"
+    actual = sample([3, 0, 2, 1])
+    for key, (span, state) in expected.items():
+        assert actual[key][0] == span
+        assert torch.equal(actual[key][1], state)
+
+
 def test_a_greedy_span_is_the_encode_s_argmax_however_far_the_draft_errs(policy):
     """Each greedy slot takes the encode's likeliest token after the slots before it, as a slot-by-slot argmax over
     encodes does, where the draft's likeliest is another id."""

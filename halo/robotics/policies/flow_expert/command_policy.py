@@ -4,13 +4,14 @@ draft verified by one encode of the whole decision at one shape, so each token i
 its recorded log-probability is the one a re-encode gives."""
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
 from torch import nn
 
+from halo.robotics.policies.distributions.row_draws import RowGenerators, draw_categorical
 from halo.robotics.policies.flow_expert.conditioning import (
     SPAN_LENGTHS_INPUT,
     CommandConditioningAdapterBase,
@@ -57,12 +58,12 @@ def _probabilities(log_probs: torch.Tensor) -> torch.Tensor:
     return probabilities / probabilities.sum(dim=-1, keepdim=True)
 
 
-def _draw(log_probs: torch.Tensor, generator: torch.Generator | None, greedy: bool) -> torch.Tensor:
+def _draw(log_probs: torch.Tensor, generator: RowGenerators, greedy: bool) -> torch.Tensor:
     """One token per row of ``log_probs [R, V]``: drawn from :func:`_probabilities` with ``generator``, or the most
     likely under ``greedy``."""
     if greedy:
         return log_probs.argmax(dim=-1)
-    return torch.multinomial(_probabilities(log_probs), 1, generator=generator).squeeze(1)
+    return draw_categorical(_probabilities(log_probs), generator)
 
 
 def _find_rejection(
@@ -151,7 +152,7 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
         observations: Mapping[str, torch.Tensor],
         *,
         temperature: float,
-        generator: torch.Generator | None = None,
+        generator: RowGenerators = None,
         max_tokens: int | None = None,
         greedy: bool = False,
         drawn_rows: int | None = None,
@@ -160,7 +161,8 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
         each holding an empty span, from the backbone's softmax over the adapter's ``span_vocabulary`` at
         ``temperature``, until the row draws the adapter's terminator or ``max_tokens`` tokens, the adapter's
         ``max_span_tokens`` unless given; the rows after ``drawn_rows`` pad the batch, keep their empty spans and draw
-        nothing. The frames are encoded once.
+        nothing. A sequence of generators supplies one stream per row for drafting, verifying and resampling.
+        The frames are encoded once.
 
         The draw is speculative and exact. The adapter's cached decode drafts each span, one encode of the whole
         batch at its shape verifies the drafts, and :func:`_find_rejection` keeps each row's tokens up to the first
@@ -193,6 +195,8 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
                 f"CommandFlowExpertPolicy.sample_span draws the spans of 1 to all {rows} rows, got drawn_rows "
                 f"{drawn_rows!r}"
             )
+        if isinstance(generator, Sequence) and len(generator) != rows:
+            raise ValueError(f"one span generator per row expected {rows} generators, got {len(generator)}")
         frames = adapter.encode_frames(self.backbone, observations)
         drawing = torch.arange(rows, device=device) < drawn
         span_ids = torch.zeros(rows, adapter.max_span_tokens, dtype=torch.long, device=device)
@@ -220,7 +224,7 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
                     drafted[row, start:end],
                     draft_log_probs[row, start:end],
                     log_probs[row, start:end],
-                    generator,
+                    generator[row] if isinstance(generator, Sequence) else generator,
                     greedy,
                 )
                 if rejection is None:
@@ -251,7 +255,7 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
         *,
         temperature: float,
         bound: int,
-        generator: torch.Generator | None,
+        generator: RowGenerators,
         greedy: bool,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Each ``unfinished`` row's span, its first ``span_lengths`` tokens of ``span_ids`` kept, drafted on through
@@ -271,7 +275,8 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
             if ready.numel():
                 slots = lengths[ready]
                 step = tempered_log_softmax(draft.logits[ready], temperature)
-                tokens = _draw(step, generator, greedy)
+                sources = [generator[row] for row in ready.tolist()] if isinstance(generator, Sequence) else generator
+                tokens = _draw(step, sources, greedy)
                 ids[ready, slots], draft_log_probs[ready, slots] = tokens, step
                 lengths[ready] += 1
                 drafting[ready] = (tokens != adapter.span_terminator_id) & (lengths[ready] < bound)

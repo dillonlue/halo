@@ -13,6 +13,7 @@ from halo.robotics.datasets.robocasa_demonstrations import build_demonstration
 from halo.robotics.policies.gem4.robocasa import robocasa_bounds
 from halo.robotics.policies.gem4.robot_policy import Gem4RobotPolicy
 from halo.robotics.policies.policy_base import DecisionContext
+from halo.robotics.rollouts.decision_draws import DecisionKey
 from halo.robotics.rollouts.policy_loading import demonstration_arrays, load_gem4_policy, write_gem4_bounds
 from halo.robotics.rollouts.policy_workers import Gem4ModelWorker
 from halo.robotics.schema import PolicyDecision, PolicyFingerprints, RobotTrajectory, RobotTransition, Termination
@@ -86,7 +87,8 @@ def record_gem4_rollouts(
                 sampling = {"temperature": 1.0, "seed": seed + 1000 * group + 100 * member + index}
                 if action_std is not None:
                     sampling["action_std"] = action_std
-                raw = worker.act_batch([prepared.payload], sampling)[0]
+                key = DecisionKey(episode.episode_id, member, index)
+                raw = worker.act_batch([prepared.payload], sampling, [key])[0]
                 output = policy.interpret(prepared, raw, policy_version=worker.policy_version, sampling=sampling)
                 executed = min(chunk, steps - start)
                 decisions.append(

@@ -52,6 +52,7 @@ from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.rl.flow_evaluation import evaluate_flow_rows
 from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_update_rows
 from halo.robotics.rl.rollout_groups import group_rollouts
+from halo.robotics.rollouts.decision_draws import build_decision_generators
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_loading import load_libero_flow_expert
 from halo.robotics.rollouts.policy_workers import FlowModelWorker, build_flow_sampling
@@ -68,6 +69,7 @@ from tests.common.gem4_policy import (
 )
 from tests.common.lerobot_libero import ingest_lerobot_libero
 from tests.common.repo import load_script_module
+from tests.common.robot_episodes import build_decision_keys
 from tests.common.simulator_servers import LIBERO
 from tests.common.tiny_models import word_level_tokenizer
 from tests.common.tiny_vlm_backbones import libero_payloads
@@ -150,7 +152,7 @@ def test_every_forward_holds_the_worker_s_batch(store):
         with_kwargs=True,
     )
     answers = _worker(policy, max_batch=5).act_batch(
-        libero_payloads(store.images, contexts), build_flow_sampling(ZERO)
+        libero_payloads(store.images, contexts), build_flow_sampling(ZERO), build_decision_keys(3)
     )
     assert len(answers) == 3
     assert seen[0] == {"input_ids": (5, policy.backbone.config.prompt_max_len)}
@@ -158,15 +160,15 @@ def test_every_forward_holds_the_worker_s_batch(store):
 
 
 def test_a_deterministic_decision_replays_the_euler_sampler_and_decodes_through_the_bounds(store, tmp_path):
-    """The worker's ``zero`` chunk equals a hand-written Euler loop from the noise its seed draws first, decoded
+    """The worker's ``zero`` chunk equals a hand-written Euler loop from the noise its seed and key draw first, decoded
     through the expert's action bounds; the binding records that path and the chunk unclipped, with its
     fingerprints."""
     policy = _frozen_policy()
     binding = _binding(policy, store, tmp_path)
     payloads = libero_payloads(store.images, [_context(store)])
     sampling = build_flow_sampling(ZERO)
-    answer = _worker(policy, seed=7, max_batch=1).act_batch(payloads, sampling)[0]
-    x = torch.randn((1, 8, 7), generator=torch.Generator().manual_seed(7))
+    answer = _worker(policy, seed=7, max_batch=1).act_batch(payloads, sampling, build_decision_keys(1))[0]
+    x = torch.randn((1, 8, 7), generator=build_decision_generators(7, build_decision_keys(1), "flow_noise", "cpu")[0])
     with torch.no_grad():
         conditioning = policy.encode_observation(build_gem4_flow_observations(policy.adapter, payloads, device="cpu"))
         for step in range(ZERO.num_steps):
@@ -277,8 +279,8 @@ def test_the_family_loads_a_saved_expert_over_the_release_its_record_names(monke
     assert binding.fingerprints == gem4_flow_libero_fingerprints(saved, record)
     payloads = libero_payloads(store.images, [_context(store)])
     sampling = build_flow_sampling(ZERO)
-    loaded = worker.act_batch(payloads, sampling)[0]
-    reference = _worker(policy, seed=5, max_batch=1).act_batch(payloads, sampling)[0]
+    loaded = worker.act_batch(payloads, sampling, build_decision_keys(1))[0]
+    reference = _worker(policy, seed=5, max_batch=1).act_batch(payloads, sampling, build_decision_keys(1))[0]
     assert np.array_equal(loaded["actions"], reference["actions"])
     assert worker.numerics == gem4_flow_numerics(worker.model, batch_size=1)
 

@@ -36,11 +36,13 @@ from halo.robotics.policies.vlm_conditioning.libero import (
 from halo.robotics.rl.flow_evaluation import evaluate_flow_rows
 from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_update_rows, read_flow_trace
 from halo.robotics.rl.rollout_groups import group_rollouts
+from halo.robotics.rollouts.decision_draws import build_decision_generators
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_workers import FlowModelWorker, build_flow_sampling
 from halo.robotics.schema import RobotObservation
 from tests.common.flow_expert_backbone import tiny_flow_expert_config
 from tests.common.repo import load_script_module
+from tests.common.robot_episodes import build_decision_keys
 from tests.common.simulator_servers import LIBERO, LIBERO_FAKE
 from tests.common.tiny_vlm_backbones import (
     LIBERO_ACTION_BOUNDS,
@@ -154,7 +156,7 @@ def test_every_forward_holds_the_worker_s_batch_at_the_token_budget(model_type, 
         with_kwargs=True,
     )
     answers = _worker(policy, max_batch=5).act_batch(
-        libero_payloads(store.images, contexts), build_flow_sampling(ZERO)
+        libero_payloads(store.images, contexts), build_flow_sampling(ZERO), build_decision_keys(3)
     )
     assert len(answers) == 3
     budget = LIBERO_FLOW_TOKEN_BUDGETS[model_type]
@@ -175,17 +177,17 @@ def _demonstration_state(seed: int) -> dict:
 def test_a_deterministic_decision_replays_the_euler_sampler_and_decodes_through_the_bounds(
     model_type, store, tmp_path
 ):
-    """The worker's ``zero`` chunk equals a hand-written Euler loop from the noise its seed draws first, decoded through
-    the action bounds; the binding records that path and the chunk unclipped, with the expert's fingerprints."""
+    """The worker's ``zero`` chunk equals a hand-written Euler loop from the noise its seed and key draw first, decoded
+    through the action bounds; the binding records that path and the chunk unclipped, with the expert's fingerprints."""
     policy = _frozen_policy(model_type)
     binding = _binding(policy, store, tmp_path / "expert")
     payloads = libero_payloads(
         store.images, [DecisionContext(INSTRUCTION, (_observation(store, _demonstration_state(1)),))]
     )
     sampling = build_flow_sampling(ZERO)
-    answer = _worker(policy, seed=7, max_batch=1).act_batch(payloads, sampling)[0]
+    answer = _worker(policy, seed=7, max_batch=1).act_batch(payloads, sampling, build_decision_keys(1))[0]
     latent = (1, policy.config.chunk_size, policy.config.action_dim)
-    x = torch.randn(latent, generator=torch.Generator().manual_seed(7))
+    x = torch.randn(latent, generator=build_decision_generators(7, build_decision_keys(1), "flow_noise", "cpu")[0])
     with torch.no_grad():
         conditioning = policy.encode_observation(
             build_libero_flow_observations(policy.adapter, payloads, device="cpu")

@@ -165,7 +165,7 @@ class CannedWorker(PolicyWorkerBase):
         super().__init__(policy_version=0)
         self.text, self.requests = text, []
 
-    def act_batch(self, payloads, sampling):
+    def act_batch(self, payloads, sampling, keys=None):
         self.requests += payloads
         return [{"text": self.text} for _ in payloads]
 
@@ -237,7 +237,7 @@ class TwoCorrectionsPolicy(RobotPolicyBase):
 
 
 class NullWorker(PolicyWorkerBase):
-    def act_batch(self, payloads, sampling):
+    def act_batch(self, payloads, sampling, keys=None):
         return [{} for _ in payloads]
 
 

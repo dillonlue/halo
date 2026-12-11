@@ -31,9 +31,11 @@ from halo.robotics.rl.flow_evaluation import evaluate_flow_rows
 from halo.robotics.rl.flow_update_rows import FlowUpdateCollator, flow_update_rows, read_flow_trace
 from halo.robotics.rl.recorded_likelihoods import recorded_numerics
 from halo.robotics.rl.rollout_groups import group_rollouts
+from halo.robotics.rollouts.decision_draws import DecisionKey
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_workers import FlowModelWorker, build_flow_sampling, resolve_flow_schedule
 from halo.robotics.schema import RobotObservation
+from tests.common.robot_episodes import build_decision_keys
 from tests.common.simulator_servers import LIBERO
 from tests.common.smolvla_policy import CharacterTokenizer, save_tiny_libero_smolvla, tiny_libero_smolvla_config
 
@@ -155,7 +157,7 @@ def test_deterministic_decisions_replay_lerobot_s_euler_sampler(smolvla, store, 
     binding = _binding(smolvla, store, tmp_path)
     payloads = _payloads(binding, store, (0, 1, 2))
     sampling = build_flow_sampling(ZERO)
-    answers = _worker(smolvla, max_batch=len(payloads)).act_batch(payloads, sampling)
+    answers = _worker(smolvla, max_batch=len(payloads)).act_batch(payloads, sampling, build_decision_keys(3))
     states = _stacked(answers, "flow_states")
     with torch.no_grad():
         conditioning = smolvla.encode_observation(_observations(smolvla)(payloads))
@@ -190,16 +192,21 @@ def _transition_noise(smolvla, payloads, states: torch.Tensor) -> torch.Tensor:
 
 def test_group_members_draw_independent_noise_and_a_seed_reproduces_it(smolvla, store, tmp_path):
     """Four members of one group at their shared start, in one batch: each records its own initial noise and its own
-    draw at every transition, a later batch draws afresh, and a worker seeded alike reproduces every path, log-density
-    and action bit for bit, while another seed draws other noise."""
+    draw at every transition. The same decisions drawn again, by this worker or a fresh one seeded alike, reproduce
+    every path, log-density and action bit for bit, while a later decision, another episode or another seed draws
+    other noise."""
     binding = _binding(smolvla, store, tmp_path)
     payloads = _payloads(binding, store, (5,)) * 4
     sampling = build_flow_sampling(SDE)
+    members = [DecisionKey("episode-5", member, 0) for member in range(4)]
     worker = _worker(smolvla, seed=7)
-    first, second = worker.act_batch(payloads, sampling), worker.act_batch(payloads, sampling)
-    replayed = _worker(smolvla, seed=7).act_batch(payloads, sampling)
-    for key in ("flow_states", "flow_log_densities", "actions"):
-        assert torch.equal(_stacked(first, key), _stacked(replayed, key)), key
+    first = worker.act_batch(payloads, sampling, members)
+    later = worker.act_batch(payloads, sampling, [DecisionKey("episode-5", member, 1) for member in range(4)])
+    again = worker.act_batch(payloads, sampling, members)
+    fresh = _worker(smolvla, seed=7).act_batch(payloads, sampling, members)
+    for replayed in (again, fresh):
+        for key in ("flow_states", "flow_log_densities", "actions"):
+            assert torch.equal(_stacked(first, key), _stacked(replayed, key)), key
     states = _stacked(first, "flow_states")
     draws = _transition_noise(smolvla, payloads, states)
     # Every member's initial noise and standardized transition draws, flattened: independent standard normals of 240
@@ -208,9 +215,11 @@ def test_group_members_draw_independent_noise_and_a_seed_reproduces_it(smolvla, 
     for i in range(4):
         for j in range(i + 1, 4):
             assert abs(torch.nn.functional.cosine_similarity(every[i], every[j], dim=0)) < 0.3, (i, j)
-    assert not torch.equal(_stacked(second, "flow_states")[:, 0], states[:, 0])
-    other_seed = _worker(smolvla, seed=8).act_batch(payloads, sampling)
-    assert not torch.equal(_stacked(other_seed, "flow_states")[:, 0], states[:, 0])
+    other_episode = worker.act_batch(payloads, sampling, [DecisionKey("episode-6", m, 0) for m in range(4)])
+    other_seed = _worker(smolvla, seed=8).act_batch(payloads, sampling, members)
+    for other in (later, other_episode, other_seed):
+        noise = _stacked(other, "flow_states")[:, 0]
+        assert not any(torch.equal(noise[row], states[row, 0]) for row in range(4))
     prepared = binding.prepare(DecisionContext(INSTRUCTION, (_observation(store, 5)[0],)))
     records = [binding.interpret(prepared, answer, policy_version=0, sampling=sampling).flow_trace for answer in first]
     assert len({record.states.digest for record in records}) == 4
@@ -297,14 +306,14 @@ def test_every_forward_holds_max_batch_rows_and_the_instruction_s_fixed_length(s
                 )
             ]
             seen.clear()
-            answers = worker.act_batch(payloads, build_flow_sampling(SDE))
+            answers = worker.act_batch(payloads, build_flow_sampling(SDE), build_decision_keys(count))
             assert len(answers) == count
             assert seen[0] == {"pixel_values": (4, 2, 3, SIZE, SIZE), "input_ids": (4, length)}
             assert [call["noisy_actions"][0] for call in seen[1:]] == [4] * SDE.num_steps
         built = _observations(smolvla)(payloads[:2])
         assert built["input_ids"].shape == (2, length) and built["attention_mask"].sum(dim=1).tolist() == [5, 17]
         with pytest.raises(ValueError, match="at most max_batch=4"):
-            worker.act_batch(payloads + payloads[:1], build_flow_sampling(SDE))
+            worker.act_batch(payloads + payloads[:1], build_flow_sampling(SDE), build_decision_keys(count + 1))
     finally:
         handle.remove()
 

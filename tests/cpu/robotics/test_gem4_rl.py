@@ -41,6 +41,7 @@ from halo.robotics.rl.recorded_likelihoods import (
     verify_behavior_policy,
 )
 from halo.robotics.rl.rollout_groups import group_rollouts
+from halo.robotics.rollouts.decision_draws import DecisionKey
 from halo.robotics.rollouts.policy_loading import load_gem4_policy
 from halo.robotics.rollouts.policy_workers import Gem4ModelWorker
 from halo.trainers.continuous_policy.behavior_snapshot import (
@@ -611,7 +612,7 @@ def test_a_sampling_worker_forward_holds_max_batch_rows_and_records_its_numerics
         lambda _module, _args, kwargs: rows_seen.append(len(kwargs["domain_id"])), with_kwargs=True
     )
     try:
-        sampled = worker.act_batch([prepared.payload], {"temperature": 1.0, "seed": 0})
+        sampled = worker.act_batch([prepared.payload], {"temperature": 1.0, "seed": 0}, [DecisionKey("episode", 0, 0)])
         mean = worker.act_batch([prepared.payload], {"temperature": 0.0})
     finally:
         handle.remove()
@@ -1416,9 +1417,27 @@ def test_the_gem4_worker_reads_temperature_as_its_mode_alone(recorded):
     prepared = prepare_recorded(policy, trajectory, trajectory.decisions[0])
     worker = Gem4ModelWorker(model, tokenizer, policy_version=VERSION)
     assert worker.act_batch([prepared.payload], {"temperature": 0.0})[0]["log_probs"] is None
-    assert worker.act_batch([prepared.payload], {"temperature": 1.0, "seed": 1})[0]["log_probs"] is not None
+    sampled = worker.act_batch([prepared.payload], {"temperature": 1.0, "seed": 1}, [DecisionKey("episode", 0, 0)])
+    assert sampled[0]["log_probs"] is not None
     with pytest.raises(ValueError, match="scale neither"):
         worker.act_batch([prepared.payload], {"temperature": 0.5})
+
+
+def test_a_seeded_gem4_decision_draws_alike_at_any_row(recorded):
+    """Under a sampling seed, a decision draws the same action noise alone, its padding repeating it, as at row 2
+    beside two others. Another seed draws other noise, and a seeded batch that names no decisions is refused."""
+    store, policy, model, tokenizer = recorded
+    payloads = [
+        prepare_recorded(policy, trajectory, trajectory.decisions[0]).payload for trajectory in list(store)[:3]
+    ]
+    keys = [DecisionKey(f"episode-{index}", 0, 0) for index in range(3)]
+    worker = Gem4ModelWorker(model, tokenizer, policy_version=VERSION, max_batch=BATCH)
+    sampling = {"temperature": 1.0, "seed": 5}
+    alone = worker.act_batch(payloads[2:], sampling, keys[2:])[0]
+    assert worker.act_batch(payloads, sampling, keys)[2] == alone
+    assert worker.act_batch(payloads[2:], {**sampling, "seed": 6}, keys[2:])[0]["actions"] != alone["actions"]
+    with pytest.raises(ValueError, match="names none"):
+        worker.act_batch(payloads, sampling)
 
 
 def _collect_argv(tmp_path, *extra) -> list[str]:

@@ -1,6 +1,6 @@
 """Small valid robot episodes for tests: a 4-D action spec, frames from a seeded generator, and a policy rollout or
-demonstration built on them, every frame stored where the trajectory store expects it, and flow-matching outputs whose
-denoising paths are stored the same way, alone or beside a sampled command."""
+demonstration built on them, every frame stored where the trajectory store expects it, flow-matching outputs whose
+denoising paths are stored the same way, alone or beside a sampled command, and the keys of a rollout's decisions."""
 
 import dataclasses
 import hashlib
@@ -9,6 +9,7 @@ import numpy as np
 
 from halo.robotics.artifacts import ImageStore, TensorStore
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeKind, FlowSdeSchedule
+from halo.robotics.rollouts.decision_draws import DecisionKey
 from halo.robotics.schema import (
     ActionComponent,
     ActionSpec,
@@ -65,6 +66,11 @@ def build_stored_observation(store: ImageStore, step: int, rng: np.random.Genera
 
 def digest_of(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def build_decision_keys(count: int, *, episode_id: str = "episode", rollout_index: int = 0) -> list[DecisionKey]:
+    """The keys of a rollout's first ``count`` decisions."""
+    return [DecisionKey(episode_id, rollout_index, index) for index in range(count)]
 
 
 def build_policy_rollout(

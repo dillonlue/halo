@@ -113,9 +113,11 @@ python scripts/robocasa/report_evaluation.py --cohort robocasa-1.0.1-selected-di
 LIBERO's cameras and scene ids (`suite`, `task_id`, `init_state_id`), each suite's horizon, and the start digest
 each init state reaches before its settle steps. A seed is an init state's index. `--flow-schedule`, `--flow-scale`
 and `--flow-steps` freeze a flow policy's sampler in place of `--temperature`, so runs on different samplers are
-different cohorts. A flow schedule freezes an explicit `--flow-steps` and `--executed-steps`, since no policy is loaded
-to give them, and `build_cohort.py` refuses one on RoboCasa, where no flow policy acts. Three cohorts hold the episodes
-of lerobot's own evaluation of SmolVLA's release and a grouped subset of them:
+different cohorts. A run's `--seed` fixes each decision's noise, so two policies run on one cohort under one seed are
+compared on paired noise ([Decision draws](rollouts.md#decision-draws)). A flow schedule freezes an explicit
+`--flow-steps` and `--executed-steps`, since no policy is loaded to give them, and `build_cohort.py` refuses one on
+RoboCasa, where no flow policy acts. Three cohorts hold the episodes of lerobot's own evaluation of SmolVLA's release
+and a grouped subset of them:
 
 ```bash
 TASKS=pick_up_the_alphabet_soup_and_place_it_in_the_basket,...,pick_up_the_orange_juice_and_place_it_in_the_basket
