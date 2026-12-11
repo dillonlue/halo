@@ -26,6 +26,7 @@ from halo.robotics.policies.policy_base import DecisionContext
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS
 from halo.robotics.policies.vlm_conditioning.adapter import VlmConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.checkpoints import save_vlm_flow_expert
+from halo.robotics.policies.vlm_conditioning.command_libero import resolve_command_feature_scales
 from halo.robotics.policies.vlm_conditioning.commands import CommandConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
 from halo.robotics.policies.vlm_conditioning.libero import (
@@ -33,7 +34,7 @@ from halo.robotics.policies.vlm_conditioning.libero import (
     LIBERO_FLOW_TOKEN_BUDGETS,
 )
 from halo.robotics.schema import RobotObservation
-from tests.common.flow_expert_backbone import tiny_flow_expert_config
+from tests.common.flow_expert_backbone import draw_command_projection, tiny_flow_expert_config
 from tests.common.models import MINISTRAL_3_3B, NESO_4B, PINNED_REVISIONS
 from tests.common.tokenizers import load_cached_config, load_cached_processor
 
@@ -153,10 +154,14 @@ def save_tiny_vlm_flow_expert(root: Path, model_type: str = "qwen3_5") -> Path:
 def save_tiny_command_flow_expert(root: Path, model_type: str = "qwen3_5", **expert) -> Path:
     """A tiny command flow expert over the frozen fp32 backbone :func:`save_tiny_vlm_backbone` saves in
     ``root/backbone``, as the ``vlm_command`` family builds one: ``LIBERO_ROBOT_TOOLS`` listed, a feedback line, the
-    LIBERO span bound and the family's command budget; ``expert`` sets the expert config's fields. Saved by its
-    family's record into ``root/expert`` with the backbone named by its directory."""
+    LIBERO span bound and the family's command budget; ``expert`` sets the expert config's fields. An expert that reads
+    command features has its projection's output layer drawn, as training would move it. Saved by its family's record
+    into ``root/expert`` with the backbone named by its directory."""
     backbone_dir, expert_dir = save_tiny_vlm_backbone(root / "backbone", model_type), root / "expert"
     backbone = tiny_vlm_backbone(model_type)
+    config = tiny_flow_expert_config(
+        CommandFlowExpertConfig, **{"chunk_size": 4, "action_dim": LIBERO_ACTION_DIM, **expert}
+    )
     adapter = CommandConditioningAdapter(
         backbone.config,
         AutoProcessor.from_pretrained(backbone_dir),
@@ -165,11 +170,11 @@ def save_tiny_command_flow_expert(root: Path, model_type: str = "qwen3_5", **exp
         action_bounds=LIBERO_ACTION_BOUNDS,
         tools=LIBERO_ROBOT_TOOLS,
         show_feedback=True,
-    )
-    config = tiny_flow_expert_config(
-        CommandFlowExpertConfig, **{"chunk_size": 4, "action_dim": LIBERO_ACTION_DIM, **expert}
+        command_feature_scales=resolve_command_feature_scales(config),
     )
     policy = CommandFlowExpertPolicy(config, backbone, adapter)
+    if config.command_features:
+        draw_command_projection(policy)
     policy.backbone.requires_grad_(False)
     return save_vlm_flow_expert(policy, expert_dir, backbone_name=str(backbone_dir), backbone_revision=None)
 
@@ -278,14 +283,20 @@ def tiny_command_flow_policy(
     model_type: str, seed: int = 0, max_span_tokens: int = TINY_SPAN_TOKENS, **expert
 ) -> CommandFlowExpertPolicy:
     """A command flow policy over :func:`tiny_vlm_backbone` and :func:`tiny_command_adapter`, its spans at most
-    ``max_span_tokens``, with a tiny expert over LIBERO's 7-D actions, drawn from ``seed``."""
+    ``max_span_tokens``, with a tiny expert over LIBERO's 7-D actions, drawn from ``seed``; an expert that reads command
+    features gets the adapter that hands them, at the vlm_command family's scales."""
     backbone = tiny_vlm_backbone(model_type, seed)
     config = tiny_flow_expert_config(
         CommandFlowExpertConfig, **{"chunk_size": 4, "action_dim": LIBERO_ACTION_DIM, **expert}
     )
     with torch.random.fork_rng():
         torch.manual_seed(seed)
-        adapter = tiny_command_adapter(model_type, backbone, max_span_tokens=max_span_tokens)
+        adapter = tiny_command_adapter(
+            model_type,
+            backbone,
+            max_span_tokens=max_span_tokens,
+            command_feature_scales=resolve_command_feature_scales(config),
+        )
         return CommandFlowExpertPolicy(config, backbone, adapter)
 
 

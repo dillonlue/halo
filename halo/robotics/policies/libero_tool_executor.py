@@ -72,6 +72,13 @@ def reject_unexecutable_command(command: ToolCommand) -> None:
         )
 
 
+def resolve_gripper_command(command: ToolCommand) -> float:
+    """LIBERO's gripper command a ``set_gripper`` names: +1 closing, -1 opening. Raises on another tool."""
+    if command.name != "set_gripper":
+        raise ValueError(f"resolve_gripper_command reads a set_gripper, got {command.name}")
+    return 1.0 if command.arguments["gripper"] == "close" else -1.0
+
+
 def resolve_move_by_target(command: ToolCommand, entry: EndEffectorPose) -> EndEffectorPose:
     """Where ``move_by`` ends from ``entry``: the position plus ``eef_position_delta`` and the orientation turned in the
     world frame by :func:`resolve_tool_turn`, as Neso's executor turns it. Raises on another tool."""
@@ -142,7 +149,7 @@ class ToolCommandExecution(StepControllerBase):
         self.outcome: ToolCommandOutcome | None = None
         self._gaps: list[float] = []
         if command.name == "set_gripper":
-            self.gripper_command = 1.0 if command.arguments["gripper"] == "close" else -1.0
+            self.gripper_command = resolve_gripper_command(command)
             self.target = self.entry
             self._reference_steps = 0
             return

@@ -167,13 +167,16 @@ of a joint GRPO store in batches of four:
 own observation and holds no token of its own. As with prompts alone, a row's features and span logits encode alike
 alone and batched, and bit for bit alike in every slot of one batch shape.
 
-`to_json_dict` adds the tools, `show_feedback`, `max_span_tokens` and the terminator to the record, and its rendered
-probe includes the tools and the feedback line. The tools are JSON text: Ministral 3's template writes the schema
-with `tojson`, in its keys' own order, which a record stored with sorted keys would lose. The policy over this adapter, its loss and its span sampler are in
-[Flow-matching action expert](flow-expert.md#command-spans). `tests/cpu/robotics/test_vlm_command_conditioning.py`
-holds both. On each tiny tower it also checks the draft's logits against the encode's at every slot of three prompts
-of unequal length. A draft rejected at every token is redrawn one token per encode, and greedy spans sample alike
-packed four to a forward or padded alone.
+Given `command_feature_scales`, the [command features'](#command-features) scales, the adapter hands the expert each
+decision's command as numbers: its `command_feature_dim` is their width, its observations carry them under
+`command_features`, and `encode` passes them into the conditioning as given. Without it the adapter takes no such
+entry.
+
+`to_json_dict` adds the tools, `show_feedback`, `max_span_tokens`, the terminator and, with command features, their
+layout version and scales to the record, and its rendered probe includes the tools and the feedback line. The tools are
+JSON text: Ministral 3's template writes the schema with `tojson`, in its keys' own order, which a record stored with
+sorted keys would lose. The policy over this adapter, its loss and its span sampler are in [Flow-matching action
+expert](flow-expert.md#command-spans).
 
 ## Saving and loading
 
@@ -209,7 +212,10 @@ once. The directory loads as a model by itself. The record then holds:
 An expert over a frozen backbone writes no `backbone/` and none of these entries.
 
 The record's `format` is its adapter's `record_format`: `halo-vlm-flow-expert/3` for `VlmConditioningAdapter`, and
-`halo-vlm-command-flow/1` for a `CommandConditioningAdapter`, whose `to_json_dict` adds the command interface.
+`halo-vlm-command-flow/1` for a `CommandConditioningAdapter`, whose `to_json_dict` adds the command interface. A
+command record holds `command_features` only when its expert reads them; one without the entry, as every record
+written before the entry existed, loads an adapter that hands none and an expert without a command projection, and one
+of another layout version is refused.
 
 `load_vlm_flow_expert(directory, backbone, processor, adapter_class=..., policy_class=...)` rebuilds the adapter from
 the record with the adapter class's `from_record`, and the expert and value head at their saved dtype in a
@@ -254,7 +260,11 @@ and the feedback line, and pads every decision to the family's `COMMAND_FLOW_TOK
   every family's SFT policy is.
 - `load_warm_start_expert(policy, init_expert)` loads every weight outside the backbone from a `vlm` or `vlm_command`
   expert. It refuses, naming the keys, an expert over other backbone weights, another model type, read layer or width,
-  other state or action bounds, or other expert sizes.
+  other state or action bounds, or other expert sizes. A policy that reads command features keeps its command
+  projection as built, at zero output, when the expert read none, and otherwise needs the expert's feature scales; a
+  policy that reads none refuses an expert that did.
+- `resolve_command_feature_scales(config)` gives the adapter's command features from the expert config: none unless
+  it sets `command_features`, else the elapsed steps over its `max_command_steps` at the default scales.
 - `save_expert` and `save_updated_expert` save as the `vlm` family does, the backbone with the expert once it trained,
   into the command record. `save_updated_expert` also takes as its parent the `vlm` expert the policy warm-started
   from, when the backbone trained: a full-scope SFT saves an update of that expert ([Training](#training)).
@@ -270,8 +280,14 @@ carries the command in force:
 - A motor decision's payload carries the planning decision's span ids, which the worker re-encodes on the current
   observation, drawing no token; the decision records that planning decision as `command_from`.
 - A planning decision that ends a command records why in `replan_reason`.
-- The payload adds the latest correction's text, shown as `Feedback: <text>`, and the digest covers the text, the span,
-  `command_from` and the reason, so `prepare_recorded` rebuilds both kinds.
+- The payload adds the latest correction's text, shown as `Feedback: <text>`, and where the command in force was
+  issued: `command_state`, the 8-D state of the decision that samples or sampled it, and `command_steps`, the steps
+  executed since, 0 for a planning decision. The digest covers the text, the span, `command_from`, the reason and,
+  for an expert that reads command features, the command's state and steps, so `prepare_recorded` rebuilds both
+  kinds.
+- For an expert that reads [command features](#command-features), the worker rebuilds a planning decision's features
+  once it has drawn the span, from the payload with that span, through the family's `command_feature_rows`, as an
+  update rebuilds them; its sampler encoded the decision under the features of no command.
 
 An episode's first decision plans. A later one plans again when `CommandReplanRule.resolve_replan` gives a reason, in
 this order: a correction issued since the span, `max_steps` steps executed under it (the expert config's
@@ -291,8 +307,8 @@ asks for the commands; the executor runs its own commands and checks the gap alo
 end: the policy then plans the rest of the move.
 
 `vlm_command_libero_fingerprints` adds the command interface to the processor fingerprint: the tool schema's sha256,
-the span bound and terminator, the budget, the feedback line, `feedback_shown`, the rule's settings and the executor's
-completion tolerances.
+the span bound and terminator, the budget, the feedback line, `feedback_shown`, the record's `command_features` where
+it has them, the rule's settings and the executor's completion tolerances.
 
 `tests/cpu/robotics/test_vlm_command_flow_libero.py` collects two members of an episode on the fake LIBERO server on
 each tiny tower, their spans forced to one `move_to`, and re-encodes every planning and motor decision beside another
@@ -381,6 +397,48 @@ refuses a step cap of one chunk or less, as a `set_gripper` needs a chunk of ste
 `test_libero_tool_rollouts.py` runs a real LIBERO-Spatial demonstration's four labels through the runner on the fake
 server.
 
+### Command features
+
+`build_libero_command_features(command, issued_state, current_state, elapsed_steps=..., state_bounds=...,
+scales=...)` (`libero_command_features.py`) writes a command as an fp32 vector of `LIBERO_COMMAND_FEATURE_DIM` (29)
+numbers, a pure function of the parsed command and two 8-D payload states in lerobot's layout: the one the command was
+issued at and the current one. `LIBERO_COMMAND_FEATURE_PARTS` names where each part lies:
+
+| Part | Width | Value |
+|---|---|---|
+| `tool` | 3 | one-hot over `LIBERO_ROBOT_TOOLS` |
+| `issued_position`, `issued_orientation` | 3, 6 | the issuing pose |
+| `target_position`, `target_orientation` | 3, 6 | a `move_by`'s `resolve_move_by_target` from the issuing pose, the turn read by `resolve_tool_turn` |
+| `remaining_translation` | 3 | the target's position less the current one, in the world frame |
+| `remaining_rotation` | 3 | the world-frame turn from the current orientation to the target's, as a rotation vector |
+| `gripper` | 1 | +1 for `set_gripper` close, -1 for open, 0 otherwise |
+| `elapsed_steps` | 1 | executed steps since the issue |
+
+- An orientation is its rotation matrix's first two columns, which stay continuous where the axis-angle of LIBERO's
+  downward gripper wraps past pi.
+- Only a `move_by` resolves a target: for `set_gripper` and `move_to`, whose base-frame target LIBERO cannot place, the
+  target and remaining parts are 0. A decision with no command, as one yet to draw its span, gets 0 in every part.
+- `LiberoCommandFeatureScales` holds the normalization: positions map through the state bounds' eef-position
+  dimensions, unclipped; the remaining translation is divided by `translation_m` (0.1), the remaining rotation by
+  `rotation_rad` (0.5) and the elapsed steps by `max_steps`, the expert's `max_command_steps`, so a command at its step
+  cap reads 1. The record keeps the scales beside the layout: `LIBERO_COMMAND_FEATURES_VERSION`, the parts and the
+  tool order the one-hot follows. A record of another layout is refused.
+- The vector is computed in fp64 and rounded once, so equal inputs give equal bits. A command whose numbers pass
+  fp32's range raises, as its features would turn every density into NaN.
+
+`build_libero_command_feature_rows(adapter, rows)` (`command_libero.py`) gives the features of payload rows: each
+row's command is its `span_ids` read back in the family's tool-call syntax, issued at its `command_state`
+`command_steps` executed steps before its `state`, under the adapter's scales and state bounds. A row without a span,
+or whose span parses to no command, gets the features of no command, and a row whose span parses without its
+`command_state` and `command_steps` raises. `build_libero_command_observations` adds them for an adapter with command
+features, so training rows, rollout decisions and an update's rows all build them through it.
+
+`tests/cpu/robotics/test_libero_command_features.py` pins each part on hand-made states: a `move_by`'s target and what
+remains at its issue and at its target, a reversed `move_by`'s flipped translation, each `set_gripper`, a `move_to`, no
+command, and the orientation across the axis-angle's wrap. `test_vlm_command_flow_libero.py` collects episodes of an
+expert that reads them: every decision's rebuilt payload names its command's issuing state and steps, every rebuilt
+feature row is bit for bit one the worker's expert read, and every decision re-encodes to its recorded log-densities.
+
 On the real halo-libero server (CPU job 19323219, from LIBERO-Spatial starts), `move_by` commands of 5 to 24 cm, two
 of them turning 20 degrees, completed in 12 to 40 steps, within 4.9 mm of their targets and, turning, 0.009 rad, at a
 peak of 0.09 to 0.29 m/s; one step of one command reached full scale. `set_gripper` closed and opened in 22 steps
@@ -436,6 +494,10 @@ The `vlm_command` family trains its commands on the same demonstrations
 - The loss is the span's cross-entropy over planning rows alone, plus `flow_loss_weight` times flow matching over every
   row under its span ([Command spans](flow-expert.md#command-spans)). A carried span adds no cross-entropy: mid-segment,
   the right command would be the rest of the move, not the label.
+- Each row carries its segment's planning row's 8-D state as `command_state` and the steps since as
+  `command_steps`, as a rollout's payload carries them, so its [command features](#command-features) come from the
+  states the demonstration recorded. A `move_by` row's remaining translation is what the arm still travels to the
+  segment's end.
 - The weighting is per micro-batch. Its cross-entropy is the mean over its planning rows' span tokens, 0 when it holds
   none, and its flow matching the mean over every row's targets. About 12% of the rows plan at stride 4, so at batch 4
   about 60% of micro-batches hold no planning row and add flow matching alone. Training logs each micro-batch term,
@@ -451,6 +513,10 @@ The `vlm_command` family trains its commands on the same demonstrations
 - With `eval_manifests`, each evaluation, and one at the run's last step, also logs the
   [command metrics](evaluation.md#command-following) of the validation rows beside `eval_loss`. Their greedy spans
   decode outside the policy's call, so the script refuses them across FSDP2 ranks.
+- The recipe sets `command_features: true`: its expert reads the command features beside the span, its projection
+  starting at zero output, as the `vlm` expert it warm-starts from has none. It steps the backbone at
+  `learning_rate` 1e-5 and the expert with its projection at `expert_learning_rate` 1e-4, each decaying under
+  `cosine_with_min_lr` to a tenth of its own rate (`min_lr` 1e-6 over `learning_rate`).
 - The recipe saves the policy every 300 steps into `expert-<step>`, about 15.5 GB each, and its run sets
   `HALO_FP32_MATMUL_PRECISION=high`, TF32 for the SFT's matmuls; rollouts and the RL update keep `highest`. The bars
   its command check holds the result to are beside it, `ministral3-3b-command-flow.bars.json`.
@@ -459,7 +525,8 @@ The fields are in [LiberoFlowSFTScriptArguments](../reference/configuration-refe
 `tests/cpu/robotics/test_libero_command_flow_sft.py` runs the family on a tiny Ministral 3. A full-scope run lowers
 the held-out span cross-entropy and flow-matching loss, and saves a backbone `vlm_command` reloads bit for bit and a
 second run trains from. Every segment of one-grasp demonstrations plans once, its `move_by` from that step, at strides
-4 and 16. An `action_expert` run writes the files of the family's plain save.
+4 and 16, and every row's command features are bit for bit the feature function's at the states the store records. An
+`action_expert` run writes the files of the family's plain save.
 
 ## Measured on LIBERO
 

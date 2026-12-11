@@ -575,7 +575,9 @@ freezes `old_log_probs [M + K]` and refuses rows sampled at another temperature,
 
 The flow branch reaches the expert and the backbone up to the read layer, the vision tower and the embeddings, a motor
 decision's through its carried span's positions too. Only the token branch reaches the layers at or above the read
-layer and the final norm.
+layer and the final norm. An expert that reads [command features](vlm-conditioning.md#command-features) reads, in
+each row, the features its rollout's worker read, rebuilt from the payload's `command_state` and `command_steps` and
+the row's span; the flow branch alone reaches its command projection.
 
 The update trains the whole policy unless `trainable_scope` names a part ([Ablations](#ablations)), and exports
 through the family, which saves the backbone beside the expert once it trained. Before any weight loads it refuses:
@@ -588,7 +590,11 @@ through the family, which saves the backbone beside the expert once it trained. 
 - `bf16` or `bf16_optimizer`: a bf16 step moves a weight by whole ulps, which each token's and transition's ratio
   magnifies.
 
-The recipe is [`ministral3-3b-joint-grpo.yaml`](../../examples/rl/libero/ministral3-3b-joint-grpo.yaml).
+The recipe is [`ministral3-3b-joint-grpo.yaml`](../../examples/rl/libero/ministral3-3b-joint-grpo.yaml). It steps the
+backbone at `learning_rate` 2e-7 and the expert, its command projection included, at `expert_learning_rate` 5e-7, the
+expert-only flow recipes' rate, each decaying over the round's update under `cosine_with_min_lr` to a tenth of its own
+rate. `expert_learning_rate` takes a flow policy's `ACTION_EXPERT_MODULES` ([Trainer Architecture → Optimizer
+construction](../reference/trainer-architecture.md#optimizer-construction)); GEM-4's update refuses it.
 
 `scripts/robocasa/check_joint_gradients.py` (`halo run robocasa/check-joint-gradients`) checks the update on
 `--decisions` of a store, its first planning, motor and unparsed decision leading, scored in batches of the rows the

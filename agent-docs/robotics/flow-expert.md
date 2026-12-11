@@ -71,16 +71,30 @@ The residual stream stays in fp32 whatever the weights' dtype, and the velocity 
 therefore declares `_fp32_interlayer_residual`, so Halo's FSDP2 wrap leaves its forward-input cast off and the
 policy's fp32 noisy actions and times reach the expert unrounded.
 
+Over an adapter that hands command features (`command_feature_dim` above 0), the expert also holds `command_proj`, a
+two-layer SiLU MLP from that width to its own. Its output is added to the time embedding before the embedding mixes
+with each chunk step's action, so every chunk token reads the command at every denoising step without attending to it
+among the backbone's features, and no token or attention shape changes.
+
+- Its output layer starts at zero, so a warm-started expert's velocity is unchanged until training moves it.
+- It is built after every other layer, which then draws its weights as an expert without it does.
+- It reads the features zero-padded to a multiple of 16 values, whole 64-byte fp32 rows. MKL's GEMM over two rows of
+  29 values rounds the second, which starts mid-line, otherwise than the first, so unpadded a decision would project
+  differently in each batch slot and its recorded densities would not replay.
+
 ## Conditioning adapters
 
-A backbone's adapter subclasses `ConditioningAdapterBase` (`conditioning.py`). It declares `feature_dim` and
-`proprio_dim`, the widths of what it hands over, and holds no parameter:
+A backbone's adapter subclasses `ConditioningAdapterBase` (`conditioning.py`). It declares `feature_dim`,
+`proprio_dim` and `command_feature_dim` (0 unless it hands command features), the widths of what it hands over, and
+holds no parameter:
 
 - `encode(backbone, observations)` runs the backbone on one decision per row and returns a `FlowConditioning`: the
-  hidden states `features [B, S, feature_dim]`, their bool `feature_mask [B, S]` and the normalized
-  `proprio [B, proprio_dim]`. A row whose mask keeps no feature raises, since its attention would be NaN. The
-  conditioning records the grad mode it was built in as `encoded_with_grad`, so `encode` builds it in the mode the
-  policy calls it in.
+  hidden states `features [B, S, feature_dim]`, their bool `feature_mask [B, S]`, the normalized
+  `proprio [B, proprio_dim]` and, from an adapter that hands them, the fp32 `command_features [B,
+  command_feature_dim]` its observations carry under `command_features`. A row whose mask keeps no feature raises,
+  since its attention would be NaN. The conditioning records the grad mode it was built in as `encoded_with_grad`, so
+  `encode` builds it in the mode the policy calls it in. The expert refuses a conditioning without the command features
+  it reads, or with features it reads none of.
 - `decode_actions(normalized_actions)` undoes the normalization the targets were trained in.
 
 `FlowExpertPolicy(config, backbone, adapter)` holds the backbone under `backbone.`, the expert under `expert.` and
@@ -121,7 +135,10 @@ span, with `span_ids`, `span_mask`, `span_sampled [B]` and, unless encoded with 
 `CommandFlowExpertPolicy` (`command_policy.py`) is the policy over such an adapter, with a `CommandFlowExpertConfig`,
 whose `max_command_steps` bounds the steps a rollout carries one sampled command for. Its default, 88 steps, is at
 least the 90th percentile of the demonstrations' reach and carry segments over the LIBERO-Object and LIBERO-Spatial
-train splits, cut where each command completes: 58 and 74 steps.
+train splits, cut where each command completes: 58 and 74 steps. Under `command_features` (false by default) the
+expert also reads the command as numbers through its `command_proj`; the policy refuses an adapter that hands command
+features unless its config reads them, and the reverse. The [VLM command
+adapter](vlm-conditioning.md#command-features) hands them for a LIBERO tool command.
 
 - Given target actions, the forward returns `span_cross_entropy` plus `flow_loss_weight` times the flow-matching
   loss, both from one encode (`supervised_terms`, summed by `supervised_loss`); while training, the output also holds
@@ -131,7 +148,8 @@ train splits, cut where each command completes: 58 and 74 steps.
   spans computes none and gives 0.
 - The flow-matching loss reaches the expert, the input embeddings (tied to the head), the projector, the vision tower
   and the decoder layers below the read. It sends exactly zero to the layers at and above the read and to the final
-  norm, which only the cross-entropy reaches.
+  norm, which only the cross-entropy reaches. The flow-matching loss also trains the command projection.
+  Its input is computed from the recorded command and states and carries no gradient.
 - `sample_span(observations, temperature=T, generator=..., max_tokens=None, greedy=False, drawn_rows=None)` draws a
   span for each of the first `drawn_rows` rows, every row unless given, from the softmax over the span vocabulary at
   T, until the row draws the terminator or `max_tokens` tokens, the adapter's `max_span_tokens` unless given. The
@@ -236,6 +254,10 @@ demonstrations ([LIBERO demonstrations](demonstrations.md#libero-demonstrations)
   setting such as `flow_loss_weight` that the config lacks. The action width is LIBERO's 7.
 - `trainable_scope` picks what trains: the expert over the frozen backbone, or the whole policy in fp32, warm-started
   from `init_expert` through the family's `load_warm_start_expert`.
+- `command_features` sets a command family's expert config field. `expert_learning_rate` steps the expert,
+  `ACTION_EXPERT_MODULES` with any command projection, at a rate of its own beside the rest at `learning_rate`,
+  through `PrefixLearningRates` ([Trainer Architecture → Optimizer
+  construction](../reference/trainer-architecture.md#optimizer-construction)); a schedule's floor holds per group.
 - The held-out loss is HF's evaluation loss over the validation rows, the family's supervised loss at fresh noise and
   times per batch: the flow-matching loss, or for `vlm_command` the span's cross-entropy plus `flow_loss_weight` times
   it.

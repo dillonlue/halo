@@ -32,13 +32,17 @@ target_kl: 0.15
 # --- Training: the whole policy, backbone and expert, stored and stepped in fp32 under fp32 AdamW, on batches of the
 # worker's 4 rows; 64 accumulated micro-batches make a step of 256 decisions per process. Weights, gradients and AdamW
 # moments take 62 GB and four decisions' activations about 30 GB, an estimated peak near 95 GB, so the update needs an
-# H200-class GPU. 2e-7 also moves the expert at under half the 5e-7 of the expert-only flow recipes. The rows build
-# their observations on the GPU, where the worker built them, so no memory is pinned ---
+# H200-class GPU. The backbone steps at learning_rate, and the expert, its command projection included, at the 5e-7
+# of the expert-only flow recipes; each decays over the round to a tenth of its own rate (min_lr over learning_rate).
+# The rows build their observations on the GPU, where the worker built them, so no memory is pinned ---
 per_device_train_batch_size: 4
 gradient_accumulation_steps: 64
 num_train_epochs: 1
 learning_rate: 2.0e-07
-lr_scheduler_type: constant
+expert_learning_rate: 5.0e-07
+lr_scheduler_type: cosine_with_min_lr
+lr_scheduler_kwargs:
+  min_lr: 2.0e-08
 bf16: false
 bf16_optimizer: false
 dataloader_pin_memory: false

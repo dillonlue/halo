@@ -360,6 +360,7 @@ def load_libero_command_flow_expert(
         model,
         family.observations(model, device=device),
         tool_call_syntax=TOOL_CALL_SYNTAXES[model.adapter.model_type],
+        build_command_features=family.command_feature_rows(model),
         latent_shape=policy.latent_shape,
         describe_numerics=functools.partial(family.numerics, model),
         policy_version=policy_version,

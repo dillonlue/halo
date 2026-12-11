@@ -9,7 +9,7 @@ import logging
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
@@ -492,7 +492,8 @@ class CommandFlowModelWorker(PolicyWorkerBase):
     """A :class:`~halo.robotics.policies.flow_expert.command_policy.CommandFlowExpertPolicy` answering a batch of
     decisions under :func:`resolve_command_flow_sampling`'s settings. A planning decision, whose payload's ``span_ids``
     is None, draws a span with ``sample_span``, reads it back with ``find_tool_command`` through the adapter's processor
-    in ``tool_call_syntax`` and runs the Flow-SDE chain on its encode. A motor decision, whose payload carries an
+    in ``tool_call_syntax`` and runs the Flow-SDE chain on its encode. If the expert reads numeric command features,
+    the worker rebuilds them from the drawn span. A motor decision, whose payload carries an
     earlier decision's ``span_ids``, re-encodes that span on its own observation and runs the chain, drawing no token.
     ``build_observations(payloads)`` builds the observation tensors on the policy's device, each payload's span carried.
     Each kind runs in forwards of its own, every one of ``max_batch`` rows, its padding repeating the last decision, so
@@ -512,11 +513,13 @@ class CommandFlowModelWorker(PolicyWorkerBase):
         describe_numerics: Callable[..., dict[str, Any]],
         policy_version: int,
         seed: int = 0,
+        build_command_features: Callable[[Sequence[Mapping[str, Any]]], torch.Tensor] | None = None,
         **batching,
     ):
         super().__init__(policy_version=policy_version, **batching)
         self.model = model.eval()
         self.build_observations = build_observations
+        self.build_command_features = build_command_features
         self.tool_call_syntax = tool_call_syntax
         self.latent_shape = tuple(latent_shape)
         self.describe_numerics = describe_numerics
@@ -552,10 +555,6 @@ class CommandFlowModelWorker(PolicyWorkerBase):
                 answers.update(zip(rows, answered, strict=True))
         return [answers[row] for row in range(len(payloads))]
 
-    def _forward_rows(self, payloads: list[dict[str, Any]]) -> dict[str, torch.Tensor]:
-        """The observations of ``payloads`` padded to ``max_batch`` rows by repeating the last."""
-        return dict(self.build_observations(_padded(payloads, self.max_batch)))
-
     def _generators(self, keys: list[DecisionKey], stream: DrawStream) -> list[torch.Generator]:
         """One generator per row of a forward of ``keys``' decisions, padded to ``max_batch`` as its rows are."""
         return build_decision_generators(self.seed, _padded(keys, self.max_batch), stream, self.model.device)
@@ -563,27 +562,39 @@ class CommandFlowModelWorker(PolicyWorkerBase):
     def _plan(
         self, payloads: list[dict[str, Any]], keys: list[DecisionKey], settings: CommandFlowSampling
     ) -> list[dict[str, Any]]:
-        observations = self._forward_rows(payloads)
+        rows = _padded(payloads, self.max_batch)
         spans = self.model.sample_span(
-            observations,
+            dict(self.build_observations(rows)),
             temperature=settings.temperature,
             generator=self._generators(keys, "span_tokens"),
             max_tokens=settings.max_tokens,
             drawn_rows=len(payloads),
         )
+        ids, lengths = spans.observations[SPAN_IDS_INPUT].cpu(), spans.observations[SPAN_LENGTHS_INPUT].tolist()
+        drawn = [ids[row, : lengths[row]].tolist() for row in range(len(rows))]
+        conditioning = spans.conditioning
+        if conditioning.command_features is not None:
+            if self.build_command_features is None:
+                raise ValueError(
+                    "CommandFlowModelWorker: the policy reads command features, which a planning decision has only "
+                    "once it drew its span; build the worker with build_command_features"
+                )
+            # The sampler encoded the decisions before their spans existed, under the features of no command.
+            planned = [{**row, "span_ids": span, "span_sampled": True} for row, span in zip(rows, drawn, strict=True)]
+            features = self.build_command_features(planned).to(conditioning.command_features.device)
+            conditioning = replace(conditioning, command_features=features)
         paths = _denoised_answers(
             self.model,
-            spans.conditioning,
+            conditioning,
             settings.schedule,
             self._generators(keys, "flow_noise"),
             latent_shape=self.latent_shape,
             answered=len(payloads),
         )
-        ids, lengths = spans.observations[SPAN_IDS_INPUT].cpu(), spans.observations[SPAN_LENGTHS_INPUT].tolist()
         processor = self.model.adapter.processor
         answers = []
         for row, path in enumerate(paths):
-            span = ids[row, : lengths[row]].tolist()
+            span = drawn[row]
             command = find_tool_command(processor, span, self.tool_call_syntax)
             answers.append(
                 {
@@ -599,7 +610,7 @@ class CommandFlowModelWorker(PolicyWorkerBase):
     def _carry(
         self, payloads: list[dict[str, Any]], keys: list[DecisionKey], settings: CommandFlowSampling
     ) -> list[dict[str, Any]]:
-        observations = self._forward_rows(payloads)
+        observations = dict(self.build_observations(_padded(payloads, self.max_batch)))
         conditioning = self.model.adapter.encode(self.model.backbone, observations, span_logits=False)
         return _denoised_answers(
             self.model,

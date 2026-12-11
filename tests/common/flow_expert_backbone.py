@@ -200,6 +200,16 @@ def tiny_command_observations(adapter: TinyCommandAdapter, tasks: list[int], see
     )
 
 
+def draw_command_projection(policy: FlowExpertPolicy, seed: int = 0) -> None:
+    """Draws the output layer of the expert's command projection, which starts at zero, from ``seed``, as training
+    would move it, so the command features move the velocity."""
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        layer = policy.expert.command_proj[-1]
+        torch.nn.init.normal_(layer.weight, std=0.1)
+        torch.nn.init.normal_(layer.bias, std=0.1)
+
+
 def tiny_noisy_actions(config: FlowExpertConfig, batch: int, seed: int = 0) -> torch.Tensor:
     generator = torch.Generator().manual_seed(seed)
     return torch.randn(batch, config.chunk_size, config.action_dim, generator=generator)

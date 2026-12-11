@@ -382,6 +382,16 @@ takes the model, args and decay parameters and returns an optimizer without touc
 | `fp32_non_ep_params` (or `optim: sgd` on a model with EP layers) | Param groups split by `(weight_decay, dtype, is_dtensor)`, each fused under `optim: adamw_torch_fused` and single-tensor otherwise, `foreach` off (one foreach/fused update cannot mix DTensor and plain-tensor params, and torch refuses foreach beside fused) |
 | else | The base Trainer optimizer |
 
+The base Trainer's build honours `optimizer_cls_and_kwargs`. `PrefixLearningRates`
+(`halo/optimizers/prefix_learning_rates.py`) hands it a factory that builds `args`' stock optimizer over HF's
+weight-decay split, then moves the trainable parameters under each of its name prefixes into sibling groups at that
+prefix's rate (`split_param_groups`), before the schedule is built, so a schedule and its floor scale each group from
+its own rate. It refuses a prefix no trainable parameter is named under and parameters on more than one device mesh.
+The other rows never call it, so the object, also a callback, raises at `on_train_begin` when a parameter under a
+prefix steps at another rate. LIBERO flow SFT and the robot-policy RL update build it from `expert_learning_rate`
+through `build_expert_learning_rates` (`halo/robotics/rl/trainable_scope.py`), over the policy's
+`ACTION_EXPERT_MODULES`.
+
 `build_optimizer` (`halo/trainers/construction/optimizer_selection.py`) returns `None` for that last row, and the
 stock build is gated, not a fallthrough: `reject_stock_adamw_on_mixed_params` raises on a
 stock fused/foreach AdamW whenever `ep_group_size > 1`, or the EP layers hold the experts and

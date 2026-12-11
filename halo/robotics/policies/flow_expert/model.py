@@ -24,6 +24,10 @@ from halo.robotics.policies.value_head import StateValueHead
 
 # The std of the learned query and position tables at construction, the usual transformer embedding init.
 _EMBEDDING_INIT_STD = 0.02
+# The command projection reads its features zero-padded to a multiple of this many values, whole 64-byte fp32 rows:
+# MKL's GEMM over two rows of 29 values rounds the second, which starts mid-line, otherwise than the first, so a
+# decision would project differently in each batch slot.
+_COMMAND_ROW_VALUES = 16
 
 
 @dataclass
@@ -101,9 +105,14 @@ class FlowActionExpert(nn.Module):
     the time through a two-layer MLP, as SmolVLA's does, and adds a learned position embedding. The proprioception's
     projection and ``num_action_queries`` learned query tokens precede the chunk's tokens, as GR00T N1's state and
     future tokens do. Every token cross-attends to the backbone's features, projected from ``feature_dim`` to the
-    expert's width, and the chunk's tokens give the velocity."""
+    expert's width, and the chunk's tokens give the velocity.
 
-    def __init__(self, config: FlowExpertConfig, feature_dim: int, proprio_dim: int):
+    With ``command_dim`` above 0, ``command_proj``, a two-layer MLP, maps each decision's command features, zero-padded
+    to whole 64-byte fp32 rows, to the expert's width and adds them to the time embedding, so every chunk token reads
+    the command at every denoising step without attending to it. Its output layer starts at zero, so a warm-started
+    expert's velocity starts as it was."""
+
+    def __init__(self, config: FlowExpertConfig, feature_dim: int, proprio_dim: int, command_dim: int = 0):
         super().__init__()
         width = config.hidden_size
         self.config = config
@@ -117,13 +126,21 @@ class FlowActionExpert(nn.Module):
         self.layers = nn.ModuleList(FlowExpertLayer(config) for _ in range(config.num_layers))
         self.norm = LlamaRMSNorm(width, eps=config.rms_norm_eps)
         self.velocity_proj = nn.Linear(width, config.action_dim)
+        # Built last, so the weights above draw alike with and without it.
+        self.command_dim = command_dim
+        self.command_proj: nn.Sequential | None = None
+        if command_dim:
+            padded = -(-command_dim // _COMMAND_ROW_VALUES) * _COMMAND_ROW_VALUES
+            self.command_proj = nn.Sequential(nn.Linear(padded, width), nn.SiLU(), nn.Linear(width, width))
+            nn.init.zeros_(self.command_proj[-1].weight)
+            nn.init.zeros_(self.command_proj[-1].bias)
 
     def forward(
         self, noisy_actions: torch.Tensor, timesteps: torch.Tensor, conditioning: FlowConditioning
     ) -> torch.Tensor:
         """The fp32 velocity ``[B, chunk_size, action_dim]`` of ``noisy_actions`` at ``timesteps [B]``. Raises on any
-        other shape and on a non-fp32 input: bf16 rounds τ=0.7 to 0.6992, which turns the time embedding's fastest
-        feature by 1.2 rad."""
+        other shape, on command features an expert without ``command_proj`` would drop or one with it lacks, and on a
+        non-fp32 input: bf16 rounds τ=0.7 to 0.6992, which turns the time embedding's fastest feature by 1.2 rad."""
         config = self.config
         batch = conditioning.features.shape[0]
         if (
@@ -138,6 +155,14 @@ class FlowActionExpert(nn.Module):
                 f"{self.proprio_proj.in_features}], got {tuple(noisy_actions.shape)}, {tuple(timesteps.shape)}, "
                 f"{tuple(conditioning.features.shape)} and {tuple(conditioning.proprio.shape)}"
             )
+        command = conditioning.command_features
+        if (0 if command is None else command.shape[1]) != self.command_dim:
+            reads = f"command features {self.command_dim} wide" if self.command_dim else "no command features"
+            raise ValueError(
+                f"FlowActionExpert reads {reads}, and the conditioning carries "
+                f"{'none' if command is None else tuple(command.shape)}: build the observations of an expert whose "
+                "config sets command_features with them, and of any other without"
+            )
         if noisy_actions.dtype != torch.float32 or timesteps.dtype != torch.float32:
             raise ValueError(
                 f"FlowActionExpert takes fp32 noisy actions and timesteps, got {noisy_actions.dtype} and "
@@ -145,8 +170,11 @@ class FlowActionExpert(nn.Module):
             )
         dtype = self.action_in_proj.weight.dtype
         actions = self.action_in_proj(noisy_actions.to(dtype))
-        time = sinusoidal_time_embedding(timesteps, actions.shape[-1], config.min_period, config.max_period)
-        tokens = torch.cat([actions, time.to(dtype)[:, None, :].expand_as(actions)], dim=2)
+        time = sinusoidal_time_embedding(timesteps, actions.shape[-1], config.min_period, config.max_period).to(dtype)
+        if self.command_proj is not None:
+            padding = self.command_proj[0].in_features - self.command_dim
+            time = time + self.command_proj(F.pad(command.to(dtype), (0, padding)))
+        tokens = torch.cat([actions, time[:, None, :].expand_as(actions)], dim=2)
         tokens = self.action_time_mlp_out(F.silu(self.action_time_mlp_in(tokens))) + self.action_position_embeddings
         proprio = self.proprio_proj(conditioning.proprio.to(dtype))[:, None, :]
         queries = self.action_queries.to(dtype)[None].expand(batch, -1, -1)
@@ -180,7 +208,7 @@ class FlowExpertPolicy(PreTrainedModel):
         super().__init__(config)
         self.backbone = backbone
         self.adapter = adapter
-        self.expert = FlowActionExpert(config, adapter.feature_dim, adapter.proprio_dim)
+        self.expert = FlowActionExpert(config, adapter.feature_dim, adapter.proprio_dim, adapter.command_feature_dim)
         self.value_head: StateValueHead | None = None
         self.post_init()
         if config.value_head:

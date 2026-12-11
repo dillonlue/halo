@@ -1,5 +1,6 @@
 """Command-conditioned flow-matching SFT of the vlm_command family on synthetic LeRobot LIBERO sets over a tiny
-Ministral 3: the labeled rows, whose span adds cross-entropy only on a segment's first window; a full-weight run
+Ministral 3: the labeled rows, whose span adds cross-entropy only on a segment's first window and whose command
+features come from the states the demonstration recorded; a full-weight run
 warm-started from a vlm expert, whose backbone and expert save as an update vlm_command reloads; the warm start's
 refusals; the checker's flagged demonstrations left out; greedy spans after an overfit; the counterfactual command
 check; and trainable_scope action_expert saving as the family's plain save."""
@@ -26,11 +27,13 @@ from halo.robotics.datasets.action_windows import build_split_windows
 from halo.robotics.datasets.libero_subgoals import build_subgoal_label_report, subgoal_reasoning
 from halo.robotics.datasets.splits import read_split
 from halo.robotics.evaluation.command_following import command_alignment_metrics, command_swap_responses
+from halo.robotics.libero import lerobot_libero_state
 from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES
 from halo.robotics.policies.flow_expert.checkpoints import FLOW_EXPERT_RECORD_FILE, read_flow_expert_record
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig
-from halo.robotics.policies.flow_expert.conditioning import FlowConditioning
+from halo.robotics.policies.flow_expert.conditioning import COMMAND_FEATURES_INPUT, FlowConditioning
 from halo.robotics.policies.flow_expert.objective import flow_matching_loss
+from halo.robotics.policies.libero_command_features import LIBERO_COMMAND_FEATURE_PARTS, build_libero_command_features
 from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
 from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
 from halo.robotics.policies.libero_tool_commands import ToolCommand, find_tool_command, render_tool_command_ids
@@ -237,6 +240,47 @@ def test_each_segment_plans_once_at_its_first_step_where_its_move_by_starts(one_
         assert np.allclose(command.arguments["eef_position_delta"], position[1] - position[0], atol=5e-5)
         moves += 1
     assert moves > 0
+
+
+def test_each_window_carries_where_its_command_was_issued_and_reads_its_features_from_the_recorded_states(
+    one_grasp, backbone, tmp_path
+):
+    """At stride 4 on one-grasp demonstrations, every row carries its segment's first step's 8-D state and the steps
+    since it, as a rollout's payload carries the decision that sampled its command, and the collator's command features
+    are bit for bit the feature function's of the segment's label at the states the store records. A move_by row's
+    remaining translation is what the arm still travels to the segment's end, to the label's 0.1 mm rounding."""
+    policy = _family_policy(tmp_path, one_grasp, command_features=True)
+    adapter, store = policy.adapter, TrajectoryStore(tmp_path / "store")
+    labeled, rows = _labeled_rows(tmp_path, one_grasp, policy, "validation", stride=4)
+    features = FAMILY.collator(policy)(rows)[COMMAND_FEATURES_INPUT]
+    moves = 0
+    for (window, _, segment), row, vector in zip(labeled, rows, features, strict=True):
+        transitions = store.read(window.trajectory_id).transitions
+
+        def state(step: int) -> list[float]:
+            return [float(value) for value in lerobot_libero_state(transitions[step].observation.state)]
+
+        steps = window.step_index - segment.start
+        assert row["command_state"] == state(segment.start) and row["command_steps"] == steps
+        expected = build_libero_command_features(
+            segment.command,
+            state(segment.start),
+            state(window.step_index),
+            elapsed_steps=steps,
+            state_bounds=adapter.proprio_bounds,
+            scales=adapter.command_feature_scales,
+        )
+        assert torch.equal(vector, expected), (window.trajectory_id, window.step_index)
+        if segment.command.name == "move_by":
+            end = min(segment.stop, len(transitions) - 1)
+            travel = [
+                np.asarray(transitions[step].observation.state["robot0_eef_pos"]) for step in (window.step_index, end)
+            ]
+            left = vector[LIBERO_COMMAND_FEATURE_PARTS["remaining_translation"]].numpy()
+            left = left * adapter.command_feature_scales.translation_m
+            np.testing.assert_allclose(left, travel[1] - travel[0], atol=1e-4)
+            moves += 1
+    assert moves > 0 and any(row["command_steps"] for row in rows)
 
 
 def _held_out_metrics(trainer) -> list[dict]:

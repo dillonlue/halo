@@ -171,6 +171,7 @@ changes.
 |---|---|
 | `halo/model_loading/liger/` | `agent-docs/optimization/liger-kernels.md` |
 | `halo/optimizers/` | `agent-docs/optimization/{bf16-optimizer,muon-optimizer,flash-adamw}.md` |
+| `halo/optimizers/prefix_learning_rates.py` | `agent-docs/reference/trainer-architecture.md` |
 | `halo/optimizers/step_skip.py` | `agent-docs/reference/trainer-architecture.md`, `agent-docs/optimization/bf16-optimizer.md`, `agent-docs/optimization/muon-optimizer.md` |
 | `halo/kernels/lowp/block_fp8.py`, `halo/models/fp8_rollout.py`, `halo/checkpoint/tools/block_fp8_export.py` | `agent-docs/infrastructure/rollout-servers.md`, `agent-docs/reference/scripts-reference.md` |
 | `halo/kernels/lowp/` | `agent-docs/optimization/low-precision-moe-kernels.md`, `agent-docs/reference/configuration-reference.md` |
@@ -220,7 +221,7 @@ changes.
 | `halo/robotics/policies/distributions/` | `agent-docs/robotics/flow-sde.md` |
 | `halo/robotics/policies/smolvla/` | `agent-docs/robotics/smolvla.md` |
 | `halo/robotics/policies/flow_expert/`, `halo/robotics/policies/flow_policy.py`, `halo/robotics/policies/time_embedding.py`, `halo/robotics/policies/value_head.py`, `halo/robotics/policies/libero_flow_family.py`, `halo/robotics/policies/libero_flow_families.py`, `scripts/training/libero_flow_sft.py` | `agent-docs/robotics/flow-expert.md` |
-| `halo/robotics/policies/vlm_conditioning/`, `halo/robotics/policies/libero_tool_commands.py`, `halo/robotics/policies/libero_tool_executor.py`, `halo/robotics/policies/libero_tool_policy.py` | `agent-docs/robotics/vlm-conditioning.md` |
+| `halo/robotics/policies/vlm_conditioning/`, `halo/robotics/policies/libero_tool_commands.py`, `halo/robotics/policies/libero_tool_executor.py`, `halo/robotics/policies/libero_tool_policy.py`, `halo/robotics/policies/libero_command_features.py` | `agent-docs/robotics/vlm-conditioning.md` |
 | `halo/robotics/policies/normalization.py` | `agent-docs/robotics/README.md` |
 | `halo/robotics/policies/fingerprints.py` | `agent-docs/robotics/rl.md` |
 | `halo/robotics/policies/demonstrated_decisions.py`, `halo/robotics/policies/gem4/demonstration_chunks.py`, `halo/robotics/policies/gem4/checkpoints.py`, `halo/configs/robotics.py`, `scripts/training/robocasa_gem4_sft.py` | `agent-docs/robotics/robocasa-sft.md` |

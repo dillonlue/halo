@@ -18,6 +18,7 @@ from transformers.modeling_outputs import BaseModelOutputWithPooling
 from halo.models.introspection.module_tree import backbone_with_layers, decoder_layers_attr
 from halo.robotics.artifacts import sha256_hex
 from halo.robotics.policies.flow_expert.conditioning import (
+    COMMAND_FEATURES_INPUT,
     SPAN_IDS_INPUT,
     SPAN_INPUTS,
     SPAN_LENGTHS_INPUT,
@@ -26,6 +27,7 @@ from halo.robotics.policies.flow_expert.conditioning import (
     CommandFlowConditioning,
     SpanDraft,
 )
+from halo.robotics.policies.libero_command_features import LIBERO_COMMAND_FEATURE_DIM, LiberoCommandFeatureScales
 from halo.robotics.policies.libero_tool_commands import LIBERO_TOOL_COMMAND_MAX_TOKENS
 from halo.robotics.policies.normalization import BoundsQ99
 from halo.robotics.policies.vlm_conditioning.adapter import PROPRIO_INPUT, FlowChatPrompt, VlmConditioningAdapter
@@ -63,7 +65,9 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
     decision shown no correction; with neither, a prompt renders as the base adapter renders it. A span holds at most
     ``max_span_tokens`` tokens, a LIBERO command's bound unless given, and every row is right-padded to ``max_length``,
     the family's :data:`COMMAND_FLOW_TOKEN_BUDGETS` entry unless given, so every forward of a sampler has one shape.
-    Its record adds the tool schema, the feedback line, the span bound and the terminator."""
+    Given ``command_feature_scales``, the scales of a LIBERO command's features, :meth:`encode` also takes each decision's
+    features, built from its rows, and hands them to the expert. Its record adds the tool schema, the feedback line,
+    the span bound, the terminator and the command features' layout and scales when it has them."""
 
     record_format = "halo-vlm-command-flow/1"
 
@@ -79,6 +83,7 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
         show_feedback: bool = False,
         max_span_tokens: int = LIBERO_TOOL_COMMAND_MAX_TOKENS,
         max_length: int | None = None,
+        command_feature_scales: LiberoCommandFeatureScales | None = None,
     ):
         # Raises for a model type no family covers, before the budget table is read.
         require_vlm_conditioning_family(config)
@@ -117,13 +122,16 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
         self.tools = None if tools is None else tuple(tools)
         self.show_feedback = show_feedback
         self.max_span_tokens = max_span_tokens
+        self.command_feature_scales = command_feature_scales
+        self.command_feature_dim = 0 if command_feature_scales is None else LIBERO_COMMAND_FEATURE_DIM
 
     @classmethod
     def from_record(
         cls, config: PretrainedConfig, processor: ProcessorMixin, record: Mapping[str, Any], **settings: Any
     ) -> Self:
-        """The base adapter's rebuild with the record's tool schema, read back in its own key order, feedback line and
-        span bound."""
+        """The base adapter's rebuild with the record's tool schema, read back in its own key order, feedback line,
+        span bound and command features' scales, none in a record that holds none."""
+        features = record.get("command_features")
         return super().from_record(
             config,
             processor,
@@ -131,13 +139,15 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
             tools=None if record["tools"] is None else json.loads(record["tools"]),
             show_feedback=record["show_feedback"],
             max_span_tokens=record["max_span_tokens"],
+            command_feature_scales=None if features is None else LiberoCommandFeatureScales.from_json_dict(features),
             **settings,
         )
 
     @property
     def observation_inputs(self) -> frozenset[str]:
-        """The entries :meth:`encode` takes: the base adapter's and the span's."""
-        return super().observation_inputs | SPAN_INPUTS
+        """The entries :meth:`encode` takes: the base adapter's, the span's and, with command features, theirs."""
+        features = frozenset() if self.command_feature_scales is None else frozenset({COMMAND_FEATURES_INPUT})
+        return super().observation_inputs | SPAN_INPUTS | features
 
     def build_observations(
         self,
@@ -200,7 +210,7 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
         are ``feature_layer``'s states over prompt and span. Under ``span_logits`` the head projects, at each row's
         positions before its span slots, the logits predicting them, cast to fp32 with every id outside
         ``span_vocabulary`` at -inf. Without them the decoder stops one layer above the read layer, since nothing reads
-        a layer past it. Raises unless ``observations`` holds the family's model inputs, :data:`PROPRIO_INPUT` and a
+        a layer past it. Numeric command features pass through to the expert. Raises unless ``observations`` holds the family's model inputs, :data:`PROPRIO_INPUT` and a
         span for every row."""
         inputs, positions, span_mask = self._span_inputs(observations)
         if frames is None:
@@ -220,6 +230,7 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
             span_mask=span_mask,
             span_logits=self._span_vocabulary_logits(outputs.logits) if span_logits else None,
             span_sampled=observations[SPAN_SAMPLED_INPUT],
+            command_features=None if self.command_feature_scales is None else observations[COMMAND_FEATURES_INPUT],
         )
 
     def prefill_span_draft(
@@ -282,10 +293,13 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
 
     def to_json_dict(self) -> dict[str, Any]:
         """The base adapter's record with the probe decision rendered as this adapter renders it, tools and feedback
-        line included, and the tool schema as JSON text, whether the feedback line shows, the span bound and the
-        terminator. The schema is text because a chat template's ``tojson`` writes its keys in their own order, which
-        a record stored with sorted keys would lose."""
+        line included, and the tool schema as JSON text, whether the feedback line shows, the span bound, the
+        terminator and, with command features, their layout and scales; a record without them is an adapter's without
+        command features. The schema is text because a chat template's ``tojson`` writes its keys in their own order,
+        which a record stored with sorted keys would lose."""
         probe = self._render_probe(feedback=NO_FEEDBACK if self.show_feedback else None, tools=self.tools)
+        scales = self.command_feature_scales
+        features = {} if scales is None else {"command_features": scales.to_json_dict()}
         return {
             **super().to_json_dict(),
             "rendered_prompt_sha256": sha256_hex(probe.encode()),
@@ -293,6 +307,7 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
             "show_feedback": self.show_feedback,
             "max_span_tokens": self.max_span_tokens,
             "span_terminator": self.processor.tokenizer.eos_token,
+            **features,
         }
 
     def _span_inputs(

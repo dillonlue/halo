@@ -1,9 +1,11 @@
 """The flow expert's supervised training on a tiny backbone: on a bimodal toy it learns both modes and their mass,
 sampled with the deterministic ``zero`` schedule, where an MSE regression head on the same features predicts their
-mean; and Halo's SFT trainer trains it in each mode the SFT path's own knobs select (a frozen backbone, LoRA on the
-backbone through PEFT, a full fine-tune), lowers the flow-matching loss and saves a checkpoint that reloads, while the
-flags it adds under Liger are refused."""
+mean; two opposite commands on one observation, followed only through the command features; and Halo's SFT trainer
+trains it in each mode the SFT path's own knobs select (a frozen backbone, LoRA on the backbone through PEFT, a full
+fine-tune), lowers the flow-matching loss, saves a checkpoint that reloads and steps the expert at a learning rate of
+its own, while the flags it adds under Liger are refused."""
 
+import dataclasses
 import math
 
 import pytest
@@ -15,9 +17,17 @@ from trl import SFTConfig
 from halo.configs.script_arguments import CommonScriptArguments, ModelArguments
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.model_loading.parallel.peft_setup import configure_adapter_training
+from halo.optimizers.prefix_learning_rates import PrefixLearningRates
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
+from halo.robotics.policies.flow_expert.conditioning import COMMAND_FEATURES_INPUT
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
+from halo.robotics.policies.libero_command_features import (
+    LIBERO_COMMAND_FEATURE_DIM,
+    LiberoCommandFeatureScales,
+    build_libero_command_features,
+)
+from halo.robotics.policies.libero_tool_commands import ToolCommand
 from halo.trainers.sft import DistributedSFTTrainer
 from tests.common.flow_expert_backbone import (
     TINY_BACKBONE_LORA_TARGETS,
@@ -28,6 +38,7 @@ from tests.common.flow_expert_backbone import (
     tiny_flow_expert_policy,
 )
 from tests.common.tiny_models import word_level_tokenizer
+from tests.common.tiny_vlm_backbones import LIBERO_STATE_BOUNDS
 
 # Two instructions, each a pair of opposite modes ±m: the second's positive mode holds three quarters of the mass.
 TASKS = torch.tensor([2, 3])
@@ -131,6 +142,85 @@ def test_the_expert_learns_both_modes_where_a_regression_head_predicts_their_mea
         assert (predicted.mean(dim=(0, 1)) - mean).norm() < 0.1, (task, predicted.mean(dim=(0, 1)), mean)
 
 
+class _CommandBlindAdapter(TinyAdapter):
+    """A :class:`TinyAdapter` that also hands each row's LIBERO command features: its backbone reads the instruction
+    and never the command, as the Phase-1 expert drew none from its VLM's states."""
+
+    command_feature_dim = LIBERO_COMMAND_FEATURE_DIM
+
+    def encode(self, backbone, observations):
+        return dataclasses.replace(
+            super().encode(backbone, observations), command_features=observations.get(COMMAND_FEATURES_INPUT)
+        )
+
+
+def _command_policy(features: bool) -> FlowExpertPolicy:
+    """A tiny policy, frozen but for its expert, over :class:`_CommandBlindAdapter` when it reads ``features``, else
+    over :class:`TinyAdapter`; both experts draw their other weights alike."""
+    with torch.random.fork_rng():
+        torch.manual_seed(0)
+        adapter = _CommandBlindAdapter(24) if features else TinyAdapter(24)
+        policy = FlowExpertPolicy(tiny_flow_expert_config(), TinyBackbone(24), adapter)
+    policy.backbone.requires_grad_(False)
+    return policy
+
+
+def test_two_opposite_commands_on_one_observation_are_followed_only_through_the_command_features():
+    """A, a move_by of +5 cm in y, and B, its reverse, both issued at one LIBERO state on one observation, demonstrate
+    opposite chunks, +0.8 and -0.8 on the first action dimension. After 300 steps the expert reading the command
+    features denoises each command's chunk its own way from every one of 256 noise draws under the ``zero``
+    schedule. Without them its conditioning is the same under both, so from the same noise it denoises the same chunk:
+    B's chunk runs against A's exactly as often as A's own does, the reverse_move_by result Phase 1 measured."""
+    state = [0.0, 0.1, 1.0, 3.1, 0.0, 0.1, 0.03, -0.03]
+    scales = LiberoCommandFeatureScales(max_steps=88)
+    commands = [
+        ToolCommand("Reaching the bowl.", "move_by", {"eef_position_delta": [0.0, sign * 0.05, 0.0]})
+        for sign in (1, -1)
+    ]
+    features = torch.stack(
+        [
+            build_libero_command_features(
+                command, state, state, elapsed_steps=0, state_bounds=LIBERO_STATE_BOUNDS, scales=scales
+            )
+            for command in commands
+        ]
+    )
+    targets = torch.tensor([0.8, -0.8])
+    observation = _task_observations(2, 1, torch.Generator().manual_seed(0))
+    generator = torch.Generator().manual_seed(1)
+    chunks = {}
+    for reads in (True, False):
+        policy = _command_policy(reads)
+        optimizer = torch.optim.Adam([p for p in policy.parameters() if p.requires_grad], lr=3e-3)
+        torch.manual_seed(0)
+        for _ in range(300):
+            which = torch.randint(0, 2, (128,), generator=generator)
+            observations = {name: tensor.expand(128, -1) for name, tensor in observation.items()}
+            if reads:
+                observations[COMMAND_FEATURES_INPUT] = features[which]
+            actions = torch.zeros(128, 2, 2)
+            actions[..., 0] = targets[which][:, None]
+            actions += DEMONSTRATION_STD * torch.randn(128, 2, 2, generator=generator)
+            loss = policy(**observations, actions=actions, target_mask=torch.ones(128, 2, dtype=torch.bool)).loss
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+        noise = torch.randn(256, 2, 2, generator=torch.Generator().manual_seed(2))
+        for index in range(2):
+            observations = {name: tensor.expand(256, -1) for name, tensor in observation.items()}
+            if reads:
+                observations[COMMAND_FEATURES_INPUT] = features[index].expand(256, -1)
+            with torch.no_grad():
+                conditioning = policy.encode_observation(observations)
+                trace = sample_flow_trace(lambda x, tau, c=conditioning: policy.velocity(x, tau, c), NATIVE, noise)
+            chunks[reads, index] = trace.states[:, -1]
+    for index, sign in enumerate((1.0, -1.0)):
+        assert bool((sign * chunks[True, index][..., 0] > 0).all()), index
+    assert torch.equal(chunks[False, 0], chunks[False, 1])
+    against = [(chunks[False, index][..., 0].sum(dim=1) < 0).float().mean() for index in range(2)]
+    assert against[0] == against[1]
+
+
 class _Rows(torch.utils.data.Dataset):
     def __init__(self, rows):
         self.rows = rows
@@ -175,9 +265,10 @@ def _fixed_draw_loss(policy: FlowExpertPolicy, batch: dict) -> float:
         return float(policy(**batch).loss)
 
 
-def _sft_trainer(policy: FlowExpertPolicy, rows: _Rows, tmp_path, *, peft_config=None, **overrides):
-    """Halo's SFT trainer over ``rows`` on CPU, with the settings the policy needs and ``overrides`` on top. The global
-    RNG is seeded first, so PEFT's adapter draws do not depend on what ran before."""
+def _sft_trainer(policy: FlowExpertPolicy, rows: _Rows, tmp_path, *, peft_config=None, rates=None, **overrides):
+    """Halo's SFT trainer over ``rows`` on CPU, with the settings the policy needs and ``overrides`` on top, and the
+    parameters under each prefix of ``rates`` at its learning rate. The global RNG is seeded first, so PEFT's adapter
+    draws do not depend on what ran before."""
     fields = {
         "output_dir": str(tmp_path / "run"),
         "use_cpu": True,
@@ -199,16 +290,20 @@ def _sft_trainer(policy: FlowExpertPolicy, rows: _Rows, tmp_path, *, peft_config
         "disable_tqdm": True,
         "seed": 0,
     }
+    args = SFTConfig(**{**fields, **overrides})
+    prefixes = None if rates is None else PrefixLearningRates(args, rates)
     torch.manual_seed(0)
     return DistributedSFTTrainer(
         model=policy,
-        args=SFTConfig(**{**fields, **overrides}),
+        args=args,
         train_dataset=rows,
         eval_dataset=rows,
         processing_class=word_level_tokenizer(),
         data_collator=_collate,
         peft_config=peft_config,
         parallelism_config=ParallelismConfig(),
+        callbacks=None if prefixes is None else [prefixes],
+        optimizer_cls_and_kwargs=None if prefixes is None else prefixes.optimizer_cls_and_kwargs,
     )
 
 
@@ -272,6 +367,34 @@ def test_halos_sft_trainer_trains_the_policy_in_each_backbone_mode(mode, tmp_pat
         reloaded.load_state_dict(saved)
         with torch.no_grad():
             assert _fixed_draw_loss(reloaded, batch) == _fixed_draw_loss(policy, batch)
+
+
+def test_the_expert_steps_at_its_own_rate_and_each_rate_falls_to_its_own_floor(tmp_path):
+    """Under the default fused AdamW built by PrefixLearningRates, the one step of a full fine-tune moves the expert's
+    weights by at most its rate, 1e-4, and the backbone's by at most learning_rate, 1e-5, reaching each to within a
+    weight's fp32 rounding: Adam's first step is the rate times the gradient's sign. cosine_with_min_lr's min_lr is a tenth of learning_rate, and a one-step
+    schedule ends every group at a tenth of its own rate."""
+    policy = tiny_flow_expert_policy(seed=0)
+    before = {name: parameter.detach().clone() for name, parameter in policy.named_parameters()}
+    trainer = _sft_trainer(
+        policy,
+        _toy_rows(16),
+        tmp_path,
+        rates={"expert.": 1e-4},
+        learning_rate=1e-5,
+        lr_scheduler_type="cosine_with_min_lr",
+        lr_scheduler_kwargs={"min_lr": 1e-6},
+        max_steps=1,
+        save_strategy="no",
+    )
+    trainer.train()
+    moved = {"expert.": 0.0, "backbone.": 0.0}
+    for name, parameter in policy.named_parameters():
+        prefix = next(prefix for prefix in moved if name.startswith(prefix))
+        moved[prefix] = max(moved[prefix], float((parameter.detach() - before[name]).abs().max()))
+    assert math.isclose(moved["expert."], 1e-4, rel_tol=0.02) and math.isclose(moved["backbone."], 1e-5, rel_tol=0.02)
+    floors = sorted({round(rate, 12) for rate in trainer.lr_scheduler.get_last_lr()})
+    assert floors == [1e-6, 1e-5]
 
 
 def test_the_sft_trainers_liger_flags_are_refused_before_they_reach_the_adapter(tmp_path):

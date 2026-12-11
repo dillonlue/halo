@@ -19,12 +19,22 @@ from scipy.spatial.transform import Rotation
 
 from halo.checkpoint.format import SAFETENSORS_WEIGHTS_FILE
 from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore, file_sha256
-from halo.robotics.libero import LIBERO_CAMERAS, LIBERO_GRIPPER_INDEX
+from halo.robotics.libero import LIBERO_CAMERAS, LIBERO_GRIPPER_INDEX, lerobot_libero_state
 from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES
 from halo.robotics.policies.distributions.flow_sde import FlowSdeTrace, rescore_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
-from halo.robotics.policies.flow_expert.checkpoints import FLOW_HEADS_FILE, read_flow_expert_record
+from halo.robotics.policies.flow_expert.checkpoints import (
+    FLOW_EXPERT_RECORD_FILE,
+    FLOW_HEADS_FILE,
+    read_flow_expert_record,
+)
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
+from halo.robotics.policies.flow_expert.conditioning import COMMAND_FEATURES_INPUT
+from halo.robotics.policies.libero_command_features import (
+    LIBERO_COMMAND_FEATURES_VERSION,
+    LIBERO_TOOL_NAMES,
+    LiberoCommandFeatureScales,
+)
 from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES, resolve_libero_flow_family
 from halo.robotics.policies.libero_tool_commands import (
     LIBERO_ROBOT_TOOLS,
@@ -95,14 +105,29 @@ async def _correct_at_step(client, session, observations, decisions, next_index)
     return FeedbackEvent(next_index, "rule", "fixed", FEEDBACK_TEXT, "test:fixed", step, (step,), False)
 
 
-def _collect(expert, store: TrajectoryStore, *, episodes: int, horizon: int, max_tokens: int | None = None, hook=None):
+def _collect(
+    expert,
+    store: TrajectoryStore,
+    *,
+    episodes: int,
+    horizon: int,
+    max_tokens: int | None = None,
+    hook=None,
+    read: set | None = None,
+):
     """``episodes`` members of one LIBERO episode on the fake server, which never succeeds, through the expert's
     binding and a worker of two rows whose spans are forced to :data:`MOVE_TO`; the trajectories, written to
-    ``store``, the binding and the worker's policy."""
+    ``store``, the binding and the worker's policy. ``read``, when given, receives the bytes of each row of command
+    features the worker's expert reads, copied out, as a reference held to the worker's tensor would move where its
+    later tensors are allocated and so how some CPU kernels round."""
     binding, worker = load_libero_command_flow_expert(
         expert, store.images, store.tensors, device="cpu", max_batch=2, seed=3
     )
     force_command_span(worker.model, command_span_ids(worker.model, MOVE_TO), TEMPERATURE)
+    if read is not None:
+        worker.model.expert.register_forward_pre_hook(
+            lambda _expert, args: read.update(row.numpy().tobytes() for row in args[2].command_features)
+        )
     bound = worker.model.adapter.max_span_tokens if max_tokens is None else max_tokens
     sampling = build_command_flow_sampling(SDE, temperature=TEMPERATURE, max_tokens=bound)
     episode = LIBERO.episode(seed=2, horizon=horizon, image_height=SIZE, image_width=SIZE)
@@ -135,17 +160,15 @@ def collected(request, tmp_path_factory):
 
 def _re_encoded(policy, binding, store, pairs):
     """The span log-probabilities and transition log-densities of the recorded ``(trajectory, decision)`` pairs,
-    re-encoded together at the worker's two rows: each input rebuilt from its trajectory, a planning decision's span
-    as recorded and a motor decision's as its payload carries it."""
-    payloads = [prepare_recorded(binding, trajectory, decision).payload for trajectory, decision in pairs]
-    observations = FAMILY.observations(policy, device="cpu")(payloads)
-    planning = [decision.output.token_ids is not None for _, decision in pairs]
-    spans = [
-        list(decision.output.token_ids) if plans else payload["span_ids"]
-        for (_, decision), payload, plans in zip(pairs, payloads, planning, strict=True)
-    ]
-    ids, lengths = span_tensors(spans, policy.adapter.max_span_tokens)
-    observations = policy.adapter.with_spans(observations, ids, lengths, sampled=torch.tensor(planning))
+    re-encoded together at the worker's two rows, as an update builds its rows: each input rebuilt from its
+    trajectory, a planning decision's span as recorded and a motor decision's as its payload carries it."""
+    rows = []
+    for trajectory, decision in pairs:
+        payload = prepare_recorded(binding, trajectory, decision).payload
+        plans = decision.output.token_ids is not None
+        span = list(decision.output.token_ids) if plans else payload["span_ids"]
+        rows.append({**payload, "span_ids": span, "span_sampled": plans})
+    observations = FAMILY.observations(policy, device="cpu")(rows)
     traces = [read_flow_trace(decision.output.flow_trace, store.tensors) for _, decision in pairs]
     trace = FlowSdeTrace(
         states=torch.cat([trace.states for trace in traces]),
@@ -239,6 +262,49 @@ def test_the_worker_fills_each_forward_with_one_kind_and_a_packed_span_scores_as
             assert drawn[-1].observations["span_lengths"].tolist() == [len(alone["span_ids"]), 0]
     finally:
         del policy.sample_span
+
+
+@pytest.fixture(scope="module", params=FAMILIES)
+def collected_reading(request, tmp_path_factory):
+    """:func:`collected`'s episodes from an expert that reads the command features, its projection drawn, with every
+    row of them its worker's expert read."""
+    root = tmp_path_factory.mktemp(f"{request.param}-features")
+    expert = save_tiny_command_flow_expert(root, request.param, max_command_steps=MAX_STEPS, command_features=True)
+    store, read = TrajectoryStore(root / "store"), set()
+    trajectories, binding, policy = _collect(expert, store, episodes=2, horizon=7, hook=_correct_at_step, read=read)
+    return trajectories, binding, policy, store, read
+
+
+def test_a_reader_of_command_features_acts_on_the_features_its_update_rebuilds_bit_for_bit(collected_reading):
+    """Each decision's rebuilt payload names where its command was issued: the 8-D state of the decision that sampled
+    it, its own when it plans, and the steps since. Re-encoded as an update builds its rows, every decision gives its
+    recorded transition log-densities bit for bit, a planning decision its span's token log-probabilities too, and its
+    command features are, bit for bit, a row the worker's expert read: a planning decision's those of the command it
+    had just drawn, a move_to issued at its own state, and a motor decision's a third or two thirds of the step cap
+    later."""
+    trajectories, binding, policy, store, read = collected_reading
+    kinds = ["plan" if d.output.token_ids is not None else d.command_from for d in trajectories[0].decisions]
+    assert kinds == DECISION_KINDS
+    decisions = [(trajectory, decision) for trajectory in trajectories for decision in trajectory.decisions]
+    tool = torch.tensor([float(name == "move_to") for name in LIBERO_TOOL_NAMES])
+    for index, (trajectory, decision) in enumerate(decisions):
+        payload = prepare_recorded(binding, trajectory, decision).payload
+        issued = decision if decision.command_from is None else trajectory.decisions[decision.command_from]
+        state = trajectory.transitions[issued.step_index].observation.state
+        assert payload["command_state"] == [float(value) for value in lerobot_libero_state(state)]
+        assert payload["command_steps"] == decision.step_index - issued.step_index
+        log_probs, densities, observations = _re_encoded(
+            policy, binding, store, [(trajectory, decision), decisions[(index + 3) % len(decisions)]]
+        )
+        recorded = torch.tensor(store.tensors.get(decision.output.flow_trace.log_densities))
+        assert torch.equal(densities[0], recorded), decision.decision_index
+        if decision.output.token_ids is not None:
+            span = decision.output.token_ids
+            assert torch.equal(log_probs[0, : len(span)], torch.tensor(decision.output.token_logprobs))
+        features = observations[COMMAND_FEATURES_INPUT][0]
+        assert torch.equal(features[: len(LIBERO_TOOL_NAMES)], tool)
+        assert float(features[-1]) == pytest.approx(payload["command_steps"] / MAX_STEPS)
+        assert features.numpy().tobytes() in read, decision.decision_index
 
 
 def test_a_command_persists_until_the_step_cap_and_a_correction_have_it_plan_again(collected):
@@ -720,6 +786,47 @@ def test_the_family_builds_over_fp32_and_warm_starts_from_a_vlm_expert_of_its_ba
             device="cpu",
             demonstrations=(),
         )
+
+
+def test_a_reader_of_command_features_records_them_and_warm_starts_its_projection_at_zero(tmp_path):
+    """An expert that reads command features records their layout and scales and reloads with them and its projection
+    bit for bit; one that reads none records no entry, as every record before them, and reloads reading none. A reader
+    warm-starts from a vlm expert, every weight of it loaded and the projection kept at zero output. A warm start
+    refuses an expert that read them into a policy that reads none, and one that scaled them otherwise; a load refuses
+    a record of another layout version."""
+    model_type = "qwen3_5"
+    plain = save_tiny_vlm_flow_expert(tmp_path / "plain", model_type)
+    reader_dir = save_tiny_command_flow_expert(tmp_path / "reader", model_type, command_features=True)
+    record = read_flow_expert_record(reader_dir, FAMILY.record_format)
+    scales = LiberoCommandFeatureScales(max_steps=CommandFlowExpertConfig().max_command_steps)
+    assert record["command_features"] == scales.to_json_dict()
+    assert record["command_features"]["version"] == LIBERO_COMMAND_FEATURES_VERSION
+    reader, _ = FAMILY.load(reader_dir, device="cpu")
+    assert reader.config.command_features and reader.adapter.command_feature_scales == scales
+    heads = load_file(reader_dir / FLOW_HEADS_FILE)
+    assert heads["expert.command_proj.2.weight"].abs().sum() > 0
+    assert all(torch.equal(reader.state_dict()[name], tensor) for name, tensor in heads.items())
+    off_dir = save_tiny_command_flow_expert(tmp_path / "off", model_type)
+    assert "command_features" not in read_flow_expert_record(off_dir, FAMILY.record_format)
+    off, _ = FAMILY.load(off_dir, device="cpu")
+    assert off.adapter.command_feature_scales is None and off.expert.command_proj is None
+
+    fresh = CommandFlowExpertPolicy(reader.config, reader.backbone, reader.adapter)
+    FAMILY.load_warm_start_expert(fresh, plain)
+    assert all(
+        torch.equal(fresh.state_dict()[name], tensor) for name, tensor in load_file(plain / FLOW_HEADS_FILE).items()
+    )
+    output = fresh.expert.command_proj[-1]
+    assert not output.weight.any() and not output.bias.any()
+    with pytest.raises(ValueError, match=r"differs from this command policy in \['command_features'\]"):
+        FAMILY.load_warm_start_expert(off, reader_dir)
+    reader.adapter.command_feature_scales = dataclasses.replace(scales, translation_m=0.2)
+    with pytest.raises(ValueError, match=r"differs from this command policy in \['command_features'\]"):
+        FAMILY.load_warm_start_expert(reader, reader_dir)
+    path = reader_dir / FLOW_EXPERT_RECORD_FILE
+    path.write_text(path.read_text().replace(LIBERO_COMMAND_FEATURES_VERSION, "halo-libero-command-features/0"))
+    with pytest.raises(ValueError, match="laid out as .*'halo-libero-command-features/0'"):
+        FAMILY.load(reader_dir, device="cpu")
 
 
 def test_collect_rollouts_runs_a_command_expert_and_reports_its_commands(tmp_path, capsys, monkeypatch):

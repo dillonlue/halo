@@ -116,6 +116,22 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
             "its expert config's default."
         },
     )
+    command_features: bool | None = field(
+        default=None,
+        metadata={
+            "help": "A command family's expert also reads each window's command as numbers (tool, issuing and "
+            "target pose, remaining error, gripper, elapsed steps) through a projection of its own; unset = its "
+            "expert config's default, off."
+        },
+    )
+    expert_learning_rate: float | None = field(
+        default=None,
+        metadata={
+            "help": "Learning rate of the policy's action expert (ACTION_EXPERT_MODULES, a command projection "
+            "included), in optimizer groups of its own beside the rest at learning_rate; needs a stock optimizer. "
+            "Unset = every parameter at learning_rate."
+        },
+    )
     subgoal_report: str | None = field(
         default=None,
         metadata={
@@ -137,7 +153,8 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
         require_int(owner, ge=1, decision_stride=self.decision_stride, eval_decision_stride=self.eval_decision_stride)
         require_int(owner, ge=1, **present(expert_save_steps=self.expert_save_steps))
         require_finite(owner, ge=0, **present(flow_loss_weight=self.flow_loss_weight))
-        require_bool(owner, exclude_flagged=self.exclude_flagged)
+        require_finite(owner, gt=0, **present(expert_learning_rate=self.expert_learning_rate))
+        require_bool(owner, exclude_flagged=self.exclude_flagged, **present(command_features=self.command_features))
         train = [self.dataset] if isinstance(self.dataset, str) else self.dataset
         if self.eval_manifests is not None and len(self.eval_manifests) != len(train):
             raise ValueError(
@@ -203,6 +220,14 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
             "model_name_or_path is; required there and refused otherwise. Flow-SDE policies only."
         },
     )
+    expert_learning_rate: float | None = field(
+        default=None,
+        metadata={
+            "help": "Learning rate of the policy's action expert (ACTION_EXPERT_MODULES, a command projection "
+            "included), in optimizer groups of its own beside the rest at learning_rate; needs a stock optimizer. Flow policies only. "
+            "Unset = every parameter at learning_rate."
+        },
+    )
 
     rollout_store: str = field(
         default="/path/to/rollouts", metadata={"help": "Trajectory store of the rollouts collect_rollouts.py wrote."}
@@ -248,6 +273,7 @@ class RobotPolicyRLScriptArguments(CommonScriptArguments):
     def _validate_fields(self) -> None:
         super()._validate_fields()
         require_int(type(self).__name__, ge=0, policy_version=self.policy_version)
+        require_finite(type(self).__name__, gt=0, **present(expert_learning_rate=self.expert_learning_rate))
         if not self.reward_weights:
             raise ValueError("RobotPolicyRLScriptArguments.reward_weights names no reward term; give at least one")
         for name, choices in (

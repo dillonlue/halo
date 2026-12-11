@@ -1,7 +1,7 @@
 """A VLM flow expert that writes a LIBERO tool command before it acts, on native LIBERO: the rule that has it plan
-again; the decision's payload with the latest correction and the command span it carries; the observation tensors
-built from payloads alike for training rows, rollouts and updates; and the family that builds, warm-starts, saves and
-loads these experts."""
+again; the decision's payload with the latest correction, the command span it carries and where that command was
+issued; the observation tensors, command features included, built from payloads alike for training rows, rollouts and
+updates; and the family that builds, warm-starts, saves and loads these experts."""
 
 import dataclasses
 import functools
@@ -20,9 +20,11 @@ from halo.robotics.datasets.libero_subgoals import build_subgoal_label_report, w
 from halo.robotics.libero import (
     LIBERO_GRIPPER_INDEX,
     EndEffectorPose,
+    lerobot_libero_state,
     read_end_effector_pose,
     read_gripper_gap,
 )
+from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES
 from halo.robotics.policies.demonstrated_decisions import ActionWindow
 from halo.robotics.policies.fingerprints import weights_fingerprint
 from halo.robotics.policies.flow_expert.checkpoints import (
@@ -32,10 +34,17 @@ from halo.robotics.policies.flow_expert.checkpoints import (
     read_flow_expert_record,
 )
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
+from halo.robotics.policies.flow_expert.conditioning import COMMAND_FEATURES_INPUT
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
+from halo.robotics.policies.libero_command_features import LiberoCommandFeatureScales, build_libero_command_features
 from halo.robotics.policies.libero_flow_family import read_flow_expert_format
 from halo.robotics.policies.libero_policy import libero_demonstration_bounds
-from halo.robotics.policies.libero_tool_commands import LIBERO_ROBOT_TOOLS, ToolCommand, render_tool_command_ids
+from halo.robotics.policies.libero_tool_commands import (
+    LIBERO_ROBOT_TOOLS,
+    ToolCommand,
+    find_tool_command,
+    render_tool_command_ids,
+)
 from halo.robotics.policies.libero_tool_executor import (
     GRIPPER_OPEN_MIN_M,
     GRIPPER_STEADY_M,
@@ -43,6 +52,7 @@ from halo.robotics.policies.libero_tool_executor import (
     ROTATION_TOLERANCE_RAD,
     is_gripper_settled,
     is_pose_reached,
+    resolve_gripper_command,
     resolve_move_by_target,
 )
 from halo.robotics.policies.policy_base import DecisionContext, PreparedDecision
@@ -111,7 +121,7 @@ class CommandReplanRule:
             return "step_cap"
         if command.name == "set_gripper":
             gaps = [read_gripper_gap(previous), read_gripper_gap(current)]
-            way = -1.0 if command.arguments["gripper"] == "open" else 1.0
+            way = resolve_gripper_command(command)
             commanded = bool(gripper_commands) and all(way * value > 0 for value in gripper_commands)
             if commanded and is_gripper_settled(gaps, opening=way < 0):
                 return "completed"
@@ -128,6 +138,46 @@ class CommandReplanRule:
         return "stalled" if closer < self.stall_m and turned_closer < self.stall_rad else None
 
 
+def resolve_command_feature_scales(config: CommandFlowExpertConfig) -> LiberoCommandFeatureScales | None:
+    """The scales of the command features an expert of ``config`` reads: elapsed steps over its
+    ``max_command_steps`` and the default translation and rotation scales; None when it reads none."""
+    return LiberoCommandFeatureScales(max_steps=config.max_command_steps) if config.command_features else None
+
+
+def build_libero_command_feature_rows(
+    adapter: CommandConditioningAdapter, rows: Sequence[Mapping[str, Any]]
+) -> torch.Tensor:
+    """The fp32 ``[B, LIBERO_COMMAND_FEATURE_DIM]`` command features of rows that each hold a
+    :class:`VlmCommandFlowLiberoPolicy` payload, under the adapter's scales and state bounds: the command the row's
+    ``span_ids`` read back as in the family's tool-call syntax, issued at the 8-D ``command_state``
+    ``command_steps`` executed steps before the row's ``state``. A row holding no span, or a span that reads back as no
+    command, gets the features of no command. Raises on a row whose span reads back as a command without
+    ``command_state`` and ``command_steps``."""
+    syntax = TOOL_CALL_SYNTAXES[adapter.model_type]
+    vectors = []
+    for row in rows:
+        span = row.get("span_ids")
+        command = find_tool_command(adapter.processor, span, syntax) if span else None
+        if command is not None and (row.get("command_state") is None or row.get("command_steps") is None):
+            raise ValueError(
+                "build_libero_command_feature_rows: a row carries a command span without its command_state and "
+                "command_steps, the state and steps of the decision that issued it; build the row as the "
+                "vlm_command binding prepares a payload or as window_rows labels a window"
+            )
+        issued, steps = (row["state"], 0) if command is None else (row["command_state"], row["command_steps"])
+        vectors.append(
+            build_libero_command_features(
+                command,
+                issued,
+                row["state"],
+                elapsed_steps=steps,
+                state_bounds=adapter.proprio_bounds,
+                scales=adapter.command_feature_scales,
+            )
+        )
+    return torch.stack(vectors)
+
+
 def build_libero_command_observations(
     adapter: CommandConditioningAdapter, rows: Sequence[Mapping[str, Any]], *, device: str | torch.device
 ) -> dict[str, torch.Tensor]:
@@ -135,7 +185,8 @@ def build_libero_command_observations(
     :class:`VlmCommandFlowLiberoPolicy` payload: each camera of the adapter's prompt, the 8-D state and the
     instruction, with ``Feedback: <text>`` for a row's ``feedback`` and the span it carries, its ``span_ids``, marked
     as this decision's draw where the row's ``span_sampled`` is true, as on a labeled demonstration window that plans,
-    and as carried otherwise. A row holding no span shows its prompt alone, and no feedback shows no correction."""
+    and as carried otherwise. A row holding no span shows its prompt alone, and no feedback shows no correction. An
+    adapter with command features also takes each row's :func:`build_libero_command_feature_rows`."""
     observations = adapter.build_observations(
         *read_libero_decisions(adapter, rows), feedback=[row.get("feedback") for row in rows]
     )
@@ -146,6 +197,8 @@ def build_libero_command_observations(
     lengths = torch.tensor([len(span) for span in spans], dtype=torch.long)
     sampled = torch.tensor([bool(row.get("span_sampled")) for row in rows], dtype=torch.bool)
     observations = adapter.with_spans(observations, ids, lengths, sampled=sampled)
+    if adapter.command_feature_scales is not None:
+        observations[COMMAND_FEATURES_INPUT] = build_libero_command_feature_rows(adapter, rows)
     return {name: tensor.to(device) for name, tensor in observations.items()}
 
 
@@ -154,8 +207,10 @@ def vlm_command_libero_fingerprints(
 ) -> PolicyFingerprints:
     """:func:`vlm_flow_libero_fingerprints` of the command expert saved in ``directory``, its processor fingerprint
     also naming the command interface: the tool schema, the span bound and terminator, the token budget, the feedback
-    line and how many corrections it shows, and the re-plan ``rule`` with the executor's completion tolerances."""
+    line and how many corrections it shows, the command features' layout and scales where the expert reads them, and
+    the re-plan ``rule`` with the executor's completion tolerances."""
     flow = vlm_flow_libero_fingerprints(directory, record)
+    features = {"command_features": record["command_features"]} if "command_features" in record else {}
     interface = {
         "convention": _COMMAND_INPUTS_CONVENTION,
         "inputs": flow.processor,
@@ -166,6 +221,7 @@ def vlm_command_libero_fingerprints(
             **dataclasses.asdict(rule),
             "completion": [POSITION_TOLERANCE_M, ROTATION_TOLERANCE_RAD, GRIPPER_STEADY_M, GRIPPER_OPEN_MIN_M],
         },
+        **features,
     }
     return dataclasses.replace(flow, processor=sha256_hex(canonical_json(interface)))
 
@@ -176,9 +232,12 @@ class VlmCommandFlowLiberoPolicy(VlmFlowLiberoPolicy):
     its span on the decision's observation. It plans at an episode's first decision and whenever ``replan_rule`` gives
     a reason, from the arm's state when the command was sampled, one chunk ago and now, the steps run since, the last
     chunk's gripper commands and whether a correction arrived since. The payload adds to the shared LIBERO payload the
-    latest correction's ``feedback`` text and the carried ``span_ids`` (None when planning); the digest covers both,
-    the decision carried from and the reason, and the decision records the unpadded prompt ids the adapter renders. A
-    span that parses to no command ends the episode with its tokens recorded and no path."""
+    latest correction's ``feedback`` text, the carried ``span_ids`` (None when planning) and where the command in force
+    was issued: ``command_state``, the 8-D state of the decision that samples or sampled it, and ``command_steps``,
+    the steps executed since (0 when planning). The digest covers the feedback, the span, the decision carried from
+    and the reason, and the command's state and steps when the adapter hands command features; the decision records
+    the unpadded prompt ids the adapter renders. A span that parses to no command ends the episode with its tokens
+    recorded and no path."""
 
     feedback_shown = 1
 
@@ -204,13 +263,21 @@ class VlmCommandFlowLiberoPolicy(VlmFlowLiberoPolicy):
         command_from, reason = self._carried_command(context)
         span = None if command_from is None else list(context.previous_outputs[command_from].token_ids)
         feedback = context.feedback[-1].text if context.feedback else None
-        payload = {**prepared.payload, "feedback": feedback, "span_ids": span}
+        origin = {"command_state": prepared.payload["state"], "command_steps": 0}
+        if command_from is not None:
+            issued = context.decision_observations[command_from]
+            origin = {
+                "command_state": [float(value) for value in lerobot_libero_state(issued.state)],
+                "command_steps": context.observations[-1].step_index - issued.step_index,
+            }
+        payload = {**prepared.payload, "feedback": feedback, "span_ids": span, **origin}
         inputs = {
             "decision": prepared.digest,
             "feedback": feedback,
             "span_ids": span,
             "command_from": command_from,
             "replan_reason": reason,
+            **({} if self.adapter.command_feature_scales is None else origin),
         }
         observations = build_libero_command_observations(self.adapter, [payload], device="cpu")
         prompt = observations["input_ids"][0][observations["attention_mask"][0].bool()]
@@ -322,6 +389,7 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
             action_bounds=action_bounds,
             tools=LIBERO_ROBOT_TOOLS,
             show_feedback=True,
+            command_feature_scales=resolve_command_feature_scales(expert_config),
         )
         policy = CommandFlowExpertPolicy(expert_config, backbone, adapter).to(device)
         policy.backbone.requires_grad_(False)
@@ -333,7 +401,9 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         """``policy`` with every weight outside its backbone loaded from the ``vlm`` or ``vlm_command`` flow expert saved
         in ``init_expert``, at the policy's dtype. Raises, naming what differs, unless that expert read this backbone's
         weights at the same model type, layer and width, under the same state and action bounds, and shares every
-        expert config field but the command policy's own."""
+        expert config field but the command policy's own. A policy that reads command features keeps its command
+        projection as built, at zero output, when that expert read none, and otherwise needs the same features'
+        scales; a policy that reads none refuses an expert that did."""
         config_classes = {CONDITIONING_FORMAT: FlowExpertConfig, self.record_format: CommandFlowExpertConfig}
         record_format = read_flow_expert_format(init_expert)
         if record_format not in config_classes:
@@ -344,9 +414,11 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         record = read_flow_expert_record(init_expert, record_format)
         saved_config = config_classes[record_format].from_pretrained(init_expert)
         adapter = policy.adapter.to_json_dict()
+        read_features = "command_features" in record
         keys = ("model_type", "feature_layer", "feature_dim", "proprio_bounds", "action_bounds")
+        keys += ("command_features",) if read_features else ()
         expected = {
-            **{key: adapter[key] for key in keys},
+            **{key: adapter.get(key) for key in keys},
             "backbone": {"weights_sha256": weights_fingerprint(policy.backbone)},
             "expert": {name: getattr(policy.config, name) for name in _EXPERT_FIELDS},
         }
@@ -362,7 +434,8 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
                 "from an expert trained over this backbone, read at the same layer and width under the same bounds, "
                 "of the same sizes"
             )
-        return load_flow_heads(policy, init_expert, getattr(torch, flow_heads_dtype(policy)))
+        fresh = None if read_features else policy.expert.command_proj
+        return load_flow_heads(policy, init_expert, getattr(torch, flow_heads_dtype(policy)), kept=fresh)
 
     def window_rows(
         self, policy: CommandFlowExpertPolicy, store: TrajectoryStore, windows: Sequence[ActionWindow], *, stride: int
@@ -371,7 +444,9 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         segments over chunks of the expert's ``chunk_size``, each labeled with its segment: the ``phase`` and the
         ``span_ids`` the segment's command renders to through the family's chat template, carried by every row of the
         segment. ``span_sampled`` is true on the first step's row alone: the planning decision, where the command's
-        ``move_by`` starts. Raises unless ``windows`` hold each of a demonstration's steps in step order."""
+        ``move_by`` starts, whose 8-D state every row of the segment carries as ``command_state`` with the steps since
+        as ``command_steps``, as a rollout's payload carries them. Raises unless ``windows`` hold each of a
+        demonstration's steps in step order."""
         reports = {}
         for window in windows:
             if window.trajectory_id not in reports:
@@ -395,6 +470,8 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         for trajectory_id, indices in by_trajectory.items():
             report = reports[trajectory_id]
             steps = [chosen[index].step_index for index in indices]
+            # Every segment's first step is chosen, so the first row of each segment is its planning row.
+            planned = None
             for index, step, (command, first) in zip(
                 indices, steps, window_commands(report.segments, steps), strict=True
             ):
@@ -403,7 +480,14 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
                     spans[key] = render_tool_command_ids(
                         adapter.processor, command, chat_template_kwargs=dict(adapter.family.chat_template_kwargs)
                     )
-                rows[index].update(span_ids=list(spans[key]), span_sampled=first, phase=report.phases[step])
+                planned = (rows[index]["state"], step) if first else planned
+                rows[index].update(
+                    span_ids=list(spans[key]),
+                    span_sampled=first,
+                    phase=report.phases[step],
+                    command_state=planned[0],
+                    command_steps=step - planned[1],
+                )
         return rows
 
     def save_updated_expert(
@@ -427,6 +511,16 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         self, policy: CommandFlowExpertPolicy, *, device: str | torch.device
     ) -> Callable[[Sequence[Mapping[str, Any]]], dict[str, torch.Tensor]]:
         return functools.partial(build_libero_command_observations, policy.adapter, device=device)
+
+    def command_feature_rows(
+        self, policy: CommandFlowExpertPolicy
+    ) -> Callable[[Sequence[Mapping[str, Any]]], torch.Tensor] | None:
+        """The builder of payload rows' command features, :func:`build_libero_command_feature_rows` over the policy's
+        adapter, with which a worker rebuilds a planning decision's once it drew its span; None for an expert that
+        reads none."""
+        if policy.adapter.command_feature_scales is None:
+            return None
+        return functools.partial(build_libero_command_feature_rows, policy.adapter)
 
     def binding(
         self,

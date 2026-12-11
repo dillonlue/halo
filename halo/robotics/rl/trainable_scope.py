@@ -5,6 +5,9 @@ or not at all, and a transition's density, summed over every action coordinate, 
 
 import torch
 from torch import nn
+from transformers import TrainingArguments
+
+from halo.optimizers.prefix_learning_rates import PrefixLearningRates
 
 
 def _scope_modules(policy: nn.Module, scope: str) -> list[nn.Module]:
@@ -30,6 +33,16 @@ def apply_trainable_scope(policy: nn.Module, scope: str) -> None:
         )
     for parameter in policy.parameters():
         parameter.requires_grad_(id(parameter) in trained)
+
+
+def build_expert_learning_rates(
+    policy: nn.Module, args: TrainingArguments, rate: float | None
+) -> PrefixLearningRates | None:
+    """The learning rates that step ``policy``'s action expert, the modules its class names in
+    ``ACTION_EXPERT_MODULES``, at ``rate`` beside the rest at ``args.learning_rate``; None without a rate."""
+    if rate is None:
+        return None
+    return PrefixLearningRates(args, {f"{name}.": rate for name in type(policy).ACTION_EXPERT_MODULES})
 
 
 def apply_fp32_to_scope(policy: nn.Module, scope: str) -> int:

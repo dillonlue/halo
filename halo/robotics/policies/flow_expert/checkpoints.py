@@ -11,6 +11,7 @@ from typing import Any
 
 import torch
 from safetensors.torch import load_file, save_file
+from torch import nn
 from transformers import TrainerCallback
 
 from halo.checkpoint.config_export import save_model_config
@@ -115,13 +116,19 @@ def differing_record_keys(
     return differing
 
 
-def load_flow_heads(policy: FlowExpertPolicy, directory: str | Path, dtype: torch.dtype) -> FlowExpertPolicy:
+def load_flow_heads(
+    policy: FlowExpertPolicy, directory: str | Path, dtype: torch.dtype, *, kept: nn.Module | None = None
+) -> FlowExpertPolicy:
     """``policy`` with :data:`FLOW_HEADS_FILE` from ``directory`` loaded into every module outside its backbone, each
-    moved to the backbone's device at ``dtype``. Raises, naming the keys, when the file's weights are not exactly the
-    policy's outside the backbone."""
+    moved to the backbone's device at ``dtype``; ``kept``, a submodule of the policy the file was saved without, keeps
+    the weights it was built with. Raises, naming the keys, when the file's weights are not exactly the policy's
+    outside the backbone and ``kept``."""
     path = Path(directory) / FLOW_HEADS_FILE
     weights = load_file(path)
     expected = {name for name in policy.state_dict() if _is_flow_head(name)}
+    if kept is not None:
+        prefix = next(name for name, module in policy.named_modules() if module is kept)
+        expected -= {f"{prefix}.{name}" for name in kept.state_dict()}
     if weights.keys() != expected:
         raise ValueError(
             f"{path} holds {sorted(weights.keys() - expected)} beyond and lacks {sorted(expected - weights.keys())} "

@@ -25,7 +25,8 @@ from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 class CommandFlowExpertConfig(FlowExpertConfig):
     """A :class:`FlowExpertConfig` whose supervised loss weighs the flow-matching term by ``flow_loss_weight``
     against the span's cross-entropy, and whose policy carries a sampled command for at most ``max_command_steps``
-    executed steps before it samples another, the rest of the move among them."""
+    executed steps before it samples another, the rest of the move among them. Under ``command_features`` the expert
+    also reads the command as numbers its adapter hands over, beside the backbone's states over the span."""
 
     model_type = "command_flow_expert"
 
@@ -34,6 +35,7 @@ class CommandFlowExpertConfig(FlowExpertConfig):
     # LIBERO-Spatial train splits, cut where each command completes: 58 and 74 steps, as #111's label checker measures
     # them on #120's labels. Counted in executed steps, so no executed_steps setting changes it.
     max_command_steps: int = 88
+    command_features: bool = False
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
@@ -47,6 +49,10 @@ class CommandFlowExpertConfig(FlowExpertConfig):
         if type(self.max_command_steps) is not int or self.max_command_steps < 1:
             raise ValueError(
                 f"CommandFlowExpertConfig.max_command_steps must be an int from 1, got {self.max_command_steps!r}"
+            )
+        if type(self.command_features) is not bool:
+            raise ValueError(
+                f"CommandFlowExpertConfig.command_features must be true or false, got {self.command_features!r}"
             )
 
 
@@ -108,8 +114,9 @@ class SampledSpans:
 
 class CommandFlowExpertPolicy(FlowExpertPolicy):
     """A :class:`FlowExpertPolicy` over a :class:`CommandConditioningAdapterBase`: the expert reads the backbone's
-    states over each decision's prompt and span. Given target actions, the forward returns the span's cross-entropy
-    plus ``flow_loss_weight`` times the flow-matching loss, both from one encode."""
+    states over each decision's prompt and span and, under the config's ``command_features``, the command features
+    the adapter hands over. Given target actions, the forward returns the span's cross-entropy plus
+    ``flow_loss_weight`` times the flow-matching loss, both from one encode."""
 
     config: CommandFlowExpertConfig
     config_class = CommandFlowExpertConfig
@@ -119,6 +126,12 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
             raise ValueError(
                 f"CommandFlowExpertPolicy takes a CommandFlowExpertConfig and a CommandConditioningAdapterBase, got "
                 f"{type(config).__name__} and {type(adapter).__name__}"
+            )
+        if config.command_features != bool(adapter.command_feature_dim):
+            raise ValueError(
+                f"CommandFlowExpertPolicy: the config's command_features is {config.command_features} and its "
+                f"{type(adapter).__name__} hands command features {adapter.command_feature_dim} wide; build the "
+                "adapter with command features exactly when the config reads them"
             )
         super().__init__(config, backbone, adapter)
 

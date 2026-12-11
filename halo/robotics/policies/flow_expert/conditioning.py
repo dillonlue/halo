@@ -1,7 +1,7 @@
 """What a backbone hands the flow expert, and the adapter interface each backbone implements to hand it over: its
 hidden states with their mask and the robot's proprioception, read once per decision, and the decoding of a denoised
 chunk into the robot's actions. A command adapter's backbone also writes a span after each prompt, whose positions the
-expert reads and whose logits come from the same forward, and drafts spans by a cached decode."""
+expert reads with any numeric command features, and drafts spans using a cached decode."""
 
 import math
 from abc import ABC, abstractmethod
@@ -18,19 +18,23 @@ SPAN_IDS_INPUT = "span_ids"
 SPAN_LENGTHS_INPUT = "span_lengths"
 SPAN_SAMPLED_INPUT = "span_sampled"
 SPAN_INPUTS = frozenset({SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT, SPAN_SAMPLED_INPUT})
+# The observation entry holding the numbers that describe each decision's command [B, C], built from its span and states.
+COMMAND_FEATURES_INPUT = "command_features"
 
 
 @dataclass(frozen=True, eq=False)
 class FlowConditioning:
     """One decision per row: the backbone's ``features [B, S, feature_dim]``, the bool ``feature_mask [B, S]`` that
-    marks the positions holding a token, and the normalized ``proprio [B, proprio_dim]``. ``encoded_with_grad`` is
-    the grad mode in force when it was built. Raises on other shapes and on a row with no feature to attend to, whose
-    attention would be NaN; that check reads the mask to the host."""
+    marks the positions holding a token, the normalized ``proprio [B, proprio_dim]`` and, from an adapter that hands
+    them, the fp32 ``command_features [B, command_feature_dim]`` describing the command each decision acts on.
+    ``encoded_with_grad`` is the grad mode in force when it was built. Raises on other shapes and on a row with no
+    feature to attend to, whose attention would be NaN; that check reads the mask to the host."""
 
     features: torch.Tensor
     feature_mask: torch.Tensor
     proprio: torch.Tensor
     encoded_with_grad: bool = field(default_factory=torch.is_grad_enabled)
+    command_features: torch.Tensor | None = None
 
     def __post_init__(self):
         batch = self.features.shape[0] if self.features.dim() == 3 else -1
@@ -47,6 +51,12 @@ class FlowConditioning:
                 f"FlowConditioning needs float features [B, S, C], a bool feature_mask [B, S] and float proprio "
                 f"[B, P], got {self.features.dtype} {tuple(self.features.shape)}, {self.feature_mask.dtype} "
                 f"{tuple(self.feature_mask.shape)} and {self.proprio.dtype} {tuple(self.proprio.shape)}"
+            )
+        command = self.command_features
+        if command is not None and (command.dtype != torch.float32 or command.dim() != 2 or command.shape[0] != batch):
+            raise ValueError(
+                f"FlowConditioning needs fp32 command_features [{batch}, C] or none, got {command.dtype} "
+                f"{tuple(command.shape)}"
             )
         if not bool(self.feature_mask.any(dim=1).all()):
             raise ValueError("FlowConditioning.feature_mask leaves a row with no feature for the expert to attend to")
@@ -131,11 +141,13 @@ class CommandFlowConditioning(FlowConditioning):
 
 class ConditioningAdapterBase(ABC):
     """One backbone's side of a flow-expert policy, and its only model-specific part. ``feature_dim`` is the width of
-    the hidden states it hands over and ``proprio_dim`` that of the proprioception; the expert projects both to its
-    own width. An adapter holds no parameter: the backbone and the expert hold every weight."""
+    the hidden states it hands over, ``proprio_dim`` that of the proprioception and ``command_feature_dim`` that of the
+    numbers describing each decision's command, 0 for an adapter that hands none; the expert projects each to its own
+    width. An adapter holds no parameter: the backbone and the expert hold every weight."""
 
     feature_dim: int
     proprio_dim: int
+    command_feature_dim: int = 0
 
     @abstractmethod
     def encode(self, backbone: nn.Module, observations: Mapping[str, torch.Tensor]) -> FlowConditioning:

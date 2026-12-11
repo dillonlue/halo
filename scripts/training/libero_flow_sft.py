@@ -1,8 +1,8 @@
 """Flow-matching SFT of a flow-expert policy of any LIBERO flow family on LIBERO demonstrations through Halo's SFT
 trainer: windows of one or more suites' split manifests over a trajectory store, built as the family's rollout worker
 builds its inputs, labeled with subgoal commands for a family that writes one, the expert trained over the frozen
-backbone or the whole policy, and saved at the end (and every expert_save_steps steps into expert-<step>) with the
-record that names its family, which collect_rollouts.py loads."""
+backbone or the whole policy, at a learning rate of its own when set, and saved at the end (and every
+expert_save_steps steps into expert-<step>) with the record that names its family, which collect_rollouts.py loads."""
 
 import functools
 import logging
@@ -51,7 +51,7 @@ from halo.robotics.policies.libero_flow_families import (
 )
 from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, build_libero_flow_expert_config
 from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
-from halo.robotics.rl.trainable_scope import apply_trainable_scope
+from halo.robotics.rl.trainable_scope import apply_trainable_scope, build_expert_learning_rates
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.sft import DistributedSFTTrainer
 
@@ -171,7 +171,9 @@ def main():
     family = require_libero_flow_family(args.flow_family)
     _reject_off_family_args(args, family, parallelism.world_size)
     expert_config = build_libero_flow_expert_config(
-        family.expert_config_class, args.flow_expert, **present(flow_loss_weight=args.flow_loss_weight)
+        family.expert_config_class,
+        args.flow_expert,
+        **present(flow_loss_weight=args.flow_loss_weight, command_features=args.command_features),
     )
     device = "cpu" if sft_config.use_cpu or not torch.cuda.is_available() else f"cuda:{context.local_rank}"
     revision = model_config.model_revision if differs_from_default(model_config, "model_revision") else None
@@ -229,6 +231,9 @@ def main():
         )
     if args.expert_save_steps is not None:
         callbacks.append(FlowExpertSnapshotCallback(save_expert, args.expert_save_steps))
+    rates = build_expert_learning_rates(policy, sft_config, args.expert_learning_rate)
+    if rates is not None:
+        callbacks.append(rates)
     disable_trl_dataset_prep(sft_config)
     # HF's column pruning would drop the payload columns, which the collator reads and no forward argument names.
     sft_config.remove_unused_columns = False
@@ -242,6 +247,7 @@ def main():
         processing_class=family.processing_class(policy),
         data_collator=collator,
         callbacks=callbacks,
+        optimizer_cls_and_kwargs=None if rates is None else rates.optimizer_cls_and_kwargs,
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )
     if is_command_flow_family(family):

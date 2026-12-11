@@ -17,15 +17,23 @@ from halo.models.introspection.module_tree import backbone_with_layers, decoder_
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LIBERO_CAMERAS
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
-from halo.robotics.policies.flow_expert.conditioning import SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT, SpanDraft
+from halo.robotics.policies.flow_expert.conditioning import (
+    COMMAND_FEATURES_INPUT,
+    SPAN_IDS_INPUT,
+    SPAN_LENGTHS_INPUT,
+    FlowConditioning,
+    SpanDraft,
+)
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.objective import flow_matching_loss
+from halo.robotics.policies.libero_command_features import LIBERO_COMMAND_FEATURE_DIM
 from halo.robotics.policies.libero_policy import read_libero_frames
 from halo.robotics.policies.libero_tool_commands import LIBERO_TOOL_COMMAND_MAX_TOKENS
 from halo.robotics.policies.robot_tools import ROBOT_TOOLS
 from halo.robotics.policies.vlm_conditioning.commands import COMMAND_FLOW_TOKEN_BUDGETS, NO_FEEDBACK
 from halo.robotics.policies.vlm_conditioning.families import VLM_CONDITIONING_FAMILIES
 from halo.robotics.policies.vlm_conditioning.libero import LIBERO_FLOW_TOKEN_BUDGETS, build_libero_flow_observations
+from tests.common.flow_expert_backbone import draw_command_projection
 from tests.common.tiny_vlm_backbones import (
     LIBERO_FRAME_SIDE,
     assistant_span,
@@ -105,6 +113,10 @@ def _with_spans(adapter, observations, spans: list[list[int]], sampled: list[boo
 def _decided(policy, images: ImageStore, spans, sampled, *, seed: int = 0):
     contexts = libero_contexts(images, INSTRUCTIONS[: len(spans)], seed)
     return _with_spans(policy.adapter, _observations(policy.adapter, images, contexts), spans, sampled)
+
+
+def _command_features(rows: int, seed: int = 0) -> torch.Tensor:
+    return torch.randn(rows, LIBERO_COMMAND_FEATURE_DIM, generator=torch.Generator().manual_seed(seed))
 
 
 def _noise(policy, rows: int, seed: int = 0) -> torch.Tensor:
@@ -302,16 +314,25 @@ def _untouched(grads, names) -> bool:
     return all(grads[name] is None or not bool(grads[name].ne(0).any()) for name in names)
 
 
-def test_each_loss_reaches_the_layers_it_reads_and_the_joint_gradient_is_their_sum(model_type, images):
+@pytest.mark.parametrize("command_features", [False, True])
+def test_each_loss_reaches_the_layers_it_reads_and_the_joint_gradient_is_their_sum(
+    model_type, images, command_features
+):
     """In fp64, the span's cross-entropy reaches the tied embedding and head, every decoder layer, the final norm, the
     projector and the vision tower, and not the expert. The flow-matching loss reaches the expert, the projector, the
     vision tower, the embedding and every layer below the read, and sends exactly zero to the layers at and above it
     and to the final norm. The forward's joint loss has the gradient of the cross-entropy plus the weighted
     flow-matching loss, to 1e-7 of the largest gradient: even in fp64, both towers' eager attention takes its softmax,
-    and Qwen3.5's linear attention its recurrence, in fp32."""
+    and Qwen3.5's linear attention its recurrence, in fp32. With command features, every weight of the command
+    projection (its output layer drawn) takes the flow-matching gradient and none of the cross-entropy's, and the
+    features, numbers built from sampled tokens and recorded states, carry no gradient anywhere."""
     weight = 0.5
-    policy = tiny_command_flow_policy(model_type, flow_loss_weight=weight).double().eval()
+    policy = tiny_command_flow_policy(model_type, flow_loss_weight=weight, command_features=command_features)
+    policy = policy.double().eval()
     observations = _decided(policy, images, _spans(model_type), [True, True, False])
+    if command_features:
+        draw_command_projection(policy)
+        observations[COMMAND_FEATURES_INPUT] = _command_features(3)
     actions = 0.5 * _noise(policy, 3, seed=2)
     target_mask = torch.ones(3, policy.config.chunk_size, dtype=torch.bool)
     parameters = dict(policy.named_parameters())
@@ -337,7 +358,12 @@ def test_each_loss_reaches_the_layers_it_reads_and_the_joint_gradient_is_their_s
     projector = [name for name in parameters if name.startswith(PROJECTORS[model_type])]
     tower = [name for name in parameters if name.startswith(VISION_TOWERS[model_type])]
     expert = [name for name in parameters if name.startswith("expert.")]
-    assert projector and tower and 1 <= read < len(layers)
+    projection = [name for name in expert if name.startswith("expert.command_proj.")]
+    assert projector and tower and 1 <= read < len(layers) and bool(projection) == command_features
+    for name in projection:
+        assert _reached(flow, [name]) and _untouched(token, [name]), name
+    if command_features:
+        assert not policy.encode_observation(observations).command_features.requires_grad
     for group in (embedding, named(text.norm), projector, tower, *layers):
         assert _reached(token, group)
     assert _untouched(token, expert)
@@ -354,6 +380,53 @@ def test_each_loss_reaches_the_layers_it_reads_and_the_joint_gradient_is_their_s
     for name, grad in expected.items():
         received = torch.zeros_like(grad) if joint[name] is None else joint[name]
         torch.testing.assert_close(received, grad, rtol=1e-6, atol=1e-7 * largest, msg=name)
+
+
+def test_the_command_features_move_the_velocity_where_a_zero_projection_leaves_the_expert_as_without_them(
+    model_type, images
+):
+    """Built last from the same seed, the command projection leaves every other weight as an expert without it draws,
+    and at its zero output the velocity is bit for bit that expert's. Once its output layer moves, each row's velocity
+    follows that row's command features, and one decision twice in a batch of two moves alike in both slots, as a
+    rollout's replay needs. An expert refuses a conditioning without the features it reads, or with features it does
+    not, and a policy refuses an adapter that hands features its config does not read."""
+    off = tiny_command_flow_policy(model_type).eval()
+    on = tiny_command_flow_policy(model_type, command_features=True).eval()
+    projection = {f"expert.command_proj.{name}" for name in on.expert.command_proj.state_dict()}
+    assert on.state_dict().keys() - off.state_dict().keys() == projection
+    assert all(torch.equal(on.state_dict()[name], tensor) for name, tensor in off.state_dict().items())
+    observations = _decided(off, images, _spans(model_type), [True, True, False])
+    features = _command_features(3)
+    noise = _noise(off, 3)
+    with torch.no_grad():
+        without = off.encode_observation(observations)
+        reading = on.encode_observation({**observations, COMMAND_FEATURES_INPUT: features})
+    assert torch.equal(_velocity(on, reading, noise), _velocity(off, without, noise))
+    draw_command_projection(on)
+    moved = _velocity(on, reading, noise)
+    changed = features.clone()
+    changed[0] += 1.0
+    other = _velocity(on, replace(reading, command_features=changed), noise)
+    assert not torch.equal(other[0], moved[0]) and torch.equal(other[1:], moved[1:])
+    twice = [0, 0]
+    pair = FlowConditioning(
+        features=reading.features[twice],
+        feature_mask=reading.feature_mask[twice],
+        proprio=reading.proprio[twice],
+        command_features=reading.command_features[twice],
+    )
+    with torch.no_grad():
+        slots = on.expert(noise[twice], torch.full((2,), 0.7), pair)
+    assert torch.equal(slots[0], slots[1])
+    with pytest.raises(
+        ValueError,
+        match=f"reads command features {LIBERO_COMMAND_FEATURE_DIM} wide, and the conditioning carries none",
+    ):
+        _velocity(on, without, noise)
+    with pytest.raises(ValueError, match="reads no command features"):
+        _velocity(off, reading, noise)
+    with pytest.raises(ValueError, match="with command features exactly when the config reads them"):
+        CommandFlowExpertPolicy(on.config, on.backbone, off.adapter)
 
 
 def test_a_decision_encodes_alike_alone_and_batched_and_bit_for_bit_in_every_slot(policy, model_type, images):

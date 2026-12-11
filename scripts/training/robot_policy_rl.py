@@ -71,7 +71,7 @@ from halo.robotics.rl.recorded_likelihoods import (
     verify_behavior_policy,
 )
 from halo.robotics.rl.rollout_groups import group_rollouts
-from halo.robotics.rl.trainable_scope import apply_trainable_scope
+from halo.robotics.rl.trainable_scope import apply_trainable_scope, build_expert_learning_rates
 from halo.robotics.rollouts.policy_loading import GEM4_BOUNDS_FILE, read_gem4_bounds
 from halo.robotics.rollouts.policy_workers import resolve_command_flow_sampling, resolve_flow_schedule
 from halo.robotics.schema import PolicyFingerprints
@@ -309,6 +309,8 @@ def _reject_flow_settings(args: RobotPolicyRLScriptArguments) -> None:
         )
     if args.trainable_scope is not None:
         raise ValueError("trainable_scope picks what a flow policy's update trains; GEM-4's trains its whole policy")
+    if args.expert_learning_rate is not None:
+        raise ValueError("expert_learning_rate steps a flow policy's action expert at its own rate; GEM-4 has none")
 
 
 def _gem4_gaussian_update(
@@ -715,6 +717,9 @@ def main():
     _verify_rollout_feedback(args, trajectories)
     update = _UPDATE_BUILDERS[binding.key](binding, args, config, model_config, context, device, store, trajectories)
     callbacks = configure_balancing_and_build_callbacks(args, config, update.model, context)
+    rates = build_expert_learning_rates(update.model, config, args.expert_learning_rate)
+    if rates is not None:
+        callbacks.append(rates)
     trainer = ContinuousPolicyTrainer(
         model=update.model,
         args=config,
@@ -725,6 +730,7 @@ def main():
         value_bootstrap_rows=update.bootstrap_rows,
         evaluator=update.evaluator,
         reference_model=update.reference_model,
+        optimizer_cls_and_kwargs=None if rates is None else rates.optimizer_cls_and_kwargs,
         **distributed_trainer_kwargs(args, context.parallelism_config, dataset_presharded=False),
     )
     reward_metrics = _reward_metrics(trajectories, args.reward_weights)
