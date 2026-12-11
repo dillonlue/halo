@@ -3,8 +3,10 @@ towers cut to a few narrow layers, its own processor and chat template, the cond
 them, the assistant spans its template writes, and LIBERO decisions to render through them."""
 
 import copy
+import dataclasses
 import functools
 import math
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -14,6 +16,7 @@ from transformers import AutoModelForImageTextToText, AutoProcessor, PreTrainedM
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LEROBOT_LIBERO_STATE_LAYOUT, LIBERO_ACTION_SPEC, LIBERO_CAMERAS
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
+from halo.robotics.policies.flow_expert.conditioning import CommandConditioningAdapterBase, SpanDraft
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
 from halo.robotics.policies.libero_policy import build_libero_payload
 from halo.robotics.policies.libero_tool_commands import LIBERO_ROBOT_TOOLS, ToolCommand, render_tool_command_ids
@@ -177,10 +180,17 @@ def command_span_ids(policy: CommandFlowExpertPolicy, command: ToolCommand) -> l
     return list(render_tool_command_ids(policy.adapter.processor, command, chat_template_kwargs=kwargs))
 
 
+def change_span_drafts(adapter: CommandConditioningAdapterBase, change: Callable[[SpanDraft], SpanDraft]) -> None:
+    """Has every step of ``adapter``'s cached decode, its prefill included, hand on ``change`` of its draft."""
+    prefill, step = adapter.prefill_span_draft, adapter.step_span_draft
+    adapter.prefill_span_draft = lambda *args, **kwargs: change(prefill(*args, **kwargs))
+    adapter.step_span_draft = lambda *args, **kwargs: change(step(*args, **kwargs))
+
+
 def force_command_span(policy: CommandFlowExpertPolicy, span: list[int], temperature: float) -> None:
-    """Raises the logit of ``span[j]`` at span slot ``j`` of every forward that projects the span's logits, so a draw
-    at ``temperature`` writes ``span`` with probability about ``1 - exp(-20)`` per token, and leaves every forward
-    that projects fewer positions as it is."""
+    """Raises the logit of ``span[j]`` at span slot ``j`` of every forward that projects the span's logits and of every
+    draft step that predicts slot ``j``, so a draw at ``temperature`` writes ``span`` with probability about ``1 -
+    exp(-20)`` per token, and leaves every other forward as it is."""
     head = policy.backbone.get_output_embeddings()
     slots, ids = torch.arange(len(span)), torch.tensor(span)
     raised = temperature * (math.log(head.out_features) + 20)
@@ -192,7 +202,14 @@ def force_command_span(policy: CommandFlowExpertPolicy, span: list[int], tempera
         logits[:, slots, ids] += raised
         return logits
 
+    def raise_draft(draft: SpanDraft) -> SpanDraft:
+        rows = ((draft.slots >= 0) & (draft.slots < len(span))).nonzero().flatten()
+        logits = draft.logits.clone()
+        logits[rows, ids.to(rows.device)[draft.slots[rows]]] += raised
+        return dataclasses.replace(draft, logits=logits)
+
     head.register_forward_hook(raise_span)
+    change_span_drafts(policy.adapter, raise_draft)
 
 
 def build_forced_span_loader(loader, command: ToolCommand = MOVE_TO):

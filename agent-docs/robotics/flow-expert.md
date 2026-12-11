@@ -112,7 +112,10 @@ for the expert to act on. Its adapter subclasses `CommandConditioningAdapterBase
 `encode_frames` and `with_spans`. Its `encode` returns a `CommandFlowConditioning`, whose features cover prompt and
 span, with `span_ids`, `span_mask`, `span_sampled [B]` and, unless encoded with `span_logits=False`, the fp32
 `span_logits [B, M, V]` predicting each slot from the same forward, -inf outside the span vocabulary.
-`tempered_log_probs(T)` is `log_softmax(span_logits / T)`, and `span_log_probs(T)` each span token's entry. The
+`tempered_log_probs(T)` is `tempered_log_softmax(span_logits, T)`, `log_softmax(span_logits / T)`, and
+`span_log_probs(T)` each span token's entry. The base also declares the cached decode a sampler drafts spans with:
+`prefill_span_draft` starts it and `step_span_draft` moves it one position on, each returning a `SpanDraft` whose fp32
+`logits [B, V]` predict span slot `slots[b]` of row `b`, negative while the row's prompt goes on. The
 [VLM command adapter](vlm-conditioning.md#command-spans) implements it for Ministral 3 and Neso-4B.
 
 `CommandFlowExpertPolicy` (`command_policy.py`) is the policy over such an adapter, with a `CommandFlowExpertConfig`,
@@ -129,17 +132,33 @@ train splits, cut where each command completes: 58 and 74 steps.
 - The flow-matching loss reaches the expert, the input embeddings (tied to the head), the projector, the vision tower
   and the decoder layers below the read. It sends exactly zero to the layers at and above the read and to the final
   norm, which only the cross-entropy reaches.
-- `sample_span(observations, temperature=T, generator=..., max_tokens=None)` draws each row's span from the softmax
-  over the span vocabulary at T, one token per forward, until the row draws the terminator or `max_tokens` tokens, the
-  adapter's `max_span_tokens` unless given; every forward still projects all `max_span_tokens` slots. It encodes
-  the frames once, then every forward encodes the whole decision at one shape and draws slot `j` from the whole
-  `[B, M, V]` log-softmax, so an update's encode of the finished span at that batch shape gives the recorded
-  log-probabilities bit for bit, where a KV cache would round them apart. A batch takes its longest span plus one
-  forwards, each holding fp32 span logits of 59 MB per row on Ministral 3 and 111 MB on Qwen3.5 at the 112-token
-  bound, and their log-softmax as much again. It calls the backbone outside the policy's own call and stops when every
-  row has ended, so it runs on an unsharded policy.
+- `sample_span(observations, temperature=T, generator=..., max_tokens=None, greedy=False, drawn_rows=None)` draws a
+  span for each of the first `drawn_rows` rows, every row unless given, from the softmax over the span vocabulary at
+  T, until the row draws the terminator or `max_tokens` tokens, the adapter's `max_span_tokens` unless given. The
+  rows past `drawn_rows` pad the batch, keep their empty spans and draw nothing. It samples speculatively:
+  - the cached decode drafts every span, and one encode of the whole batch at its shape verifies the drafts;
+  - a drafted token stands with probability `min(1, p/q)`, `p` the encode's probability of it and `q` the draft's.
+    A row's first token that does not stand is redrawn from `max(0, p - q)`, normalized, and the row is drafted on from
+    there and the batch encoded again. Acceptance and residual read fp64 distributions each normalized to 1, so a
+    rejection leaves the residual mass unless `p` and `q` agree to fp64 rounding;
+  - every token is thus drawn from the encode's `tempered_log_probs(T)`, however far the draft rounds or errs, and the
+    last encode, over the finished spans, records each token's log-probability, bit for bit what an update's encode
+    of the spans at that batch shape gives, and the conditioning for the denoising chain;
+  - under `greedy` a drafted token stands when it is the encode's argmax, which replaces the first that is not, so a
+    greedy span is the encode's slot-by-slot argmax.
+
+  It encodes the frames once. A batch takes one draft and one encode when every drafted token stands. Each round with
+  a rejection adds an encode, and a draft unless every redrawn row ended at its redrawn token. It holds the encode's
+  fp32 span logits, 59 MB per row on Ministral 3 and 111 MB on Qwen3.5 at the 112-token bound, and their log-softmax
+  and the draft's log-probabilities as much again each. It calls the backbone outside the policy's own call, and how
+  many forwards it runs depends on the rows, so it runs on an unsharded policy.
 - `SampledSpans` holds the observations with their spans, each token's log-probability, whether each row reached its
   terminator, and the conditioning for the denoising chain, which carries no span logits.
+
+`tests/cpu/robotics/test_command_span_sampler.py` samples over a tiny `TinyCommandAdapter` whose draft favors one id
+by e^2 and the terminator by e^-1. At T 0.7 and 1, 5,970 spans pass a chi-square test against the span law of the
+encode's softmax, as directly sampled spans do, and fail it against the draft's at p below 1e-12. Padding rows take no
+draw from the generator, and a greedy span is the encode's argmax however the draft errs.
 
 ## Training through the SFT path
 

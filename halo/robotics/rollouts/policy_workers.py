@@ -31,15 +31,19 @@ FLOW_SCHEDULE_SAMPLING = "flow_schedule"
 # The sampling setting a command flow decision adds: how its span is drawn, as ``{"temperature", "max_tokens"}``.
 COMMAND_SAMPLING = "command"
 
+# A decision waiting for a forward: its payload, sampling settings, batch key and the future its answer goes to.
+_QueuedDecision = tuple[dict[str, Any], dict[str, Any], Any, asyncio.Future]
+
 
 class PolicyWorkerBase(ABC):
-    """Batches decisions for :meth:`act_batch`, which subclasses implement; ``policy_version`` names the weights."""
+    """Batches decisions for :meth:`act_batch`, which subclasses implement; ``policy_version`` names the weights. A
+    forward holds decisions of one :meth:`batch_key` alone."""
 
     def __init__(self, *, policy_version: int, max_batch: int = 8, batch_window_s: float = 0.005):
         self.policy_version = policy_version
         self.max_batch = max_batch
         self.batch_window_s = batch_window_s
-        self._queue: asyncio.Queue[tuple[dict[str, Any], dict[str, Any], asyncio.Future]] | None = None
+        self._queue: asyncio.Queue[_QueuedDecision] | None = None
         self._runner: asyncio.Task | None = None
         self.batches_run = 0
         self.decisions_answered = 0
@@ -54,38 +58,48 @@ class PolicyWorkerBase(ABC):
         None where the worker declares none."""
         return None
 
+    def batch_key(self, payload: dict[str, Any], sampling: dict[str, Any]) -> Any:
+        """What decisions sharing a forward have in common: their sampling settings."""
+        return sampling
+
     async def act(self, payload: dict[str, Any], sampling: dict[str, Any]) -> tuple[dict[str, Any], int]:
-        """The raw result for one decision and the policy version that produced it."""
+        """The raw result for one decision and the policy version that produced it. Raises what :meth:`batch_key`
+        raises on the decision, before it is queued."""
+        key = self.batch_key(payload, sampling)
         if self._queue is None:
             self._queue = asyncio.Queue()
             self._runner = asyncio.get_running_loop().create_task(self._serve())
         future = asyncio.get_running_loop().create_future()
-        await self._queue.put((payload, sampling, future))
+        await self._queue.put((payload, sampling, key, future))
         return await future
 
     async def _serve(self) -> None:
         assert self._queue is not None
+        # Decisions taken from the queue that wait for a forward of their own key, oldest first: the oldest heads the
+        # next forward, so no decision waits behind ones that arrived after it.
+        held: list[_QueuedDecision] = []
         while True:
-            pending = [await self._queue.get()]
+            if not held:
+                held.append(await self._queue.get())
+            key = held[0][2]
+            taken = [index for index, item in enumerate(held) if item[2] == key][: self.max_batch]
+            batch = [held[index] for index in taken]
+            held = [item for index, item in enumerate(held) if index not in taken]
             deadline = asyncio.get_running_loop().time() + self.batch_window_s
-            while len(pending) < self.max_batch:
+            while len(batch) < self.max_batch:
                 timeout = deadline - asyncio.get_running_loop().time()
                 if timeout <= 0:
                     break
                 try:
-                    pending.append(await asyncio.wait_for(self._queue.get(), timeout))
+                    item = await asyncio.wait_for(self._queue.get(), timeout)
                 except TimeoutError:
                     break
-            # One sampling setting per forward: decisions asking for another wait for the next batch.
-            sampling = pending[0][1]
-            batch = [item for item in pending if item[1] == sampling]
-            for item in pending:
-                if item[1] != sampling:
-                    self._queue.put_nowait(item)
+                (batch if item[2] == key else held).append(item)
+            sampling = batch[0][1]
             try:
                 results = await asyncio.to_thread(self.act_batch, [item[0] for item in batch], sampling)
             except Exception as error:
-                for _, _, future in batch:
+                for *_, future in batch:
                     if not future.done():
                         future.set_exception(error)
                 continue
@@ -93,7 +107,7 @@ class PolicyWorkerBase(ABC):
             self.decisions_answered += len(batch)
             # A decision whose episode was cancelled meanwhile holds a cancelled future, and setting it would raise
             # here and stop this loop for every other episode.
-            for (_, _, future), result in zip(batch, results, strict=True):
+            for (*_, future), result in zip(batch, results, strict=True):
                 if not future.done():
                     future.set_result((result, self.policy_version))
 
@@ -428,11 +442,12 @@ class CommandFlowModelWorker(PolicyWorkerBase):
     in ``tool_call_syntax`` and runs the Flow-SDE chain on its encode. A motor decision, whose payload carries an
     earlier decision's ``span_ids``, re-encodes that span on its own observation and runs the chain, drawing no token.
     ``build_observations(payloads)`` builds the observation tensors on the policy's device, each payload's span carried.
-    Each kind runs in forwards of its own, every one of ``max_batch`` rows, its padding repeating the last decision, so
-    an update scores each row at the shape it was sampled at; ``describe_numerics(batch_size=max_batch)`` names how they
-    compute. One generator, seeded by ``seed``, draws every span token, initial noise and transition noise. A planning
-    answer holds the span's ids, each token's fp32 log-probability, the span's text and the command it parsed to; every
-    answer but for a span that parsed to none holds the decoded chunk and the path."""
+    Each kind runs in forwards of its own, every one of ``max_batch`` rows, filled from the queue with decisions of its
+    kind before its padding repeats the last decision, so an update scores each row at the shape it was sampled at;
+    ``describe_numerics(batch_size=max_batch)`` names how they compute. One generator, seeded by ``seed``, draws every
+    span token, initial noise and transition noise, and a padding row draws no token. A planning answer holds the
+    span's ids, each token's fp32 log-probability, the span's text and the command it parsed to; every answer but for a
+    span that parsed to none holds the decoded chunk and the path."""
 
     def __init__(
         self,
@@ -458,6 +473,10 @@ class CommandFlowModelWorker(PolicyWorkerBase):
     def numerics(self) -> dict[str, Any]:
         return self.describe_numerics(batch_size=self.max_batch)
 
+    def batch_key(self, payload: dict[str, Any], sampling: dict[str, Any]) -> Any:
+        """The sampling settings and whether the decision plans, so a forward fills its rows with one kind."""
+        return payload["span_ids"] is None, sampling
+
     @torch.no_grad()
     def act_batch(self, payloads: list[dict[str, Any]], sampling: dict[str, Any]) -> list[dict[str, Any]]:
         if len(payloads) > self.max_batch:
@@ -481,7 +500,11 @@ class CommandFlowModelWorker(PolicyWorkerBase):
     def _plan(self, payloads: list[dict[str, Any]], settings: CommandFlowSampling) -> list[dict[str, Any]]:
         observations = self._forward_rows(payloads)
         spans = self.model.sample_span(
-            observations, temperature=settings.temperature, generator=self.generator, max_tokens=settings.max_tokens
+            observations,
+            temperature=settings.temperature,
+            generator=self.generator,
+            max_tokens=settings.max_tokens,
+            drawn_rows=len(payloads),
         )
         paths = _denoised_answers(
             self.model,

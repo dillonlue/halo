@@ -1,7 +1,7 @@
 """What a backbone hands the flow expert, and the adapter interface each backbone implements to hand it over: its
 hidden states with their mask and the robot's proprioception, read once per decision, and the decoding of a denoised
 chunk into the robot's actions. A command adapter's backbone also writes a span after each prompt, whose positions the
-expert reads and whose logits come from the same forward."""
+expert reads and whose logits come from the same forward, and drafts spans by a cached decode."""
 
 import math
 from abc import ABC, abstractmethod
@@ -50,6 +50,17 @@ class FlowConditioning:
             )
         if not bool(self.feature_mask.any(dim=1).all()):
             raise ValueError("FlowConditioning.feature_mask leaves a row with no feature for the expert to attend to")
+
+
+def tempered_log_softmax(logits: torch.Tensor, temperature: float) -> torch.Tensor:
+    """``log_softmax(logits / temperature)`` over the last dimension, the distribution a span token is drawn from and
+    scored under. Raises unless the temperature is positive and finite."""
+    if not (math.isfinite(temperature) and temperature > 0):
+        raise ValueError(
+            f"tempered_log_softmax: temperature {temperature} gives no distribution to draw from or score; "
+            "sample at a positive, finite temperature"
+        )
+    return torch.log_softmax(logits / temperature, dim=-1)
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -108,12 +119,7 @@ class CommandFlowConditioning(FlowConditioning):
         """The fp32 ``[B, M, V]`` ``log_softmax(span_logits / temperature)``: the distribution each slot is drawn from
         at that temperature, over the ids a span may hold. Raises unless the temperature is positive and finite, and
         without span logits."""
-        if not (math.isfinite(temperature) and temperature > 0):
-            raise ValueError(
-                f"CommandFlowConditioning: temperature {temperature} gives no distribution to draw from or score; "
-                "sample at a positive, finite temperature"
-            )
-        return torch.log_softmax(self.require_span_logits() / temperature, dim=-1)
+        return tempered_log_softmax(self.require_span_logits(), temperature)
 
     def span_log_probs(self, temperature: float) -> torch.Tensor:
         """The fp32 ``[B, M]`` log-probability of each span token under :meth:`tempered_log_probs`, 0 at a slot no span
@@ -143,11 +149,24 @@ class ConditioningAdapterBase(ABC):
         actions."""
 
 
+@dataclass(frozen=True, eq=False)
+class SpanDraft:
+    """One position of a cached decode over each row's prompt and span, which a sampler drafts spans from: the fp32
+    ``logits [B, V]``, -inf at every id outside the span vocabulary, predict span slot ``slots[b]`` of row ``b``,
+    negative while the decode still reads that row's prompt, and ``cache`` holds what the next step continues from.
+    The logits equal an encode's only up to float rounding."""
+
+    logits: torch.Tensor
+    slots: torch.Tensor
+    cache: Any
+
+
 class CommandConditioningAdapterBase(ConditioningAdapterBase):
     """An adapter whose backbone also writes a span after each decision's prompt, such as a chat model's reasoning,
     tool call and turn terminator. ``encode`` appends the span :meth:`with_spans` added and returns a
     :class:`CommandFlowConditioning`. A span holds at most ``max_span_tokens`` ids, each one the bool
-    ``span_vocabulary [V]`` admits, and a sampled one ends at the first ``span_terminator_id``."""
+    ``span_vocabulary [V]`` admits, and a sampled one ends at the first ``span_terminator_id``. A cached decode,
+    :meth:`prefill_span_draft` then :meth:`step_span_draft`, drafts spans for a sampler to verify by encoding them."""
 
     max_span_tokens: int
     span_terminator_id: int
@@ -170,6 +189,24 @@ class CommandConditioningAdapterBase(ConditioningAdapterBase):
         """As :meth:`ConditioningAdapterBase.encode`, the span's positions read beside the prompt's. ``frames`` is
         :meth:`encode_frames` of these observations, encoded here when not given; under ``span_logits`` the same
         forward projects the logits predicting each span slot."""
+
+    @abstractmethod
+    def prefill_span_draft(
+        self, backbone: nn.Module, observations: Mapping[str, torch.Tensor], *, frames: Any
+    ) -> SpanDraft:
+        """Starts a cached decode of the spans after each prompt of ``observations``: one forward over each row's
+        prompt and the span :meth:`with_spans` gave it, on ``frames``, :meth:`encode_frames` of the observations."""
+
+    @abstractmethod
+    def step_span_draft(
+        self,
+        backbone: nn.Module,
+        draft: SpanDraft,
+        observations: Mapping[str, torch.Tensor],
+        span_ids: torch.Tensor,
+    ) -> SpanDraft:
+        """``draft`` one position on: each row reads the next token of its prompt in ``observations`` while its slot
+        is negative, and else slot ``draft.slots`` of ``span_ids [B, max_span_tokens]``."""
 
     def with_spans(
         self,

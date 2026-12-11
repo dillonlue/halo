@@ -52,8 +52,9 @@ The [LIBERO tool executor](vlm-conditioning.md#executing-commands) is one: it ru
 ## Inference workers
 
 `halo/robotics/rollouts/policy_workers.py` holds one model per worker. Concurrent episodes each submit a
-decision, and the worker runs what arrives within `batch_window_s`, up to `max_batch`, as one batch with one
-sampling setting. An episode cancelled while its decision waits drops only its own answer.
+decision, and the worker runs what arrives within `batch_window_s`, up to `max_batch` decisions of one `batch_key`, as
+one batch. The key is the sampling settings unless a worker adds to it, and a decision of another key waits for a
+batch of its own. An episode cancelled while its decision waits drops only its own answer.
 
 - `ChatModelWorker` samples with transformers `generate` and records the sampled token ids, their
   log-probabilities under the distribution they were drawn from (after temperature and top-p), and the prompt ids
@@ -88,12 +89,13 @@ sampling setting. An episode cancelled while its decision waits drops only its o
   `resolve_command_flow_sampling` refuses any other key, a stray `temperature` and a `top_k` or `top_p` among them. A
   planning decision, whose payload's `span_ids` is None, draws a span with `sample_span` at that temperature and bound,
   reads it back with `find_tool_command` and denoises its path on the decision with its span; a motor decision
-  re-encodes the span its payload carries on its own observation and denoises, drawing no token. Each kind runs in
-  forwards of its own, each of `max_batch` rows (`load_libero_command_flow_expert` gives 4) padded by repeating the
-  last decision, and one seeded generator draws every token and all noise. A planning answer holds the span's ids,
-  fp32 log-probabilities, text and parsed command, read through the adapter's processor; a span that parsed to none
-  gets no path. The binding renders each decision's prompt ids. A padding row draws a span of its own, so a planning
-  forward runs until the longest of them ends.
+  re-encodes the span its payload carries on its own observation, through the decoder up to one layer above the read
+  layer, and denoises, drawing no token. Its `batch_key` adds whether a decision plans, so each forward of
+  `max_batch` rows (`load_libero_command_flow_expert` gives 4) fills from the queue with one kind, and only the rows
+  the window leaves empty repeat the last decision. A padding row draws no token, and one seeded generator draws
+  every token and all noise. A planning answer holds the span's ids, fp32 log-probabilities, text and parsed
+  command, read through the adapter's processor; a span that parsed to none gets no path. The binding renders each
+  decision's prompt ids.
 
 `halo/robotics/rollouts/policy_loading.py` builds the policy and worker for each model, from a Hub id at `--revision`
 or a checkpoint. GEM-4's release is grown by RoboCasa's domain row on load and takes its q01/q99 bounds from a split

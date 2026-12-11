@@ -1,10 +1,11 @@
 """The VLM conditioning adapter for a backbone that writes a command before the flow expert acts: a decision's chat
 turn rendered with the tool schema and a feedback line, the assistant span (reasoning, tool call and the tokenizer's
-end of turn) appended as given ids, and one forward that gives the expert's features over prompt and span and the
-logits predicting each span token over the ids a span may hold."""
+end of turn) appended as given ids, one forward that gives the expert's features over prompt and span and the logits
+predicting each span token over the ids a span may hold, and the cached decode a sampler drafts spans with."""
 
+import contextlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Self
 
@@ -14,6 +15,7 @@ from torch import nn
 from transformers import PretrainedConfig, ProcessorMixin
 from transformers.modeling_outputs import BaseModelOutputWithPooling
 
+from halo.models.introspection.module_tree import backbone_with_layers, decoder_layers_attr
 from halo.robotics.artifacts import sha256_hex
 from halo.robotics.policies.flow_expert.conditioning import (
     SPAN_IDS_INPUT,
@@ -22,6 +24,7 @@ from halo.robotics.policies.flow_expert.conditioning import (
     SPAN_SAMPLED_INPUT,
     CommandConditioningAdapterBase,
     CommandFlowConditioning,
+    SpanDraft,
 )
 from halo.robotics.policies.libero_tool_commands import LIBERO_TOOL_COMMAND_MAX_TOKENS
 from halo.robotics.policies.normalization import BoundsQ99
@@ -34,6 +37,20 @@ from halo.robotics.policies.vlm_conditioning.families import require_vlm_conditi
 COMMAND_FLOW_TOKEN_BUDGETS: Mapping[str, int] = MappingProxyType({"mistral3": 912, "qwen3_5": 1024})
 # The feedback line of a decision shown no correction.
 NO_FEEDBACK = "none."
+
+
+@contextlib.contextmanager
+def _decoder_through(backbone: nn.Module, depth: int) -> Iterator[None]:
+    """Inside the block, the backbone's text decoder runs its first ``depth`` layers alone. The list is swapped on
+    the shared module, so no other thread may run the backbone meanwhile."""
+    decoder = backbone_with_layers(backbone)
+    name = decoder_layers_attr(decoder)
+    layers = getattr(decoder, name)
+    setattr(decoder, name, layers[:depth])
+    try:
+        yield
+    finally:
+        setattr(decoder, name, layers)
 
 
 class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdapterBase):
@@ -182,45 +199,85 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
         pad, on ``frames``, :meth:`encode_frames` of these observations, encoded here when not given. The features
         are ``feature_layer``'s states over prompt and span. Under ``span_logits`` the head projects, at each row's
         positions before its span slots, the logits predicting them, cast to fp32 with every id outside
-        ``span_vocabulary`` at -inf. Raises unless ``observations`` holds the family's model inputs,
-        :data:`PROPRIO_INPUT` and a span for every row."""
-        self._validate_observations(observations)
-        inputs = {name: observations[name] for name in self.family.model_inputs}
-        input_ids, attention_mask = inputs["input_ids"], inputs["attention_mask"]
-        span_ids, span_lengths = observations[SPAN_IDS_INPUT], observations[SPAN_LENGTHS_INPUT]
-        if span_ids.shape != (input_ids.shape[0], self.max_span_tokens):
-            raise ValueError(
-                f"CommandConditioningAdapter.encode: {input_ids.shape[0]} decisions take span_ids "
-                f"[{input_ids.shape[0]}, {self.max_span_tokens}], got {tuple(span_ids.shape)}; add the spans with "
-                "with_spans"
-            )
-        slots = torch.arange(self.max_span_tokens, device=input_ids.device)
-        span_mask = slots[None] < span_lengths[:, None]
-        # Every row's prompt is right-padded, so its span starts at its first pad.
-        positions = attention_mask.sum(dim=1, keepdim=True) + slots[None]
-        inputs["input_ids"] = input_ids.scatter(
-            1, positions, torch.where(span_mask, span_ids, input_ids.gather(1, positions))
-        )
-        inputs["attention_mask"] = attention_mask.scatter(1, positions, span_mask.to(attention_mask.dtype))
+        ``span_vocabulary`` at -inf. Without them the decoder stops one layer above the read layer, since nothing reads
+        a layer past it. Raises unless ``observations`` holds the family's model inputs, :data:`PROPRIO_INPUT` and a
+        span for every row."""
+        inputs, positions, span_mask = self._span_inputs(observations)
         if frames is None:
             frames = self._encode_frames(backbone, inputs)
-        # Position p predicts the token at p + 1, so the head reads the position before each slot.
-        outputs = self._backbone_outputs(
-            backbone, inputs, logits_to_keep=positions - 1 if span_logits else 1, frames=frames
-        )
-        logits = None
         if span_logits:
-            excluded = ~self.span_vocabulary.to(outputs.logits.device)
-            # In place: the head's output is the forward's largest tensor, and no backward reads it.
-            logits = outputs.logits.float().masked_fill_(excluded, float("-inf"))
+            # Position p predicts the token at p + 1, so the head reads the position before each slot.
+            outputs = self._backbone_outputs(backbone, inputs, logits_to_keep=positions - 1, frames=frames)
+        else:
+            # The last hidden state has passed the final norm, so the layer the read state feeds runs too.
+            with _decoder_through(backbone, self.feature_layer + 1):
+                outputs = self._backbone_outputs(backbone, inputs, logits_to_keep=1, frames=frames)
         return CommandFlowConditioning(
             features=outputs.hidden_states[self.feature_layer],
             feature_mask=inputs["attention_mask"].bool(),
             proprio=observations[PROPRIO_INPUT].float(),
-            span_ids=torch.where(span_mask, span_ids, 0),
+            span_ids=torch.where(span_mask, observations[SPAN_IDS_INPUT], 0),
             span_mask=span_mask,
-            span_logits=logits,
+            span_logits=self._span_vocabulary_logits(outputs.logits) if span_logits else None,
             span_sampled=observations[SPAN_SAMPLED_INPUT],
+        )
+
+    def prefill_span_draft(
+        self,
+        backbone: nn.Module,
+        observations: Mapping[str, torch.Tensor],
+        *,
+        frames: Mapping[str, BaseModelOutputWithPooling],
+    ) -> SpanDraft:
+        """One forward with the backbone's cache over each row's prompt and span, as :meth:`encode` writes them, cut
+        at the shortest row's, on ``frames``. The cut leaves no pad in the forward, so positions and a hybrid's
+        recurrent states run as each row's unpadded forward runs them, and a step then reads each longer row on
+        from it. Raises when a frame placeholder lies past the cut, where a step could not read it, and on a
+        backbone that keeps no cache."""
+        inputs, _, _ = self._span_inputs(observations)
+        input_ids = inputs["input_ids"]
+        cut = int(inputs["attention_mask"].sum(dim=1).min())
+        placeholders = ~self.span_vocabulary.to(input_ids.device)[input_ids]
+        if bool(placeholders[:, cut:].any()):
+            raise ValueError(
+                f"CommandConditioningAdapter.prefill_span_draft: a frame placeholder lies past the shortest row's "
+                f"{cut} tokens of prompt and span, where a decode step cannot read its frame; batch decisions whose "
+                "prompts differ less in length before their last frame than after it"
+            )
+        prefix = {
+            name: tensor[:, :cut] if tensor.shape == input_ids.shape else tensor
+            for name, tensor in inputs.items()
+            if name != "pixel_values"
+        }
+        outputs = backbone(**prefix, mm_encoder_outputs=dict(frames), use_cache=True, logits_to_keep=1)
+        if outputs.cache is None:
+            raise ValueError(
+                f"CommandConditioningAdapter.prefill_span_draft: {type(backbone).__name__} returned no cache, as "
+                "transformers does for a model training under gradient checkpointing; draft in eval mode"
+            )
+        prompt_lengths = observations["attention_mask"].sum(dim=1)
+        return SpanDraft(
+            logits=self._span_vocabulary_logits(outputs.logits[:, -1]), slots=cut - prompt_lengths, cache=outputs.cache
+        )
+
+    def step_span_draft(
+        self,
+        backbone: nn.Module,
+        draft: SpanDraft,
+        observations: Mapping[str, torch.Tensor],
+        span_ids: torch.Tensor,
+    ) -> SpanDraft:
+        """``draft`` one position on, each row reading its next prompt token while its slot is negative and else slot
+        ``draft.slots`` of ``span_ids [B, max_span_tokens]``. A step passes no attention mask and no positions: no
+        row holds a pad before it, so the backbone places each token after its cache."""
+        prompt_ids, slots = observations["input_ids"], draft.slots
+        positions = observations["attention_mask"].sum(dim=1) + slots
+        prompt_token = prompt_ids.gather(1, positions.clamp(max=prompt_ids.shape[1] - 1)[:, None])
+        span_token = span_ids.gather(1, slots.clamp(0, self.max_span_tokens - 1)[:, None])
+        tokens = torch.where(slots[:, None] < 0, prompt_token, span_token)
+        outputs = backbone(input_ids=tokens, cache=draft.cache, use_cache=True, logits_to_keep=1)
+        return SpanDraft(
+            logits=self._span_vocabulary_logits(outputs.logits[:, -1]), slots=slots + 1, cache=outputs.cache
         )
 
     def to_json_dict(self) -> dict[str, Any]:
@@ -237,3 +294,35 @@ class CommandConditioningAdapter(VlmConditioningAdapter, CommandConditioningAdap
             "max_span_tokens": self.max_span_tokens,
             "span_terminator": self.processor.tokenizer.eos_token,
         }
+
+    def _span_inputs(
+        self, observations: Mapping[str, torch.Tensor]
+    ) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]:
+        """The model inputs of ``observations`` with each row's span written, attended, at its first pad, the
+        positions ``[B, max_span_tokens]`` of each row's span slots and the bool slots each span holds. Raises unless
+        ``observations`` holds the family's model inputs, :data:`PROPRIO_INPUT` and a span for every row."""
+        self._validate_observations(observations)
+        inputs = {name: observations[name] for name in self.family.model_inputs}
+        input_ids, attention_mask = inputs["input_ids"], inputs["attention_mask"]
+        span_ids, span_lengths = observations[SPAN_IDS_INPUT], observations[SPAN_LENGTHS_INPUT]
+        if span_ids.shape != (input_ids.shape[0], self.max_span_tokens):
+            raise ValueError(
+                f"CommandConditioningAdapter: {input_ids.shape[0]} decisions take span_ids "
+                f"[{input_ids.shape[0]}, {self.max_span_tokens}], got {tuple(span_ids.shape)}; add the spans with "
+                "with_spans"
+            )
+        slots = torch.arange(self.max_span_tokens, device=input_ids.device)
+        span_mask = slots[None] < span_lengths[:, None]
+        # Every row's prompt is right-padded, so its span starts at its first pad.
+        positions = attention_mask.sum(dim=1, keepdim=True) + slots[None]
+        inputs["input_ids"] = input_ids.scatter(
+            1, positions, torch.where(span_mask, span_ids, input_ids.gather(1, positions))
+        )
+        inputs["attention_mask"] = attention_mask.scatter(1, positions, span_mask.to(attention_mask.dtype))
+        return inputs, positions, span_mask
+
+    def _span_vocabulary_logits(self, logits: torch.Tensor) -> torch.Tensor:
+        """The head's ``logits [..., V]`` cast to fp32 with every id outside ``span_vocabulary`` at -inf, in place: the
+        head's output is the forward's largest tensor, and no backward reads it."""
+        excluded = ~self.span_vocabulary.to(logits.device)
+        return logits.float().masked_fill_(excluded, float("-inf"))

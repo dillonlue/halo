@@ -1,10 +1,12 @@
 """The flow-expert policy over a backbone that writes a command span before the expert acts: its supervised loss is the
-span's cross-entropy plus the weighted flow-matching loss, and it samples a span one token per forward, every forward
-encoding the whole decision at one shape, so each token's recorded log-probability is the one a re-encode gives."""
+span's cross-entropy plus the weighted flow-matching loss, and it samples a span speculatively, a cached decode's
+draft verified by one encode of the whole decision at one shape, so each token is drawn from that encode's softmax and
+its recorded log-probability is the one a re-encode gives."""
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
 
 import torch
 from torch import nn
@@ -13,6 +15,7 @@ from halo.robotics.policies.flow_expert.conditioning import (
     SPAN_LENGTHS_INPUT,
     CommandConditioningAdapterBase,
     CommandFlowConditioning,
+    tempered_log_softmax,
 )
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.model import FlowExpertPolicy
@@ -46,12 +49,55 @@ class CommandFlowExpertConfig(FlowExpertConfig):
             )
 
 
+def _probabilities(log_probs: torch.Tensor) -> torch.Tensor:
+    """The fp64 distributions of fp32 log-probabilities ``[..., V]``, each normalized to sum to 1 in fp64, so that a
+    token's acceptance and the residual it is redrawn from read one distribution, and a rejection leaves the residual
+    mass unless ``p`` and ``q`` agree to fp64 rounding."""
+    probabilities = log_probs.double().exp()
+    return probabilities / probabilities.sum(dim=-1, keepdim=True)
+
+
+def _draw(log_probs: torch.Tensor, generator: torch.Generator | None, greedy: bool) -> torch.Tensor:
+    """One token per row of ``log_probs [R, V]``: drawn from :func:`_probabilities` with ``generator``, or the most
+    likely under ``greedy``."""
+    if greedy:
+        return log_probs.argmax(dim=-1)
+    return torch.multinomial(_probabilities(log_probs), 1, generator=generator).squeeze(1)
+
+
+def _find_rejection(
+    drafted: torch.Tensor,
+    draft_log_probs: torch.Tensor,
+    log_probs: torch.Tensor,
+    generator: torch.Generator | None,
+    greedy: bool,
+) -> tuple[int, int] | None:
+    """The first of one row's ``drafted [n]`` tokens that does not stand against the encode's ``log_probs [n, V]``,
+    and the token drawn in its place; None when every one stands. A token drawn from ``q`` of ``draft_log_probs [n,
+    V]`` stands with probability ``min(1, p / q)`` at its id, and the first that does not is redrawn from ``max(0, p -
+    q)``, normalized, so every token is distributed as ``p``. Under ``greedy`` a token stands when it is ``p``'s most
+    likely, which replaces the first that is not."""
+    if greedy:
+        likeliest = log_probs.argmax(dim=-1)
+        rejected = (drafted != likeliest).nonzero().flatten()
+        return None if not rejected.numel() else (int(rejected[0]), int(likeliest[rejected[0]]))
+    target, draft = _probabilities(log_probs), _probabilities(draft_log_probs)
+    ratio = target.gather(1, drafted[:, None]).squeeze(1) / draft.gather(1, drafted[:, None]).squeeze(1)
+    accepted = torch.rand(len(drafted), generator=generator, dtype=torch.float64, device=drafted.device) < ratio
+    rejected = (~accepted).nonzero().flatten()
+    if not rejected.numel():
+        return None
+    first = int(rejected[0])
+    residual = (target[first] - draft[first]).clamp(min=0)
+    return first, int(torch.multinomial(residual, 1, generator=generator))
+
+
 @dataclass(frozen=True, eq=False)
 class SampledSpans:
     """The spans :meth:`CommandFlowExpertPolicy.sample_span` drew, one decision per row: the ``observations`` holding
-    them, marked sampled, the ``conditioning`` they encode to for the denoising chain, without span logits, each drawn
-    token's fp32 log-probability ``log_probs [B, M]`` (0 past a row's span), and ``terminated [B]``, false for a row
-    that reached the span bound before its terminator."""
+    them, each drawn row's marked sampled, the ``conditioning`` they encode to for the denoising chain, without span
+    logits, each drawn token's fp32 log-probability ``log_probs [B, M]`` (0 past a row's span), and ``terminated
+    [B]``, false for a row that reached the span bound before its terminator and for a padding row."""
 
     observations: dict[str, torch.Tensor]
     conditioning: CommandFlowConditioning
@@ -108,17 +154,25 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
         generator: torch.Generator | None = None,
         max_tokens: int | None = None,
         greedy: bool = False,
+        drawn_rows: int | None = None,
     ) -> SampledSpans:
-        """Draws one span per decision of ``observations``, each holding an empty span, from the backbone's softmax
-        over the adapter's ``span_vocabulary`` at ``temperature``, one token per forward until every row has drawn the
-        adapter's terminator or ``max_tokens`` tokens, the adapter's ``max_span_tokens`` unless given. The frames are
-        encoded once; every forward then encodes the whole decision at one shape, its span so far appended, and draws
-        slot ``j`` from ``tempered_log_probs(temperature)[:, j]``, so an update's encode of the finished span at this
-        batch shape gives the recorded log-probabilities bit for bit. The conditioning it returns for the denoising
-        chain holds no span logits. Runs the backbone directly, outside this module's call, so the module must be
-        unsharded: how many forwards it runs depends on the rows. Under ``greedy`` each slot takes its most likely
-        token instead, with its log-probability at ``temperature``. Raises when a row already holds a span, and on a
-        ``max_tokens`` outside 1 to ``max_span_tokens``."""
+        """Draws one span per decision of the first ``drawn_rows`` rows of ``observations``, every row unless given,
+        each holding an empty span, from the backbone's softmax over the adapter's ``span_vocabulary`` at
+        ``temperature``, until the row draws the adapter's terminator or ``max_tokens`` tokens, the adapter's
+        ``max_span_tokens`` unless given; the rows after ``drawn_rows`` pad the batch, keep their empty spans and draw
+        nothing. The frames are encoded once.
+
+        The draw is speculative and exact. The adapter's cached decode drafts each span, one encode of the whole
+        batch at its shape verifies the drafts, and :func:`_find_rejection` keeps each row's tokens up to the first
+        it rejects and redraws that one; a row redrawn short of its end is drafted on from there and verified again.
+        Each token is thus drawn from the encode's ``tempered_log_probs(temperature)``, and the encode that verified
+        the finished spans records their log-probabilities, bit for bit what an update's encode of them at this batch
+        shape gives, and the conditioning for the denoising chain, its span logits dropped. Under ``greedy`` each slot
+        takes the encode's most likely token, with its log-probability at ``temperature``.
+
+        Runs the backbone directly, outside this module's call, so the module must be unsharded: how many forwards it
+        runs depends on the rows. Raises when a row already holds a span, on a ``max_tokens`` outside 1 to
+        ``max_span_tokens`` and on a ``drawn_rows`` outside 1 to the batch's rows."""
         held = observations[SPAN_LENGTHS_INPUT]
         if bool(held.any()):
             raise ValueError(
@@ -133,27 +187,95 @@ class CommandFlowExpertPolicy(FlowExpertPolicy):
                 f"{adapter.max_span_tokens} tokens and at least one, got max_tokens {max_tokens!r}"
             )
         rows, device = held.shape[0], held.device
+        drawn = rows if drawn_rows is None else drawn_rows
+        if type(drawn) is not int or not 1 <= drawn <= rows:
+            raise ValueError(
+                f"CommandFlowExpertPolicy.sample_span draws the spans of 1 to all {rows} rows, got drawn_rows "
+                f"{drawn_rows!r}"
+            )
         frames = adapter.encode_frames(self.backbone, observations)
+        drawing = torch.arange(rows, device=device) < drawn
         span_ids = torch.zeros(rows, adapter.max_span_tokens, dtype=torch.long, device=device)
         span_lengths = torch.zeros(rows, dtype=torch.long, device=device)
-        log_probs = torch.zeros(rows, adapter.max_span_tokens, dtype=torch.float32, device=device)
-        finished = torch.zeros(rows, dtype=torch.bool, device=device)
-        unsampled = torch.zeros(rows, dtype=torch.bool, device=device)
-        for slot in range(bound):
-            so_far = adapter.with_spans(observations, span_ids, span_lengths, sampled=unsampled)
-            step = adapter.encode(self.backbone, so_far, frames=frames).tempered_log_probs(temperature)[:, slot]
-            drawn = step.argmax(dim=-1) if greedy else torch.multinomial(step.exp(), 1, generator=generator).squeeze(1)
-            drawing = ~finished
-            span_ids[:, slot] = torch.where(drawing, drawn, 0)
-            log_probs[:, slot] = torch.where(drawing, step.gather(1, drawn[:, None]).squeeze(1), 0.0)
-            span_lengths += drawing.long()
-            finished |= drawing & (drawn == adapter.span_terminator_id)
-            if bool(finished.all()):
+        unfinished = drawing.clone()
+        while True:
+            drafted, lengths, draft_log_probs = self._draft_spans(
+                observations,
+                frames,
+                span_ids,
+                span_lengths,
+                unfinished,
+                temperature=temperature,
+                bound=bound,
+                generator=generator,
+                greedy=greedy,
+            )
+            verified = adapter.with_spans(observations, drafted, lengths, sampled=drawing)
+            conditioning = adapter.encode(self.backbone, verified, frames=frames)
+            log_probs = conditioning.tempered_log_probs(temperature)
+            redrawn = False
+            for row in unfinished.nonzero().flatten().tolist():
+                start, end = int(span_lengths[row]), int(lengths[row])
+                rejection = _find_rejection(
+                    drafted[row, start:end],
+                    draft_log_probs[row, start:end],
+                    log_probs[row, start:end],
+                    generator,
+                    greedy,
+                )
+                if rejection is None:
+                    span_ids[row], span_lengths[row], unfinished[row] = drafted[row], end, False
+                    continue
+                slot, token = start + rejection[0], rejection[1]
+                span_ids[row] = 0
+                span_ids[row, :slot], span_ids[row, slot], span_lengths[row] = drafted[row, :slot], token, slot + 1
+                unfinished[row] = token != adapter.span_terminator_id and slot + 1 < bound
+                redrawn = True
+            if not redrawn:
                 break
-        sampled = adapter.with_spans(observations, span_ids, span_lengths, sampled=~unsampled)
+        last = drafted.gather(1, (lengths - 1).clamp(min=0)[:, None]).squeeze(1)
         return SampledSpans(
-            observations=sampled,
-            conditioning=adapter.encode(self.backbone, sampled, frames=frames, span_logits=False),
-            log_probs=log_probs,
-            terminated=finished,
+            observations=verified,
+            conditioning=replace(conditioning, span_logits=None),
+            log_probs=conditioning.span_log_probs(temperature),
+            terminated=drawing & (last == adapter.span_terminator_id),
         )
+
+    def _draft_spans(
+        self,
+        observations: Mapping[str, torch.Tensor],
+        frames: Any,
+        span_ids: torch.Tensor,
+        span_lengths: torch.Tensor,
+        unfinished: torch.Tensor,
+        *,
+        temperature: float,
+        bound: int,
+        generator: torch.Generator | None,
+        greedy: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Each ``unfinished`` row's span, its first ``span_lengths`` tokens of ``span_ids`` kept, drafted on through
+        the adapter's cached decode until it draws the terminator or holds ``bound`` tokens: the ids ``[B, M]`` and
+        lengths ``[B]``, every other row's span as given, and the fp32 log-probabilities ``[B, M, V]`` each drafted
+        token was drawn from, None when no row is unfinished."""
+        adapter = self.adapter
+        ids, lengths = span_ids.clone(), span_lengths.clone()
+        if not bool(unfinished.any()):
+            return ids, lengths, None
+        so_far = adapter.with_spans(observations, ids, lengths, sampled=lengths > 0)
+        draft = adapter.prefill_span_draft(self.backbone, so_far, frames=frames)
+        draft_log_probs = torch.zeros((*ids.shape, draft.logits.shape[-1]), dtype=torch.float32, device=ids.device)
+        drafting = unfinished.clone()
+        while bool(drafting.any()):
+            ready = (drafting & (draft.slots == lengths)).nonzero().flatten()
+            if ready.numel():
+                slots = lengths[ready]
+                step = tempered_log_softmax(draft.logits[ready], temperature)
+                tokens = _draw(step, generator, greedy)
+                ids[ready, slots], draft_log_probs[ready, slots] = tokens, step
+                lengths[ready] += 1
+                drafting[ready] = (tokens != adapter.span_terminator_id) & (lengths[ready] < bound)
+                if not bool(drafting.any()):
+                    break
+            draft = adapter.step_span_draft(self.backbone, draft, so_far, ids)
+        return ids, lengths, draft_log_probs

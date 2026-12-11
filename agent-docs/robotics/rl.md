@@ -560,9 +560,12 @@ observations through the family's builder and marks each sampled span.
 `CommandFlowSdeEvaluator(sampling, fingerprints)` (`command_flow_evaluation.py`) scores at `logprob_level: factor`, `M +
 K` units per decision with `M` the adapter's span bound, from one encode of each decision's prompt and span:
 
-- slot `j` is `log_softmax(span_logits / T)` at its recorded token, as `sample_span` drew it, so at the worker's batch
-  shape the first step's ratio is exactly 1. It counts on a decision that sampled its span, for `j` below the span's
-  length, the terminator included.
+- slot `j` is `log_softmax(span_logits / T)` at its recorded token. `sample_span` drew the token from that softmax
+  and recorded it from the encode that verified the span, the evaluator's own encode at the worker's batch shape, so
+  the first step's ratio is exactly 1. It counts on a decision that sampled its span, for `j` below the span's length,
+  the terminator included. On one H200 (job 19369520) the phase-1 Ministral 3 expert collected two episodes of
+  `libero-spatial-joint-parity-sde-1x1-h64` in 24 s, its spans in 6.6 s of it, and the update's first step logged
+  `ratio` 1 and `rollout_gap` 0 on both branches.
 - transition `k` is rescored on the recorded path under that encode's conditioning through `rescore_recorded_paths`,
   which `FlowSdeEvaluator` shares. It counts where the decision sampled a path.
 

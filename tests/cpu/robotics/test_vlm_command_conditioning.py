@@ -1,7 +1,8 @@
 """The command conditioning adapter and the command flow policy on tiny Ministral 3 3B and Neso-4B towers under each
 release's own config, processor and chat template: the per-family tables, the prompt with tools and a feedback line, the
 span's log-probabilities against a teacher-forced forward, what a span token reaches, the gradient each loss sends into
-the backbone, batching, the sampler's recorded log-probabilities, the loss, a carried span, and the calls that raise."""
+the backbone, batching, the cached draft and the encode without span logits, the sampler's recorded log-probabilities
+and redrawn tokens, the loss, a carried span, and the calls that raise."""
 
 import copy
 import functools
@@ -16,7 +17,7 @@ from halo.models.introspection.module_tree import backbone_with_layers, decoder_
 from halo.robotics.artifacts import ImageStore
 from halo.robotics.libero import LIBERO_CAMERAS
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig, CommandFlowExpertPolicy
-from halo.robotics.policies.flow_expert.conditioning import SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT
+from halo.robotics.policies.flow_expert.conditioning import SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT, SpanDraft
 from halo.robotics.policies.flow_expert.config import FlowExpertConfig
 from halo.robotics.policies.flow_expert.objective import flow_matching_loss
 from halo.robotics.policies.libero_policy import read_libero_frames
@@ -28,6 +29,7 @@ from halo.robotics.policies.vlm_conditioning.libero import LIBERO_FLOW_TOKEN_BUD
 from tests.common.tiny_vlm_backbones import (
     LIBERO_FRAME_SIDE,
     assistant_span,
+    change_span_drafts,
     libero_contexts,
     libero_payloads,
     release_processor,
@@ -421,19 +423,29 @@ def _ending_spans(policy, temperature: float, lengths: list[int]) -> None:
     head.register_forward_hook(raise_terminator)
 
 
+def _encode_shapes(policy) -> list[tuple[int, ...]]:
+    """A list that gains the input shape of every backbone forward that projects span logits, an encode's."""
+    shapes = []
+
+    def record(_module, _args, kwargs):
+        if torch.is_tensor(kwargs.get("logits_to_keep")):
+            shapes.append(tuple(kwargs["input_ids"].shape))
+
+    policy.backbone.register_forward_pre_hook(record, with_kwargs=True)
+    return shapes
+
+
 @pytest.mark.parametrize("temperature", [0.7, 1.0])
 def test_sampled_log_probs_equal_a_re_encode_bit_for_bit(model_type, images, temperature, monkeypatch):
-    """Every forward of the sampler holds the batch at the token budget, on frames it encoded once; a row stops at its
-    terminator, or holds the bound's six tokens without one; a seed draws the same spans; and a fresh encode of the
-    finished spans, frames included, scores each drawn token as it was recorded. The conditioning for the denoising
-    chain holds no span logits."""
+    """The terminator's logit, raised in the encode alone, rejects the drafted token at its slot, and the residual
+    redraws the terminator there: a row stops at its terminator, or holds the bound's six tokens without one. Each
+    sampler encodes its frames once and verifies at the token budget twice, the drafts and then the finished spans; a
+    seed draws the same spans; and a fresh encode of the finished spans, frames included, scores each drawn token as it
+    was recorded, on the features the sampler hands on, which hold no span logits."""
     policy = tiny_command_flow_policy(model_type, max_span_tokens=6).eval()
     _ending_spans(policy, temperature, [1, 2, 3, 4, 5])
     frame_calls = _count_frame_encodes(policy, monkeypatch)
-    shapes = []
-    policy.backbone.register_forward_pre_hook(
-        lambda _module, _args, kwargs: shapes.append(tuple(kwargs["input_ids"].shape)), with_kwargs=True
-    )
+    shapes = _encode_shapes(policy)
     observations = _observations(policy.adapter, images, libero_contexts(images, INSTRUCTIONS * 2))
     sampled, again = (
         policy.sample_span(observations, temperature=temperature, generator=torch.Generator().manual_seed(3))
@@ -443,7 +455,7 @@ def test_sampled_log_probs_equal_a_re_encode_bit_for_bit(model_type, images, tem
     assert torch.equal(ids, again.observations[SPAN_IDS_INPUT])
     assert lengths.tolist() == [1, 2, 3, 4, 5, 6]
     assert sampled.terminated.tolist() == [True] * 5 + [False]
-    assert shapes == [(6, COMMAND_FLOW_TOKEN_BUDGETS[model_type])] * 2 * 7
+    assert shapes == [(6, COMMAND_FLOW_TOKEN_BUDGETS[model_type])] * 2 * 2
     sampling_calls = len(frame_calls)
     with torch.no_grad():
         rescored = policy.encode_observation(sampled.observations)
@@ -456,6 +468,101 @@ def test_sampled_log_probs_equal_a_re_encode_bit_for_bit(model_type, images, tem
         span = ids[row, :length].tolist()
         assert (span[-1] == terminator) == (row < 5) and terminator not in span[:-1]
         assert (sampled.log_probs[row, :length] < 0).all() and not sampled.log_probs[row, length:].any()
+
+
+def test_a_drafted_token_the_encode_rejects_is_redrawn_and_every_token_scores_as_recorded(model_type, images):
+    """A draft that writes one id at every slot, which the encode gives almost no mass, is rejected at its first
+    drafted token every round: each row is redrawn from the residual, which holds none of that id, one token per
+    verifying encode, and the finished spans score as recorded, bit for bit, on the features a fresh encode gives."""
+    bound = 4
+    policy = tiny_command_flow_policy(model_type, max_span_tokens=bound).eval()
+    pushed = policy.adapter.processor.tokenizer.convert_tokens_to_ids("the")
+
+    def push(draft: SpanDraft) -> SpanDraft:
+        logits = draft.logits.clone()
+        logits[:, pushed] += 1e4
+        return replace(draft, logits=logits)
+
+    change_span_drafts(policy.adapter, push)
+    shapes = _encode_shapes(policy)
+    observations = _observations(policy.adapter, images, libero_contexts(images, INSTRUCTIONS))
+    sampled = policy.sample_span(observations, temperature=1.0, generator=torch.Generator().manual_seed(2))
+    ids, lengths = sampled.observations[SPAN_IDS_INPUT], sampled.observations[SPAN_LENGTHS_INPUT]
+    assert lengths.tolist() == [bound] * 3 and not sampled.terminated.any()
+    assert pushed not in ids[:, :bound].flatten().tolist()
+    assert len(shapes) == bound + 1, "one token redrawn per verifying encode, then the finished spans' encode"
+    with torch.no_grad():
+        rescored = policy.encode_observation(sampled.observations)
+    assert torch.equal(rescored.span_log_probs(1.0), sampled.log_probs)
+    assert torch.equal(rescored.features, sampled.conditioning.features)
+
+
+def test_the_cached_draft_predicts_each_slot_as_the_encode_does(model_type, images):
+    """Over prompts of three lengths, rows holding 0, 3 and 5 tokens of their span, the prefill starts each row at
+    the slot the shortest prompt and span reach, a negative slot while its own prompt goes on, and each step reads
+    the row's next prompt or span token: the draft's logits at every slot equal the encode's to float rounding."""
+    policy = tiny_command_flow_policy(model_type, max_span_tokens=8).eval()
+    adapter, backbone = policy.adapter, policy.backbone
+    observations = _observations(adapter, images, libero_contexts(images, INSTRUCTIONS))
+    prompt_lengths = observations["attention_mask"].sum(dim=1)
+    assert len(set(prompt_lengths.tolist())) == 3, "premise: the prompts differ in length"
+    spans = torch.randint(1000, 2000, (3, 8), generator=torch.Generator().manual_seed(0))
+    given = torch.tensor([0, 3, 5])
+    with torch.no_grad():
+        whole = adapter.with_spans(observations, spans, torch.full((3,), 8), sampled=torch.ones(3, dtype=torch.bool))
+        encoded = adapter.encode(backbone, whole)
+        frames = adapter.encode_frames(backbone, observations)
+        prefix = adapter.with_spans(observations, spans * (torch.arange(8) < given[:, None]), given, sampled=given > 0)
+        draft = adapter.prefill_span_draft(backbone, prefix, frames=frames)
+        assert torch.equal(draft.slots, (prompt_lengths + given).min() - prompt_lengths)
+        assert bool((draft.slots < 0).any()), "premise: a row still reads its prompt after the prefill"
+        checked = 0
+        while int(draft.slots.min()) < 8:
+            for row, slot in enumerate(draft.slots.tolist()):
+                if 0 <= slot < 8:
+                    torch.testing.assert_close(draft.logits[row], encoded.span_logits[row, slot], rtol=0, atol=1e-5)
+                    checked += 1
+            draft = adapter.step_span_draft(backbone, draft, prefix, spans)
+    first = ((prompt_lengths + given).min() - prompt_lengths).clamp(min=0)
+    assert checked == int((8 - first).sum())
+
+
+def test_an_encode_without_span_logits_stops_one_layer_above_the_read_one(policy, model_type, images):
+    """Without span logits the decoder runs the layers up to one above the read layer, whose input is the read
+    state, and gives the features the whole forward gives, bit for bit; the decoder keeps all its layers after."""
+    observations = _decided(policy, images, _spans(model_type), [True, False, True])
+    decoder = backbone_with_layers(policy.backbone)
+    layers = decoder_layers(decoder)
+    ran = []
+    for index, layer in enumerate(layers):
+        layer.register_forward_pre_hook(lambda _module, _args, index=index: ran.append(index))
+    with torch.no_grad():
+        whole = policy.adapter.encode(policy.backbone, observations)
+        ran.clear()
+        cut = policy.adapter.encode(policy.backbone, observations, span_logits=False)
+    assert torch.equal(cut.features, whole.features) and cut.span_logits is None
+    assert torch.equal(cut.feature_mask, whole.feature_mask)
+    assert ran == list(range(policy.adapter.feature_layer + 1)) and len(ran) < len(layers)
+    assert decoder_layers(decoder) is layers
+
+
+def test_a_decision_samples_alike_packed_with_others_or_padded_at_one_shape(model_type, images):
+    """Greedy spans of four decisions sampled in one forward of four rows are each decision's spans sampled alone in
+    four rows, the other three padding that draw nothing: the same tokens, recorded log-probabilities and features,
+    bit for bit."""
+    policy = tiny_command_flow_policy(model_type, max_span_tokens=6).eval()
+    adapter = policy.adapter
+    contexts = libero_contexts(images, [*INSTRUCTIONS, INSTRUCTIONS[0]], seed=3)
+    packed = policy.sample_span(_observations(adapter, images, contexts), temperature=1.0, greedy=True)
+    for row, context in enumerate(contexts):
+        alone = policy.sample_span(
+            _observations(adapter, images, [context] * 4), temperature=1.0, greedy=True, drawn_rows=1
+        )
+        for name in (SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT):
+            assert torch.equal(alone.observations[name][0], packed.observations[name][row]), (row, name)
+        assert torch.equal(alone.log_probs[0], packed.log_probs[row]), row
+        assert torch.equal(alone.conditioning.features[0], packed.conditioning.features[row]), row
+        assert not alone.observations[SPAN_LENGTHS_INPUT][1:].any()
 
 
 def test_the_loss_counts_every_sampled_span_token_and_weighs_the_flow_term(policy, model_type, images, monkeypatch):
@@ -595,6 +702,11 @@ def test_malformed_spans_feedback_and_settings_raise(policy, model_type, images)
     decided = adapter.with_spans(observations, ids, lengths, sampled=torch.ones(2, dtype=torch.bool))
     with pytest.raises(ValueError, match="draws the span of decisions that hold none"):
         policy.sample_span(decided, temperature=1.0)
+    long_instruction = " ".join([LONGEST_INSTRUCTION] * 8)
+    roomy = tiny_command_adapter(model_type, policy.backbone, max_span_tokens=8, max_length=1400)
+    ragged = _observations(roomy, images, libero_contexts(images, [long_instruction, INSTRUCTIONS[1]]))
+    with pytest.raises(ValueError, match="a frame placeholder lies past the shortest row's"):
+        roomy.prefill_span_draft(policy.backbone, ragged, frames=roomy.encode_frames(policy.backbone, ragged))
     with torch.no_grad(), pytest.raises(ValueError, match="temperature 0.0 gives no distribution"):
         policy.encode_observation(decided).span_log_probs(0.0)
     frames = {camera: np.zeros((1, 256, 256, 3), dtype=np.uint8) for camera in LIBERO_CAMERAS}

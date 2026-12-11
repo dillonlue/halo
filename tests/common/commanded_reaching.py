@@ -213,8 +213,8 @@ def commanded_observations(rows) -> dict[str, torch.Tensor]:
 
 
 def _sample_command(policy, states: torch.Tensor, temperature: float, generator: torch.Generator):
-    """One span per row, drawn slot by slot from encodes of the span so far, as ``sample_span`` draws one: its ids and
-    each token's fp32 log-probability, both ``[B, SPAN_TOKENS]``."""
+    """One span per row, drawn slot by slot from encodes of the span so far, each token from the softmax
+    ``sample_span`` draws it from: its ids and each token's fp32 log-probability, both ``[B, SPAN_TOKENS]``."""
     spans = torch.zeros(len(states), SPAN_TOKENS, dtype=torch.long)
     log_probs = torch.zeros(len(states), SPAN_TOKENS)
     for slot in range(SPAN_TOKENS):

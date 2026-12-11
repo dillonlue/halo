@@ -138,7 +138,30 @@ span's own positions.
 
 `encode_frames` encodes the frames as the forward takes them in `mm_encoder_outputs`, a Pixtral tower's one per call,
 and `encode` takes them as `frames` or encodes them itself, so a sampler encodes a decision's frames once.
-`span_logits=False` projects no span logits, for the conditioning a denoising chain reads.
+`span_logits=False` projects no span logits, for the conditioning a motor decision's denoising chain reads. It stops
+the decoder one layer above the read layer, whose input is the read state; the last hidden state has passed the final
+norm. The features are those of the whole forward bit for bit.
+
+The cached decode a sampler drafts spans with ([Flow-matching action expert](flow-expert.md#command-spans)) runs the
+backbone's own forward with its cache:
+
+- `prefill_span_draft` runs it over each row's prompt and span, as `encode` writes them, up to the shortest row's, so
+  no pad enters it.
+- `step_span_draft` then reads each row's next prompt token, then its span tokens, with no attention mask or positions.
+  The backbone places each token after its cache as an unpadded decode would. Qwen3.5's M-RoPE takes the rope deltas
+  its prefill computed, and its linear-attention layers run from states no pad reached.
+- The draft's logits equal the encode's within float rounding, 5e-7 on the tiny towers on CPU, and the sampler records
+  none of them.
+- The prefill refuses a frame placeholder past the shortest row, where no step could read the frame. That takes one
+  prompt's text before its frames to outrun another's text after them.
+
+On one H200 at fp32 `highest` (job 19369520), the phase-1 Ministral 3 command expert sampled twelve planning decisions
+of a joint GRPO store in batches of four:
+
+- a `sample_span` call took 1.5 to 2.3 s, spans up to 82 tokens long;
+- none of the 1,817 drafted tokens was rejected, and every recorded log-probability equals the update's re-score bit for
+  bit, in grad mode too;
+- a motor decision's encode of four rows took 0.41 s, against 0.65 s through every layer.
 
 `sampled` marks the rows whose decision sampled their span. A decision that keeps an earlier span re-encodes it on its
 own observation and holds no token of its own. As with prompts alone, a row's features and span logits encode alike
@@ -148,7 +171,9 @@ alone and batched, and bit for bit alike in every slot of one batch shape.
 probe includes the tools and the feedback line. The tools are JSON text: Ministral 3's template writes the schema
 with `tojson`, in its keys' own order, which a record stored with sorted keys would lose. The policy over this adapter, its loss and its span sampler are in
 [Flow-matching action expert](flow-expert.md#command-spans). `tests/cpu/robotics/test_vlm_command_conditioning.py`
-holds both.
+holds both. On each tiny tower it also checks the draft's logits against the encode's at every slot of three prompts
+of unequal length. A draft rejected at every token is redrawn one token per encode, and greedy spans sample alike
+packed four to a forward or padded alone.
 
 ## Saving and loading
 
@@ -467,11 +492,13 @@ Ministral 3's barely do.
 - A trainer checkpoint holds the whole policy, frozen backbone included, and no conditioning record; the expert a run
   serves is the one the script saves at the end.
 - Ministral 3's tower runs two calls per decision, one per frame, in SFT as in rollouts and updates.
-- The backbone runs every decoder layer, the half above the read included.
+- The backbone runs every decoder layer, the half above the read included, but for a command adapter's encode without
+  span logits.
 - Halo's FSDP2 wrap finds no decoder-layer list under `backbone`, so it shards the policy as one group, all-gathered
   for the whole forward.
 - LoRA and full fine-tuning of these backbones have not run on the real checkpoints.
 - Under `trainable_scope: full`, each `expert_save_steps` snapshot also writes the backbone, 15.5 GB for Ministral 3
   in fp32.
-- A command flow worker's padding rows draw spans of their own, so a planning forward runs until the longest of them
-  ends.
+- A span sampler's batch fails at the draft's prefill when one decision's text before its frames outruns another's text
+  after them: 92 tokens on Ministral 3 and 100 on Qwen3.5 with no feedback. The longest and shortest LIBERO-Object or
+  LIBERO-Spatial instructions differ by 9.

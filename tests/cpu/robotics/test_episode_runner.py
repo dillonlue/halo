@@ -219,6 +219,38 @@ def test_concurrent_episodes_share_policy_batches(tmp_path):
     assert worker.decisions_answered == sum(len(t.decisions) for t in trajectories) == 12
 
 
+def test_a_forward_holds_one_key_and_a_held_back_decision_heads_the_next():
+    """Decisions of two keys queued in turn fill forwards of one key each, up to max_batch. A decision held back for
+    another key heads the next forward, ahead of later decisions of its key, and a decision whose key raises fails its
+    own caller while the worker serves the rest."""
+    forwards = []
+
+    class KeyedWorker(PolicyWorkerBase):
+        def batch_key(self, payload, sampling):
+            return payload["kind"]
+
+        def act_batch(self, payloads, sampling):
+            forwards.append([payload["n"] for payload in payloads])
+            return [{"echo": payload["n"]} for payload in payloads]
+
+    async def main():
+        worker = KeyedWorker(policy_version=0, max_batch=2, batch_window_s=0.05)
+        try:
+            answers = await asyncio.wait_for(
+                asyncio.gather(*(worker.act({"n": n, "kind": kind}, {}) for n, kind in enumerate("ababbba"))), 5
+            )
+            with pytest.raises(KeyError, match="kind"):
+                await asyncio.wait_for(worker.act({"n": 7}, {}), 5)
+            later = await asyncio.wait_for(worker.act({"n": 8, "kind": "a"}, {}), 5)
+        finally:
+            await worker.close()
+        return answers, later
+
+    answers, later = asyncio.run(main())
+    assert forwards == [[0, 2], [1, 3], [4, 5], [6], [8]]
+    assert [answer for answer, _ in answers] == [{"echo": n} for n in range(7)] and later == ({"echo": 8}, 0)
+
+
 @pytest.mark.parametrize("forward_fails", [False, True])
 def test_a_cancelled_decision_leaves_the_worker_serving_the_others(forward_fails):
     """The cancelled decision's future is done before its batch returns; delivering into it must not stop the loop."""

@@ -1,11 +1,13 @@
 """A command flow expert on native LIBERO, on tiny Ministral 3 and Neso-4B towers under each release's own processor
 and chat template: collected planning and motor decisions re-encode to their recorded token log-probabilities and
-transition densities bit for bit at the worker's batch shape, a command persists until the re-plan rule fires, a span
-that parses to no command ends its episode, the sampling settings are recorded and refused otherwise, feedback reaches
-the digest, and the family saves, loads, warm-starts and binds an expert with its backbone."""
+transition densities bit for bit at the worker's batch shape, the worker fills each forward with one kind, a command
+persists until the re-plan rule fires, a span that parses to no command ends its episode, the sampling settings are
+recorded and refused otherwise, feedback reaches the digest, and the family saves, loads, warm-starts and binds an
+expert with its backbone."""
 
 import asyncio
 import dataclasses
+import functools
 import json
 import struct
 
@@ -18,6 +20,7 @@ from scipy.spatial.transform import Rotation
 from halo.checkpoint.format import SAFETENSORS_WEIGHTS_FILE
 from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore, file_sha256
 from halo.robotics.libero import LIBERO_CAMERAS, LIBERO_GRIPPER_INDEX
+from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES
 from halo.robotics.policies.distributions.flow_sde import FlowSdeTrace, rescore_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.flow_expert.checkpoints import FLOW_HEADS_FILE, read_flow_expert_record
@@ -41,6 +44,7 @@ from halo.robotics.rollouts.policy_loading import load_libero_command_flow_exper
 from halo.robotics.rollouts.policy_workers import (
     COMMAND_SAMPLING,
     FLOW_SCHEDULE_SAMPLING,
+    CommandFlowModelWorker,
     build_command_flow_sampling,
     resolve_command_flow_sampling,
 )
@@ -178,6 +182,59 @@ def test_planning_and_motor_decisions_re_encode_bit_for_bit_at_the_worker_s_batc
         assert list(span) == command_span_ids(policy, MOVE_TO)
         assert decision.output.text == policy.adapter.processor.tokenizer.decode(span, skip_special_tokens=False)
         assert ToolCommand(**decision.output.command) == MOVE_TO
+
+
+def test_the_worker_fills_each_forward_with_one_kind_and_a_packed_span_scores_as_alone(collected):
+    """Planning and motor decisions queued in turn share no forward: each forward of the worker's two rows holds two
+    decisions of one kind, and a planning decision packed beside another draws the span and the log-probabilities it
+    draws in a forward of its own, whose padding row draws no span."""
+    trajectories, binding, policy, _ = collected
+    decisions = [(trajectory, decision) for trajectory in trajectories for decision in trajectory.decisions]
+    payloads = {
+        kind: [
+            prepare_recorded(binding, trajectory, decision).payload
+            for trajectory, decision in decisions
+            if (decision.output.token_ids is not None) == kind
+        ][:2]
+        for kind in (True, False)
+    }
+    worker = CommandFlowModelWorker(
+        policy,
+        FAMILY.observations(policy, device="cpu"),
+        tool_call_syntax=TOOL_CALL_SYNTAXES[policy.adapter.model_type],
+        latent_shape=binding.latent_shape,
+        describe_numerics=functools.partial(FAMILY.numerics, policy),
+        policy_version=0,
+        max_batch=2,
+        batch_window_s=1.0,
+    )
+    kinds = []
+    act_batch = worker.act_batch
+    worker.act_batch = lambda rows, sampling: kinds.append([row["span_ids"] is None for row in rows]) or act_batch(
+        rows, sampling
+    )
+    sampling = build_command_flow_sampling(SDE, temperature=TEMPERATURE, max_tokens=policy.adapter.max_span_tokens)
+    queued = [payloads[True][0], payloads[False][0], payloads[True][1], payloads[False][1]]
+
+    async def run():
+        try:
+            return await asyncio.gather(*(worker.act(payload, sampling) for payload in queued))
+        finally:
+            await worker.close()
+
+    answers = [answer for answer, _ in asyncio.run(run())]
+    assert sorted(kinds) == [[False, False], [True, True]]
+    drawn = []
+    sample_span = policy.sample_span
+    policy.sample_span = lambda *args, **kwargs: drawn.append(sample_span(*args, **kwargs)) or drawn[-1]
+    try:
+        for payload, packed in zip(payloads[True], answers[::2], strict=True):
+            [alone] = act_batch([payload], sampling)
+            assert packed["span_ids"] == alone["span_ids"] == command_span_ids(policy, MOVE_TO)
+            assert packed["span_log_probs"] == alone["span_log_probs"]
+            assert drawn[-1].observations["span_lengths"].tolist() == [len(alone["span_ids"]), 0]
+    finally:
+        del policy.sample_span
 
 
 def test_a_command_persists_until_the_step_cap_and_a_correction_have_it_plan_again(collected):
