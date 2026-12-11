@@ -113,6 +113,7 @@ class SimulatorWorkerPool:
         request_timeout_s: float = 300.0,
         max_episode_attempts: int = 3,
         simulator_identity: Mapping[str, Any] | None = None,
+        compatible_simulator: Mapping[str, Any] | None = None,
     ):
         if bool(endpoints) == (launch is not None):
             raise ValueError("give either endpoints or a launch, not both and not neither")
@@ -126,6 +127,7 @@ class SimulatorWorkerPool:
         self._request_timeout_s = request_timeout_s
         self.max_episode_attempts = max_episode_attempts
         self._simulator_identity = simulator_identity
+        self._compatible_simulator = compatible_simulator
         self._server_info: dict[str, Any] | None = None
         self._http: aiohttp.ClientSession | None = None
         self._workers: list[_Worker] = []
@@ -159,7 +161,9 @@ class SimulatorWorkerPool:
             else:
                 await self._spawn_workers(self._launch.num_workers)
             first, *rest = self._workers
-            self._server_info = await first.client.verify_identity(self._simulator_identity)
+            self._server_info = await first.client.verify_identity(
+                self._simulator_identity, compatible_simulator=self._compatible_simulator
+            )
             identity = self._server_info["identity"]
             await asyncio.gather(*(worker.client.verify_identity(identity) for worker in rest))
         except BaseException:
@@ -383,6 +387,7 @@ def build_simulator_pool(
     num_workers: int = 1,
     gpus: tuple[int, ...] = (),
     simulator_identity: Mapping[str, Any] | None = None,
+    compatible_simulator: Mapping[str, Any] | None = None,
 ) -> SimulatorWorkerPool:
     """A pool of ``backend`` servers: running ones at ``endpoints``, or ``num_workers`` launched as
     ``sim_python -m backend.serve_module``, the simulator environment's interpreter; exactly one of the two is
@@ -395,5 +400,10 @@ def build_simulator_pool(
     if sim_python is not None:
         launch = SimulatorLaunch(command=(sim_python, "-m", backend.serve_module), num_workers=num_workers, gpus=gpus)
     return SimulatorWorkerPool(
-        images, backend=backend, endpoints=endpoints, launch=launch, simulator_identity=simulator_identity
+        images,
+        backend=backend,
+        endpoints=endpoints,
+        launch=launch,
+        simulator_identity=simulator_identity,
+        compatible_simulator=compatible_simulator,
     )

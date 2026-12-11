@@ -59,7 +59,7 @@ from halo.robotics.rl.chat_environment import (
     decision_prompt_tokens,
 )
 from halo.robotics.rl.libero_chat_environment import LiberoChatEnvironment
-from halo.runtime.collectives import barrier
+from halo.runtime.collectives import barrier, broadcast_from_rank0
 from halo.trainers.grpo.environmental.image_trainer import (
     ImageEnvironmentalGRPOTrainer,
     reject_image_rollout_config,
@@ -239,7 +239,10 @@ def main():
         backend=async_config.rollout_backend,
         connection_timeout=async_config.rollout_connection_timeout,
     )
+    probe_env.compatible_simulator = cohort.compatible_simulator
     verify_backend_on_rank0(probe_env.verify_backend, f"The {environment_class.backend.server_name} simulator servers")
+    if probe_env.compatible_simulator is not None:
+        env_config.environment_kwargs["simulator_identity"] = broadcast_from_rank0(probe_env.simulator_identity)
     ref_model = load_reference_model_for_on_policy_grpo(
         args,
         model_config,

@@ -12,6 +12,7 @@ from halo.robotics.schema import RobotTrajectory
 
 @dataclass(frozen=True)
 class CohortMetrics:
+    simulator: dict[str, dict[str, str]]
     episodes: int
     success_rate: float
     successes: int
@@ -28,7 +29,10 @@ class CohortMetrics:
     decisions: int
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        """The metric values. The report records the simulator alongside the run settings."""
+        values = asdict(self)
+        del values["simulator"]
+        return values
 
 
 def _rate(values: Sequence[bool]) -> float | None:
@@ -60,11 +64,14 @@ def cohort_metrics(cohort: EvaluationCohort, trajectories: Sequence[RobotTraject
     mismatched = [eid for eid, t in by_episode.items() if t.episode != expected[eid]]
     if mismatched:
         raise ValueError(f"rollouts of {mismatched[:5]} ran other specs than the cohort's")
-    off_simulator = [eid for eid, t in by_episode.items() if (t.provenance or {}).get("simulator") != cohort.simulator]
+    simulator = (trajectories[0].provenance or {}).get("simulator")
+    if simulator is None or simulator not in (cohort.simulator, cohort.compatible_simulator):
+        raise ValueError(f"rollouts record another simulator than the one cohort {cohort.name!r} accepts")
+    off_simulator = [eid for eid, t in by_episode.items() if (t.provenance or {}).get("simulator") != simulator]
     if off_simulator:
         raise ValueError(
-            f"rollouts of {off_simulator[:5]} record another simulator than the {cohort.simulator} cohort "
-            f"{cohort.name!r} was frozen against"
+            f"rollouts of {off_simulator[:5]} record another simulator than the first episode's {simulator}; "
+            "score each simulator revision as a separate run"
         )
     off_settings = [eid for eid, t in by_episode.items() if not _uses_settings(t, cohort.settings)]
     if off_settings:
@@ -90,6 +97,7 @@ def cohort_metrics(cohort: EvaluationCohort, trajectories: Sequence[RobotTraject
         terminations[t.termination.reason] = terminations.get(t.termination.reason, 0) + 1
     steps_to_success = [len(t.transitions) for t in ordered if t.success]
     return CohortMetrics(
+        simulator=simulator,
         episodes=len(ordered),
         success_rate=float(np.mean(successes)),
         successes=int(sum(successes)),

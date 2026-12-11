@@ -75,6 +75,8 @@ LIBERO_SETTLED_GRIPPER_COMMAND = -1.0
 # eef quaternion and the two finger joints, each vector and its size, in order.
 LEROBOT_LIBERO_STATE_LAYOUT = (("robot0_eef_pos", 3), ("robot0_eef_axis_angle", 3), ("robot0_gripper_qpos", 2))
 
+LIBERO_FOUR_SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
+
 LIBERO_BACKEND = SimulatorBackend(
     server_name="halo-libero",
     serve_module="halo_libero.serve",
@@ -83,7 +85,7 @@ LIBERO_BACKEND = SimulatorBackend(
     default_cameras=LIBERO_CAMERAS,
     state_keys=LIBERO_STATE_KEYS,
     scene_ids=LIBERO_SCENE_IDS,
-    scene_splits=("libero_spatial", "libero_object", "libero_goal", "libero_10"),
+    scene_splits=(*LIBERO_FOUR_SUITES, "libero_90"),
     end_effector_position_key="robot0_eef_pos",
 )
 

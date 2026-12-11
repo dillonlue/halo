@@ -124,6 +124,7 @@ class RobotChatEnvironmentBase(AsyncEnvironmentBase):
     state_layout: ClassVar[tuple[tuple[str, int], ...]]
     carried_answers: ClassVar[int] = 0
     policy: RobotPolicyBase
+    compatible_simulator: Mapping[str, Any] | None = None
 
     def __init__(
         self,
@@ -211,9 +212,12 @@ class RobotChatEnvironmentBase(AsyncEnvironmentBase):
 
         async def verify() -> None:
             async with aiohttp.ClientSession() as http:
-                await asyncio.gather(
-                    *(self._client(url, http).verify_identity(self.simulator_identity) for url in self._endpoints)
+                first, *rest = self._endpoints
+                info = await self._client(first, http).verify_identity(
+                    self.simulator_identity, compatible_simulator=self.compatible_simulator
                 )
+                await asyncio.gather(*(self._client(url, http).verify_identity(info["identity"]) for url in rest))
+                self.simulator_identity = info["identity"]
 
         asyncio.run(verify())
 

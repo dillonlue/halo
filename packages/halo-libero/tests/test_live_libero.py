@@ -91,9 +91,28 @@ def test_the_release_names_the_pinned_simulator_its_data_and_the_suite_horizons(
     }
     for entry in ("libero-bddl-files", "libero-init-states", "libero-assets"):
         assert len(identity[entry]["sha256"]) == 64
-    assert len(release.native_horizons) == 40
+    assert len(release.native_horizons) == 130
     assert release.native_horizons[SPATIAL[0]] == 220
     assert release.native_horizons[benchmark.get_benchmark("libero_10")().get_task_names()[0]] == 520
+    tasks = benchmark.get_benchmark("libero_90")().get_task_names()
+    assert len(tasks) == 90 and {release.native_horizons[task] for task in tasks} == {400}
+
+
+def test_a_reserved_libero90_task_replays_its_start_after_another_seed():
+    task = "KITCHEN_SCENE6_put_the_yellow_and_white_mug_to_the_front_of_the_white_mug"
+    episode = request(task=task, suite="libero_90", horizon=400, seed=4)
+    simulator = LiberoSimulator(episode, None)
+    try:
+        start = simulator.start(episode)
+        assert (start.scene["suite"], start.scene["task_id"], start.scene["init_state_id"]) == ("libero_90", 34, 4)
+        assert simulator.step(np.zeros(7)).observation["step_index"] == 1
+        other = simulator.start(request(task=task, suite="libero_90", horizon=400, seed=0))
+        assert state_digest(other.initial_state) != state_digest(start.initial_state)
+        repeated = simulator.start(episode)
+        assert state_digest(repeated.initial_state) == state_digest(start.initial_state)
+        assert repeated.observation == start.observation and repeated.scene == start.scene
+    finally:
+        simulator.close()
 
 
 def test_a_seeded_start_reproduces_in_a_reused_and_a_fresh_simulator(simulator):

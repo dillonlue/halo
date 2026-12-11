@@ -80,7 +80,10 @@ def write_report(
             "horizons": {task: dataclasses.asdict(horizon) for task, horizon in cohort.horizons.items()},
             "settings": dataclasses.asdict(cohort.settings),
         },
-        "runs": {name: {"run": record, "metrics": metrics.to_dict()} for name, (metrics, record) in runs.items()},
+        "runs": {
+            name: {"run": {**record, "simulator": metrics.simulator}, "metrics": metrics.to_dict()}
+            for name, (metrics, record) in runs.items()
+        },
     }
     json_path = directory / "report.json"
     json_path.write_text(json.dumps(payload, indent=1, sort_keys=True))
@@ -109,6 +112,12 @@ def write_report(
         + " | ".join(_scenes_text(scene_splits, runs[n][1].get("embodiment_adapter")) for n in names)
         + " |",
     ]
+    if any(metrics.simulator != cohort.simulator for metrics, _ in runs.values()):
+        revisions = []
+        for metrics, _ in runs.values():
+            changed = {key: entry for key, entry in metrics.simulator.items() if entry != cohort.simulator.get(key)}
+            revisions.append(_identity_text(changed) if changed else "cohort pin")
+        lines.append("| simulator revision | " + " | ".join(revisions) + " |")
     for label, key in _TABLE_ROWS:
         lines.append(f"| {label} | " + " | ".join(_cell(getattr(runs[n][0], key)) for n in names) + " |")
     markdown_path = directory / "report.md"

@@ -43,6 +43,10 @@ The server's identity names, each by sha256:
 - robosuite's installed sources (which carry the logging change) beside its version, and MuJoCo's version;
 - the `halo_libero` and `halo_simulator_server` sources.
 
+Cohorts frozen against the four-suite `halo-libero` revision `eef8bfb3` can also run on the five-suite
+revision `7c53e56a`. Halo checks both full source hashes and every other identity field. Every worker in a run
+must report the same live revision. Each trajectory records that revision and each episode keeps its original start pin.
+
 LIBERO's assets carry no per-asset license, so they stay in the checkout and are not redistributed.
 
 ## Run
@@ -76,7 +80,7 @@ processing dropped.
 
 | Spec field | LIBERO meaning |
 |---|---|
-| `scene_split` | the suite: `libero_spatial`, `libero_object`, `libero_goal` or `libero_10` |
+| `scene_split` | the suite: `libero_spatial`, `libero_object`, `libero_goal`, `libero_10` or `libero_90` |
 | `task` | the task's name in LIBERO's benchmark (its BDDL file's stem) |
 | `seed` | the index of one of the task's 50 recorded init states, 0 to 49 |
 | `scene` | null; a scene travels only beside the `initial_state` a snapshot captured, and must name the session's suite and task |
@@ -92,13 +96,16 @@ rack), which a reset writes into the model's body poses. A reset whose objects r
 most ten times in a row, and any other error ends the start; LIBERO's own reset retries forever and swallows every
 error.
 
+On LIBERO-90, each hard reset rebuilds the BDDL property samplers from an empty list. Each fixture property then
+draws once, so a microwave's placement at a given seed is the same on fresh and reused workers.
+
 The start reports the scene `{suite, task_id, init_state_id, settle_steps, settled_state_digest}`, where `task_id` is
 the task's index in LIBERO's benchmark order. `LIBERO_SCENE_IDS` names the first three; the trajectory's provenance
 keeps the whole scene. The instruction is the
 benchmark's language, built from the task's name, which LIBERO's policies are prompted with. The BDDL file's
 `(:language ...)` words some tasks differently. Each task's native horizon is its suite's budget from OpenVLA's
-`run_libero_eval.py`: 220, 280, 300 and 520 steps for spatial, object, goal and 10. lerobot's LIBERO environment
-gives spatial 280 instead. LIBERO records none.
+`run_libero_eval.py` for spatial, object, goal and 10 (220, 280, 300 and 520 steps). LIBERO-90 takes LeRobot's
+400-step budget. LIBERO records no horizon of its own.
 
 ## Action and observation layout
 

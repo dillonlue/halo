@@ -689,6 +689,7 @@ def _simulator_pool(
         num_workers=args.sim_workers,
         gpus=tuple(int(d) for d in args.sim_gpus.split(",") if d),
         simulator_identity=None if cohort is None else cohort.simulator,
+        compatible_simulator=None if cohort is None else cohort.compatible_simulator,
     )
 
 

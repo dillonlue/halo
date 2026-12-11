@@ -150,12 +150,12 @@ def test_a_release_of_any_libero_suite_reads_its_row_and_statistics_and_another_
     assert (release.suite, release.domain_id) == ("libero_spatial", 12)
     assert release.action_bounds == BoundsQ99.from_stats_block(stats["action"])
     assert release.proprio_bounds == BoundsQ99.from_stats_block(stats["proprio"])
-    for suite in ("libero_object", "libero_goal", "libero_10"):
+    for suite in ("libero_object", "libero_goal", "libero_10", "libero_90"):
         assert LiberoRelease.from_meta(_meta(suite)).suite == suite
     refused = [
         _meta(type="libero_rlds_multidomain"),
         _meta(type="oxe_rlds_multidomain"),
-        _meta("libero_90"),
+        _meta("libero_unknown"),
         _meta(dataset_name="libero_spatial"),
     ]
     for meta in refused:

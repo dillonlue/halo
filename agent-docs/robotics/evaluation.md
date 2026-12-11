@@ -29,7 +29,8 @@ start digest and still reads with its digest unchanged.
 
 `collect_rollouts.py --cohort` runs the cohort on its own terms, and raises otherwise:
 
-- Every server of the worker pool, a restarted worker included, must report the cohort's identity.
+- Every worker, including a replacement, must report the same live identity. A cohort accepts its frozen identity
+  or the [compatible LIBERO release](libero-simulator.md#install) for its suites.
 - Every start must resolve the layout and style its seed resolved to, and one that resolves others is closed
   before the raise.
 - A rollout must start from the state its episode pins, or its trajectory refuses to be recorded. Under a cohort
@@ -72,7 +73,9 @@ servers. `report.md` is titled with the cohort's name and names its digest, simu
 horizons above the table of runs side by side, whose first row is each run's embodiment adapter. The next row names
 the cohort's scene splits and, for a run whose adapter records the suite its release was fine-tuned on
 (`release_suite`), that suite, labeled a transfer when the cohort holds other scenes. `report.json` holds
-the same cohort facts, each run's policies, settings and embodiment adapter, and its metrics. Rollout videos come from
+the same cohort facts, each run's policies, live simulator identity, settings and embodiment adapter, and its metrics.
+All episodes in a run must use one simulator revision. The table shows that revision when it differs from the cohort pin.
+Rollout videos come from
 the simulator server's `--video-dir` ([RoboCasa simulator server](robocasa-simulator.md#run)).
 
 ### RoboCasa 1.0.1 diagnostic cohort
@@ -108,6 +111,11 @@ python scripts/robocasa/report_evaluation.py --cohort robocasa-1.0.1-selected-di
 ```
 
 ### LIBERO cohorts
+
+The LIBERO-90 mixture's held-out cohort, `libero-90-ood-flow-9x5.json`, covers nine reserved tasks, including every
+task in `KITCHEN_SCENE6` and `LIVING_ROOM_SCENE5`. It uses init states 0 through 4 for each task, the zero-noise
+schedule with ten Euler steps and one executed action per decision. Freezing all 45 episodes with one worker and
+with three workers produced byte-identical files (cohort digest `815835d1047b0948`).
 
 `build_cohort.py --backend libero` freezes native LIBERO episodes against [halo-libero](libero-simulator.md) servers:
 LIBERO's cameras and scene ids (`suite`, `task_id`, `init_state_id`), each suite's horizon, and the start digest

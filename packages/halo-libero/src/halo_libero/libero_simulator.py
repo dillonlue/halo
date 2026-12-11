@@ -264,6 +264,9 @@ class LiberoSimulator(SimulatorBase):
         every other build and reset in the server."""
         for _ in range(_RESET_ATTEMPTS):
             try:
+                if self._suite == "libero_90":
+                    # Each hard reset appends the BDDL property samplers again. Duplicates consume extra placement draws.
+                    self.env.env.object_property_initializers.clear()
                 self.env.env.reset()
                 return
             except RandomizationError:

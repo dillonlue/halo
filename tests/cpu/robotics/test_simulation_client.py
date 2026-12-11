@@ -294,7 +294,7 @@ def test_a_replacement_worker_is_stopped_when_its_identity_check_does_not_pass(t
         def __init__(self, generation, checking):
             self.generation, self.checking = generation, checking
 
-        async def verify_identity(self, simulator_identity=None):
+        async def verify_identity(self, simulator_identity=None, *, compatible_simulator=None):
             if self.generation == 0:
                 return {"identity": {}}
             self.checking.set()
@@ -537,7 +537,7 @@ def test_a_restart_that_reaches_another_state_closes_its_session(tmp_path, monke
             self.digests = iter(["a" * 64, "b" * 64])
             self.started, self.closed = [], []
 
-        async def verify_identity(self, simulator_identity=None):
+        async def verify_identity(self, simulator_identity=None, *, compatible_simulator=None):
             return {"identity": {}}
 
         async def start(self, spec, *, session_id, **kwargs):

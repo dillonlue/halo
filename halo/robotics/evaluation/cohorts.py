@@ -12,11 +12,16 @@ from pathlib import Path
 from typing import Any, Literal
 
 from halo.robotics.artifacts import canonical_json
+from halo.robotics.libero import LIBERO_FOUR_SUITES
 from halo.robotics.schema import EpisodeSpec, from_json_dict, to_json_dict
 from halo.robotics.simulation.client import SimulatorClient, SimulatorSession
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
 
 HorizonSource = Literal["native", "override"]
+
+# The five-suite release adds a registry entry and clears accumulated property samplers only for LIBERO-90.
+_FOUR_SUITE_SOURCE = "eef8bfb3f0a69ec41ba65cee60f88f5c4c0bd785621f6b5a40dccfda0cb2ce6b"
+_FIVE_SUITE_SOURCE = "7c53e56a4b74e8014fe4815ba49b5d8c5ee81755a792d8384924eabf2c1afe93"
 
 
 @dataclass(frozen=True)
@@ -77,6 +82,15 @@ class EvaluationCohort:
         unpinned = [spec.episode_id for spec in self.episodes if not spec.expected_scene]
         if unpinned:
             raise ValueError(f"cohort {self.name!r}: episodes {unpinned[:5]} pin no resolved scene")
+
+    @property
+    def compatible_simulator(self) -> dict[str, dict[str, str]] | None:
+        """The LIBERO-90 release identity that can replay this four-suite cohort, if one exists."""
+        if self.simulator.get("halo-libero") != {"source_sha256": _FOUR_SUITE_SOURCE}:
+            return None
+        if any(spec.scene_split not in LIBERO_FOUR_SUITES for spec in self.episodes):
+            return None
+        return {**self.simulator, "halo-libero": {"source_sha256": _FIVE_SUITE_SOURCE}}
 
     @property
     def digest(self) -> str:

@@ -30,7 +30,7 @@ from halo.robotics.simulation.client import SimulatorClient
 from halo.robotics.simulation.worker_pool import SimulatorWorkerPool
 from tests.common.repo import REPO_ROOT, load_script_module
 from tests.common.robot_episodes import CAMERAS, build_policy_rollout
-from tests.common.simulator_servers import ROBOCASA_FAKE
+from tests.common.simulator_servers import LIBERO, LIBERO_FAKE_IDENTITY, ROBOCASA_FAKE
 
 FAKE_IDENTITY = json.loads((ROBOCASA_FAKE.wire_fixtures / "server_identity.json").read_text())["identity"]
 OTHER_COMMIT = "1" * 40
@@ -295,6 +295,51 @@ def _rollouts(tmp_path, cohort):
     ]
 
 
+def test_a_four_suite_cohort_replays_only_on_the_matching_libero90_release(tmp_path, monkeypatch):
+    old = {"source_sha256": "eef8bfb3f0a69ec41ba65cee60f88f5c4c0bd785621f6b5a40dccfda0cb2ce6b"}
+    new = {"source_sha256": "7c53e56a4b74e8014fe4815ba49b5d8c5ee81755a792d8384924eabf2c1afe93"}
+    frozen = {**LIBERO_FAKE_IDENTITY, "halo-libero": old}
+    current = {**frozen, "halo-libero": new}
+    specs = tuple(LIBERO.episode(seed=seed, horizon=280, expected_scene={"init_state_id": seed}) for seed in (0, 1))
+    cohort = EvaluationCohort("object", frozen, {specs[0].task: TaskHorizon(280, "native", 280)}, SETTINGS, specs)
+    cohort = read_cohort(write_cohort(cohort, tmp_path / "object.json"))
+    args = COLLECT_SCRIPT.parse_args(
+        ["--policy", "gem4", "--model", "unused", "--store", str(tmp_path), "--sim-endpoints", "http://unused"]
+    )
+
+    async def collect_identity(identity):
+        async def server_info(_client):
+            return {"name": "halo-libero", "protocol_version": "1.1", "identity": identity}
+
+        monkeypatch.setattr(SimulatorClient, "server_info", server_info)
+        async with COLLECT_SCRIPT._simulator_pool(args, ImageStore(tmp_path), cohort) as pool:
+            return pool.require_server_info()["identity"]
+
+    assert asyncio.run(collect_identity(frozen)) == frozen
+    assert asyncio.run(collect_identity(current)) == current
+    rollouts = [dataclasses.replace(t, provenance=_recorded(current)) for t in _rollouts(tmp_path, cohort)]
+    original = [dataclasses.replace(t, provenance=_recorded(frozen)) for t in rollouts]
+    with pytest.raises(ValueError, match="separate run"):
+        cohort_metrics(cohort, [original[0], rollouts[1]])
+    runs = {"original": (cohort_metrics(cohort, original), {}), "current": (cohort_metrics(cohort, rollouts), {})}
+    json_path, markdown_path = write_report(cohort, runs, tmp_path / "report")
+    report = json.loads(json_path.read_text())
+    assert report["cohort"]["simulator"] == frozen
+    assert report["runs"]["original"]["run"]["simulator"] == frozen
+    assert report["runs"]["current"]["run"]["simulator"] == current
+    assert "| simulator revision | cohort pin | halo-libero source_sha256 7c53e56a4b74 |" in markdown_path.read_text()
+    for different in (
+        {**current, "libero-assets": {"sha256": "0" * 64}},
+        {**current, "halo-libero": {"source_sha256": "0" * 64}},
+    ):
+        with pytest.raises(RuntimeError, match="runs the simulator"):
+            asyncio.run(collect_identity(different))
+        with pytest.raises(ValueError, match="record another simulator"):
+            cohort_metrics(cohort, [dataclasses.replace(t, provenance=_recorded(different)) for t in rollouts])
+    mixed = (specs[0], dataclasses.replace(specs[1], scene_split="libero_90"))
+    assert dataclasses.replace(cohort, episodes=mixed).compatible_simulator is None
+
+
 def test_metrics_count_each_outcome(tmp_path):
     cohort = _frozen()
     metrics = cohort_metrics(cohort, _rollouts(tmp_path, cohort))
@@ -418,6 +463,7 @@ def test_report_evaluation_records_and_shows_each_run_s_adapter_and_refuses_a_mi
     runs = ["--run", store("robocasa-row", robocasa_row, robocasa_row), "--run", store("libero", libero, libero)]
     assert REPORT_SCRIPT.main(["--cohort", str(cohort_path), *runs, "--out", str(out)]) == 0
     report = json.loads((out / "report.json").read_text())
+    assert report["runs"]["robocasa-row"]["run"]["simulator"] == FAKE_IDENTITY
     assert report["runs"]["robocasa-row"]["run"]["embodiment_adapter"] == robocasa_row
     assert report["runs"]["libero"]["run"]["embodiment_adapter"] == libero
     assert (

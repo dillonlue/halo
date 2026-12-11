@@ -221,10 +221,13 @@ class SimulatorClient:
     async def server_info(self) -> dict[str, Any]:
         return await self._call("GET", "server_info")
 
-    async def verify_identity(self, simulator_identity: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        """Raises unless the server is the backend's speaking this client's protocol version and, when
-        ``simulator_identity`` is given, runs exactly that simulator (packages, versions and revisions); returns its
-        info."""
+    async def verify_identity(
+        self,
+        simulator_identity: Mapping[str, Any] | None = None,
+        *,
+        compatible_simulator: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Return the live server info. Raise on a protocol, backend or pinned release mismatch."""
         info = await self.server_info()
         name = self.backend.server_name
         if info.get("name") != name or info.get("protocol_version") != SIMULATOR_PROTOCOL_VERSION:
@@ -233,7 +236,11 @@ class SimulatorClient:
                 f"client needs {name!r} protocol {SIMULATOR_PROTOCOL_VERSION}. Install the {name} package from the "
                 "same Halo commit as the trainer."
             )
-        if simulator_identity is not None and info["identity"] != simulator_identity:
+        if (
+            simulator_identity is not None
+            and info["identity"] != simulator_identity
+            and (compatible_simulator is None or info["identity"] != compatible_simulator)
+        ):
             raise RuntimeError(
                 f"{self.base_url} runs the simulator {info['identity']}, not the {dict(simulator_identity)} this run "
                 "requires; serve the simulator environment the cohort was frozen against, or freeze a new cohort "
