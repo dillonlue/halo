@@ -1,8 +1,5 @@
-"""Flow-matching SFT of a flow-expert policy of any LIBERO flow family on LIBERO demonstrations through Halo's SFT
-trainer: windows of one or more suites' split manifests over a trajectory store, built as the family's rollout worker
-builds its inputs, labeled with subgoal commands for a family that writes one, the expert trained over the frozen
-backbone or the whole policy, at a learning rate of its own when set, and saved at the end (and every
-expert_save_steps steps into expert-<step>) with the record that names its family, which collect_rollouts.py loads."""
+"""Train a LIBERO flow expert on demonstrations and optional primitive commands, with command labels for families
+that predict them. Saves the trained expert and any trained backbone for rollout and evaluation."""
 
 import functools
 import logging
@@ -51,6 +48,7 @@ from halo.robotics.policies.libero_flow_families import (
 )
 from halo.robotics.policies.libero_flow_family import LiberoFlowFamilyBase, build_libero_flow_expert_config
 from halo.robotics.policies.libero_policy import LiberoFlowPolicyBase
+from halo.robotics.policies.vlm_conditioning.command_libero import with_dropped_instructions
 from halo.robotics.rl.trainable_scope import apply_trainable_scope, build_expert_learning_rates
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.sft import DistributedSFTTrainer
@@ -94,9 +92,9 @@ def _reject_unhonored_args(
 
 def _reject_off_family_args(args: LiberoFlowSFTScriptArguments, family: LiberoFlowFamilyBase, world_size: int) -> None:
     """Refuse a warm start, which a full scope needs, of a family that starts its expert fresh, and a full scope
-    without one; the subgoal-label knobs a family that writes no command has no labels for; and, for one that writes a
-    command, held-out command metrics across processes: their greedy spans decode outside the policy's call, on a
-    policy FSDP2 shards there."""
+    without one; the subgoal-label, primitive and instruction-dropout knobs a family that writes no command has no
+    commands for; and, for one that writes a command, held-out command metrics across processes: their greedy spans
+    decode outside the policy's call, on a policy FSDP2 shards there."""
     context = f"LIBERO flow SFT of the {family.name!r} family"
     if (args.init_expert is not None or args.trainable_scope == "full") and not supports_warm_start(family):
         warm_starting = sorted(name for name, other in LIBERO_FLOW_FAMILIES.items() if supports_warm_start(other))
@@ -110,8 +108,8 @@ def _reject_off_family_args(args: LiberoFlowSFTScriptArguments, family: LiberoFl
             "it warm-started from; set init_expert"
         )
     if not is_command_flow_family(family):
-        reject_unsupported_args(context, subgoal_report=args.subgoal_report)
-        reject_non_default_args(context, args, "exclude_flagged")
+        reject_unsupported_args(context, subgoal_report=args.subgoal_report, primitive_store=args.primitive_store)
+        reject_non_default_args(context, args, "exclude_flagged", "instruction_dropout")
         return
     if not args.exclude_flagged:
         reject_unsupported_args(context, subgoal_report=args.subgoal_report)
@@ -208,6 +206,20 @@ def main():
         flagged = read_flagged_demonstrations(args.subgoal_report, manifests, chunk_steps=policy.config.chunk_size)
         windows = {split: [w for w in kept if w.trajectory_id not in flagged] for split, kept in windows.items()}
     train_rows = family.window_rows(policy, store, windows["train"], stride=args.decision_stride)
+    if args.primitive_manifests is not None:
+        primitive_store = TrajectoryStore(args.primitive_store)
+        primitives = _split_windows(
+            primitive_store,
+            args.primitive_manifests,
+            None,
+            policy_class=family.binding_class,
+            chunk_len=policy.config.chunk_size,
+        )
+        if not primitives["train"]:
+            raise ValueError("primitive_manifests contain no training windows. Use a populated primitive train split.")
+        train_rows += family.window_rows(policy, primitive_store, primitives["train"], stride=args.decision_stride)
+    if args.instruction_dropout:
+        train_rows = with_dropped_instructions(train_rows, fraction=args.instruction_dropout, seed=sft_config.seed)
     eval_rows = family.window_rows(policy, store, windows["validation"], stride=args.eval_decision_stride)
     eval_dataset = Dataset.from_list(eval_rows) if args.eval_manifests else None
     if is_global_main_process():

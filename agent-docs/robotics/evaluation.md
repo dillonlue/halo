@@ -197,3 +197,39 @@ result against its bars. A swap with no window is left out of the verdict; the s
 bars or none has a window. `tests/cpu/robotics/test_libero_command_flow_sft.py` trains a tiny expert whose gripper only
 the command tells: each gripper swap is followed at 1.0 against a true rate of 0.0, and with the span positions out of
 the expert's features every swap's response equals its true rate.
+
+### Paired command sensitivity
+
+A swap asks whether a chunk follows a command; the paired sensitivity asks where in the policy two commands on one
+observation part. `halo/robotics/evaluation/command_sensitivity.py` measures it on held-out
+[primitive](demonstrations.md#primitive-commands) states, where one observation appears under several commands, and
+`check_command_following.py --primitive-store <store> --primitive-manifest <validation.json>` adds it to `report.json`
+as `sensitivity`. Every key the report held before stays as it was, and the sensitivity is reported, not held to a bar.
+Both the offline and physical reports count states with fewer than two commands in `unpaired_states` and exclude
+them from every mean. A manifest without a command pair raises.
+
+| Level | Per pair of commands on one state | Zero when the expert ignores the command |
+|---|---|---|
+| feature | distance between the features the expert attends to, averaged over its attended positions | the attended positions hold the prompt alone |
+| velocity | distance between the expert's velocities at one noise per state and time 1, where every denoising chain starts | the expert's inputs are equal |
+| action | distance between the chunks the `zero` schedule denoises from one noise per state | likewise |
+| physical | distance between the end effector's displacements (metres) and turns (degrees) after each command runs closed loop | the simulator receives the same actions |
+
+Each distance is relative to the pair's mean norm, but the physical ones. The action and physical levels also report,
+by command kind, how each command's own chunk and run follow it (`own`) beside how the other commands' at its state
+follow it on average (`paired`), each command weighed once. A move or a turn is followed by the cosine of the summed
+position or rotation deltas, or of the displacement or turn, with its own; the gripper by the share of gripper
+actions, or whether the finger gap moved, the command's way.
+
+For an expert with numeric command features, `feature.command_projection_distance` measures the distance between the
+learned embeddings it adds to the denoising time. The attended-backbone distance can be zero while this projection
+still changes the velocity.
+
+The physical level needs halo-libero servers (`--sim-python` with `--sim-workers`, or `--sim-endpoints`). It starts each
+state from its snapshot and runs every command for as many chunks as the state's longest primitive took, each decision
+the `zero` schedule's chunk on the current observation under the command's carried span, its rows built by the family's
+observation builder, every action executed and clipped to LIBERO's bounds. Numeric command features use the restored
+pose as the issuing pose and count executed steps from the restore. All commands at a state denoise from the
+same noise draws. `tests/cpu/robotics/test_command_sensitivity.py` shows every level above zero for a tiny expert that
+reads both forms of the command. Masking the span and zeroing the numeric projection gives zero distance at every
+level and makes `own` equal to `paired`.

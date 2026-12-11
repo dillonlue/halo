@@ -510,6 +510,13 @@ The `vlm_command` family trains its commands on the same demonstrations
 - `exclude_flagged` leaves out every train and validation demonstration that `subgoal_report` flags, the
   [label checker's](demonstrations.md#checking-the-labels) `report.json`. The report must hold each manifest the run
   reads, found by its digest, labeled at the expert's `chunk_size`.
+- `primitive_store` and `primitive_manifests` add the train rows of [primitives](demonstrations.md#primitive-commands)
+  at `decision_stride`, after the demonstrations'. A primitive's rows carry its command from its first step and none
+  samples it: the command was given, not chosen from the observation, so they add flow matching alone. The bounds stay
+  the demonstrations'.
+- `instruction_dropout` shows `Task: follow the command` in place of the instruction on that share of the rows that
+  carry their span, drawn from the run's seed. Frames, state and span stay, and a planning row keeps its instruction,
+  since its cross-entropy asks the backbone to write the command from the task.
 - With `eval_manifests`, each evaluation, and one at the run's last step, also logs the
   [command metrics](evaluation.md#command-following) of the validation rows beside `eval_loss`. Their greedy spans
   decode outside the policy's call, so the script refuses them across FSDP2 ranks.

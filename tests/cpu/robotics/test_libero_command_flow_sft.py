@@ -5,7 +5,6 @@ warm-started from a vlm expert, whose backbone and expert save as an update vlm_
 refusals; the checker's flagged demonstrations left out; greedy spans after an overfit; the counterfactual command
 check; and trainable_scope action_expert saving as the family's plain save."""
 
-import dataclasses
 import functools
 import json
 import math
@@ -24,6 +23,7 @@ from halo.configs.robotics import LiberoFlowSFTScriptArguments
 from halo.configs.script_arguments import ModelArguments
 from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore, file_sha256
 from halo.robotics.datasets.action_windows import build_split_windows
+from halo.robotics.datasets.libero_primitives import primitive_segment
 from halo.robotics.datasets.libero_subgoals import build_subgoal_label_report, subgoal_reasoning
 from halo.robotics.datasets.splits import read_split
 from halo.robotics.evaluation.command_following import command_alignment_metrics, command_swap_responses
@@ -38,12 +38,15 @@ from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
 from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
 from halo.robotics.policies.libero_tool_commands import ToolCommand, find_tool_command, render_tool_command_ids
 from halo.robotics.policies.vlm_conditioning.checkpoints import CONDITIONING_FORMAT, SAVED_BACKBONE_DIR
+from halo.robotics.policies.vlm_conditioning.command_libero import NEUTRAL_INSTRUCTION
 from halo.robotics.policies.vlm_conditioning.commands import CommandConditioningAdapter
 from halo.robotics.policies.vlm_conditioning.libero import vlm_flow_libero_fingerprints
 from halo.robotics.rollouts.policy_loading import load_libero_command_flow_expert
 from tests.common.lerobot_libero import ingest_lerobot_libero
+from tests.common.libero_primitives import build_fake_primitives
 from tests.common.repo import load_script_module
-from tests.common.tiny_vlm_backbones import save_tiny_vlm_backbone
+from tests.common.simulator_servers import LIBERO_FAKE
+from tests.common.tiny_vlm_backbones import blind_to_spans, save_tiny_vlm_backbone
 
 SCRIPT = load_script_module("scripts/training/libero_flow_sft.py")
 CHECKER = load_script_module("scripts/before_training/check_libero_subgoals.py")
@@ -451,6 +454,78 @@ def test_the_run_leaves_out_exactly_the_demonstrations_the_checker_flags(ingeste
         assert len(dataset) == sum(len(trajectory.transitions) for trajectory in kept), split
 
 
+def test_primitives_train_beside_the_demonstrations_and_instruction_dropout_spares_every_planning_row(
+    ingested, backbone, tmp_path, monkeypatch
+):
+    """Given primitives built on the fake, a run trains on every step of each beside the demonstrations' rows, each
+    carrying its primitive's command and none sampling it, under the demonstrations' bounds alone. Under instruction
+    dropout about half the carried rows show the neutral task, their frames, state and span kept, and every planning
+    row keeps its instruction."""
+    with LIBERO_FAKE.running("--success-at", "0") as url:
+        built = build_fake_primitives(
+            tmp_path / "primitives",
+            url,
+            monkeypatch,
+            "--starts-per-task",
+            "1",
+            "--reach-states-per-task",
+            "0",
+            "--carry-states-per-task",
+            "1",
+            "--max-command-steps",
+            "28",
+        )
+    primitive_store = TrajectoryStore(tmp_path / "primitives" / "primitives" / "store")
+    primitives = list(read_split(primitive_store, built["primitives"]))
+    plain = _train(monkeypatch, _command_recipe(tmp_path, ingested, max_steps=1))
+    given = {
+        "primitive_store": str(primitive_store.root),
+        "primitive_manifests": [str(built["primitives"])],
+        "command_features": True,
+    }
+    mixed = _train(
+        monkeypatch, _command_recipe(tmp_path, ingested, max_steps=1, output_dir=str(tmp_path / "m"), **given)
+    )
+    added = mixed.train_dataset.select(range(len(plain.train_dataset), len(mixed.train_dataset)))
+    assert len(added) == sum(len(trajectory.transitions) for trajectory in primitives) > 0
+    assert not any(added["span_sampled"])
+    origins = [
+        (lerobot_libero_state(t.transitions[0].observation.state).tolist(), step)
+        for t in primitives
+        for step in range(len(t.transitions))
+    ]
+    assert list(zip(added["command_state"], added["command_steps"], strict=True)) == origins
+    commands = {
+        tuple(
+            render_tool_command_ids(
+                mixed.model.adapter.processor, primitive_segment(t).command, chat_template_kwargs={}
+            )
+        )
+        for t in primitives
+    }
+    assert {tuple(span) for span in added["span_ids"]} == commands
+    assert mixed.model.adapter.to_json_dict()["action_bounds"] == plain.model.adapter.to_json_dict()["action_bounds"]
+    dropped = _train(
+        monkeypatch,
+        _command_recipe(
+            tmp_path, ingested, max_steps=1, output_dir=str(tmp_path / "d"), instruction_dropout=0.5, **given
+        ),
+    )
+    for kept, row in zip(mixed.train_dataset, dropped.train_dataset, strict=True):
+        assert {**row, "instruction": kept["instruction"]} == kept
+        assert row["instruction"] == kept["instruction"] or not row["span_sampled"]
+    carried = [row["instruction"] for row in dropped.train_dataset if not row["span_sampled"]]
+    assert 0.35 < carried.count(NEUTRAL_INSTRUCTION) / len(carried) < 0.65
+    # Every turn times out on this fake, so the balanced manifest has no three-way comparison.
+    full = built["primitives"]
+    balanced = primitive_store.root.parent / "balanced-manifests" / full.parent.name / full.name
+    empty = _command_recipe(
+        tmp_path, ingested, output_dir=str(tmp_path / "empty"), **{**given, "primitive_manifests": [str(balanced)]}
+    )
+    with pytest.raises(ValueError, match="no training windows"):
+        _train(monkeypatch, empty)
+
+
 def test_a_report_that_labeled_otherwise_or_missed_a_manifest_is_refused(ingested, backbone, tmp_path, monkeypatch):
     """A report missing a validation manifest, one labeled over another chunk, and one whose entries lack their flags
     are each refused before any row is cut."""
@@ -493,6 +568,10 @@ def test_a_report_that_labeled_otherwise_or_missed_a_manifest_is_refused(ingeste
             {"flow_family": "vlm_command", "bf16": False, "exclude_flagged": False, "subgoal_report": "/r.json"},
             r"does not support .*\['subgoal_report'\]",
         ),
+        ({"primitive_store": "/p", "primitive_manifests": ["/m.json"]}, r"does not support .*\['primitive_store'\]"),
+        ({"instruction_dropout": 0.5}, r"does not support .*\['instruction_dropout'\]"),
+        ({"instruction_dropout": 1.0}, r"instruction_dropout must be in \[0, 1\)"),
+        ({"primitive_store": "/p"}, "primitive_manifests are read from primitive_store; set both, or neither"),
     ],
 )
 def test_the_script_refuses_what_its_family_or_scope_cannot_honour(
@@ -608,16 +687,6 @@ def _gripper_follower(tmp_path, ingested, rows):
     return policy.eval()
 
 
-def _prompt_only(encode):
-    """``encode`` with the span positions out of the features the expert attends to."""
-
-    def masked(adapter, backbone, observations, **kwargs):
-        conditioning = encode(adapter, backbone, observations, **kwargs)
-        return dataclasses.replace(conditioning, feature_mask=observations["attention_mask"].bool())
-
-    return masked
-
-
 def test_the_counterfactual_check_responds_for_a_policy_whose_command_sets_the_gripper_and_not_without_the_span(
     one_grasp, backbone, tmp_path, monkeypatch
 ):
@@ -652,7 +721,7 @@ def test_the_counterfactual_check_responds_for_a_policy_whose_command_sets_the_g
     )
     checked = FAMILY.window_rows(policy, store, windows["validation"], stride=15)
     assert report["windows"] == len(checked) and set(report["alignment"]) >= {"command_ce", "flow_matching"}
-    monkeypatch.setattr(CommandConditioningAdapter, "encode", _prompt_only(CommandConditioningAdapter.encode))
+    monkeypatch.setattr(CommandConditioningAdapter, "encode", blind_to_spans(CommandConditioningAdapter.encode))
     blind = command_swap_responses(policy, checked, FAMILY.collator(policy), batch_size=8, flow_steps=10)
     assert {name: result["windows"] for name, result in blind.items()} == {
         name: result["windows"] for name, result in swaps.items()

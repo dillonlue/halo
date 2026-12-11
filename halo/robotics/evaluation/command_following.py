@@ -21,7 +21,11 @@ from halo.robotics.policies.chat_policy import TOOL_CALL_SYNTAXES
 from halo.robotics.policies.distributions.flow_sde import sample_flow_trace
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertPolicy
-from halo.robotics.policies.flow_expert.conditioning import SPAN_IDS_INPUT, SPAN_LENGTHS_INPUT
+from halo.robotics.policies.flow_expert.conditioning import (
+    SPAN_IDS_INPUT,
+    SPAN_LENGTHS_INPUT,
+    CommandFlowConditioning,
+)
 from halo.robotics.policies.flow_expert.objective import flow_matching_loss
 from halo.robotics.policies.libero_tool_commands import (
     ToolCommand,
@@ -259,19 +263,19 @@ COMMAND_SWAPS: Mapping[str, CommandSwap] = MappingProxyType(
 )
 
 
-def _denoised_chunks(
+@torch.no_grad()
+def denoise_chunks(
     policy: CommandFlowExpertPolicy,
-    rows: Sequence[Mapping[str, Any]],
-    collate: RowCollator,
+    observations: Mapping[str, torch.Tensor],
     noise: torch.Tensor,
     schedule: FlowSdeSchedule,
-) -> torch.Tensor:
-    """The decoded chunks ``[B, chunk, 7]`` the ``schedule`` denoises from ``noise`` on ``rows``, one batch."""
-    observations, _ = _collated(collate, rows, policy.device)
+) -> tuple[CommandFlowConditioning, torch.Tensor]:
+    """The conditioning ``observations`` encode to without span logits, and the decoded chunks ``[B, chunk, 7]``, on
+    the CPU, that ``schedule`` denoises from ``noise`` under it, one batch."""
     conditioning = policy.adapter.encode(policy.backbone, observations, span_logits=False)
     velocity = functools.partial(policy.velocity, conditioning=conditioning)
     trace = sample_flow_trace(velocity, schedule, noise.to(policy.device))
-    return policy.decode_actions(trace.states[:, -1]).cpu()
+    return conditioning, policy.decode_actions(trace.states[:, -1]).cpu()
 
 
 @torch.no_grad()
@@ -321,7 +325,8 @@ def command_swap_responses(
                 for index in indices
             ]
             for target, batch in ((triggers, true_rows), (responses, swapped_rows)):
-                chunks = _denoised_chunks(policy, batch, collate, noise[indices], schedule)
+                observations, _ = _collated(collate, batch, policy.device)
+                _, chunks = denoise_chunks(policy, observations, noise[indices], schedule)
                 target += [swap.responds(chunk, commands[index]) for chunk, index in zip(chunks, indices, strict=True)]
         report[name] = {
             "windows": len(chosen),

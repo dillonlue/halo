@@ -355,4 +355,6 @@ dropped as `episode_ended`. On the seed-0 train splits (CPU job 19366151, 39 min
   164 gripper switches (82 opens and 82 closes). The balanced validation manifests select 48 primitives over 16 states,
   with 16 of each kind.
 
+A command family trains on them beside the demonstrations ([VLM conditioning → Training](vlm-conditioning.md#training)),
+and the command check reports its [paired sensitivity](evaluation.md#paired-command-sensitivity) on the held-out ones.
 `tests/cpu/robotics/test_libero_primitives.py` builds them on the fake server.

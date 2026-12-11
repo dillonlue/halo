@@ -1,15 +1,18 @@
 """LIBERO's primitive command dataset built on the fake halo-libero server: each state's primitives start from one
 observation and differ in their actions, which are the executor's, and opposite moves keep each other; only completed
-runs inside the demonstrated workspace and the Panda's joint margin are kept."""
+runs inside the demonstrated workspace and the Panda's joint margin are kept; and a primitive's rows carry its command
+from its first step without sampling it, as the command family labels them."""
 
 import json
 from collections import Counter
 
 import numpy as np
 import pytest
+import torch
 from scipy.spatial.transform import Rotation
 
 from halo.robotics.artifacts import TrajectoryStore, canonical_json
+from halo.robotics.datasets.action_windows import build_split_windows
 from halo.robotics.datasets.libero_primitives import (
     OPPOSITE_KINDS,
     ExecutedCommand,
@@ -22,12 +25,17 @@ from halo.robotics.datasets.libero_primitives import (
     select_training_primitives,
 )
 from halo.robotics.datasets.splits import read_split
-from halo.robotics.policies.libero_tool_commands import ToolCommand
+from halo.robotics.policies.flow_expert.command_policy import CommandFlowExpertConfig
+from halo.robotics.policies.libero_flow_families import LIBERO_FLOW_FAMILIES
+from halo.robotics.policies.libero_flow_family import build_libero_flow_expert_config
+from halo.robotics.policies.libero_tool_commands import ToolCommand, render_tool_command_ids
 from halo.robotics.policies.libero_tool_executor import ToolCommandExecution
 from halo.robotics.schema import RobotObservation, to_json_dict
 from tests.common.libero_primitives import CHUNK, build_fake_primitives
 from tests.common.simulator_servers import LIBERO_FAKE
+from tests.common.tiny_vlm_backbones import save_tiny_vlm_backbone
 
+FAMILY = LIBERO_FLOW_FAMILIES["vlm_command"]
 # The fake moves 0.01 a unit of action, so a move completes in about 22 steps; its rotation never settles.
 STEP_CAP = 40
 _INSTRUCTION = "pick up the milk and place it in the basket"
@@ -185,6 +193,34 @@ def test_each_state_runs_both_ways_along_every_axis_each_size_equally_and_the_on
     assert {axis: sorted(values) for axis, values in sizes.items()} == {
         axis: [0.02, 0.04, 0.06, 0.08] for axis in "xyz"
     }
+
+
+def test_a_primitive_s_rows_carry_its_command_from_the_first_step_and_none_samples_it(built, tmp_path):
+    """The command family's rows of the primitives' windows: each carries the span its primitive's command renders to,
+    under the phase the primitive acts in, every one carried, and the first step of each primitive is among them."""
+    store, manifests, _ = built
+    backbone = save_tiny_vlm_backbone(tmp_path / "backbone", "mistral3")
+    config = build_libero_flow_expert_config(CommandFlowExpertConfig, {"chunk_size": CHUNK, "hidden_size": 32})
+    demonstrations = TrajectoryStore(tmp_path / "store")
+    policy = FAMILY.build_policy(
+        str(backbone),
+        config,
+        revision=None,
+        attn_implementation="eager",
+        dtype=torch.float32,
+        device="cpu",
+        demonstrations=read_split(demonstrations, manifests["train"]),
+    )
+    windows = build_split_windows(
+        store, {"train": manifests["primitives"]}, policy_class=FAMILY.binding_class, chunk_len=CHUNK
+    )["train"]
+    rows = FAMILY.window_rows(policy, store, windows, stride=3)
+    kept = [window for window in windows if window.step_index % 3 == 0]
+    assert len(rows) == len(kept) and not any(row["span_sampled"] for row in rows)
+    for window, row in zip(kept, rows, strict=True):
+        segment = primitive_segment(store.read(window.trajectory_id))
+        span = render_tool_command_ids(policy.adapter.processor, segment.command, chat_template_kwargs={})
+        assert (row["span_ids"], row["phase"]) == (list(span), segment.phase)
 
 
 if __name__ == "__main__":

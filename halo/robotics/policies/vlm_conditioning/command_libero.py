@@ -7,6 +7,7 @@ import dataclasses
 import functools
 import inspect
 import json
+import random
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,13 @@ import numpy as np
 import torch
 
 from halo.robotics.artifacts import ImageStore, TensorStore, TrajectoryStore, canonical_json, sha256_hex
-from halo.robotics.datasets.libero_subgoals import build_subgoal_label_report, window_commands
+from halo.robotics.datasets.libero_primitives import primitive_segment
+from halo.robotics.datasets.libero_subgoals import (
+    SubgoalPhase,
+    SubgoalSegment,
+    build_subgoal_label_report,
+    window_commands,
+)
 from halo.robotics.libero import (
     LIBERO_GRIPPER_INDEX,
     EndEffectorPose,
@@ -72,6 +79,8 @@ from halo.robotics.schema import PolicyFingerprints, PolicyOutput, ReplanReason,
 _COMMAND_INPUTS_CONVENTION = "halo-vlm-command-libero-inputs/1"
 # The expert config's fields a warm start from a plain expert must match: all but the command policy's own.
 _EXPERT_FIELDS = tuple(inspect.get_annotations(FlowExpertConfig))
+# The task a row shows in place of its instruction under instruction dropout: no object, target or place.
+NEUTRAL_INSTRUCTION = "follow the command"
 
 
 def _turn_error(target: EndEffectorPose, pose: EndEffectorPose) -> float:
@@ -176,6 +185,32 @@ def build_libero_command_feature_rows(
             )
         )
     return torch.stack(vectors)
+
+
+def _label_segments(
+    trajectory: RobotTrajectory, chunk_steps: int
+) -> tuple[tuple[SubgoalSegment, ...], tuple[SubgoalPhase, ...], bool]:
+    """The command segments of ``trajectory``, each step's phase, and whether a segment's first step samples its
+    command: a demonstration's subgoal segments over ``chunk_steps``, which plan; a primitive's one segment, which
+    carries the command it was given."""
+    if trajectory.source == "primitive":
+        segment = primitive_segment(trajectory)
+        return (segment,), (segment.phase,) * segment.stop, False
+    report = build_subgoal_label_report(trajectory, chunk_steps=chunk_steps)
+    return report.segments, report.phases, True
+
+
+def with_dropped_instructions(
+    rows: Sequence[Mapping[str, Any]], *, fraction: float, seed: int
+) -> list[dict[str, Any]]:
+    """``rows`` with the instruction of each row that carries its span replaced, with probability ``fraction`` drawn
+    from ``seed`` in row order, by :data:`NEUTRAL_INSTRUCTION`; frames, state and span stay. A row that samples its
+    span keeps its instruction: its cross-entropy asks the backbone to write the command from the task."""
+    draws = random.Random(seed)
+    return [
+        {**row, "instruction": NEUTRAL_INSTRUCTION} if not row["span_sampled"] and draws.random() < fraction else row
+        for row in rows
+    ]
 
 
 def build_libero_command_observations(
@@ -444,16 +479,16 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         segments over chunks of the expert's ``chunk_size``, each labeled with its segment: the ``phase`` and the
         ``span_ids`` the segment's command renders to through the family's chat template, carried by every row of the
         segment. ``span_sampled`` is true on the first step's row alone: the planning decision, where the command's
-        ``move_by`` starts, whose 8-D state every row of the segment carries as ``command_state`` with the steps since
-        as ``command_steps``, as a rollout's payload carries them. Raises unless ``windows`` hold each of a
-        demonstration's steps in step order."""
-        reports = {}
+        ``move_by`` starts. A primitive's rows carry its given command from its first step and add no cross-entropy.
+        Both sources carry the issuing step's 8-D state as ``command_state`` and the steps since as ``command_steps``.
+        Raises when the windows omit a segment's start or are out of step order."""
+        labels = {}
         for window in windows:
-            if window.trajectory_id not in reports:
-                reports[window.trajectory_id] = build_subgoal_label_report(
-                    store.read(window.trajectory_id), chunk_steps=policy.config.chunk_size
+            if window.trajectory_id not in labels:
+                labels[window.trajectory_id] = _label_segments(
+                    store.read(window.trajectory_id), policy.config.chunk_size
                 )
-        starts = {(trajectory, segment.start) for trajectory, report in reports.items() for segment in report.segments}
+        starts = {(trajectory, s.start) for trajectory, (segments, _, _) in labels.items() for s in segments}
         chosen = [w for w in windows if w.step_index % stride == 0 or (w.trajectory_id, w.step_index) in starts]
         missing = starts - {(window.trajectory_id, window.step_index) for window in chosen}
         if missing:
@@ -468,25 +503,22 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         for index, window in enumerate(chosen):
             by_trajectory.setdefault(window.trajectory_id, []).append(index)
         for trajectory_id, indices in by_trajectory.items():
-            report = reports[trajectory_id]
+            segments, phases, plans = labels[trajectory_id]
             steps = [chosen[index].step_index for index in indices]
-            # Every segment's first step is chosen, so the first row of each segment is its planning row.
-            planned = None
-            for index, step, (command, first) in zip(
-                indices, steps, window_commands(report.segments, steps), strict=True
-            ):
+            for index, step, (command, first) in zip(indices, steps, window_commands(segments, steps), strict=True):
                 key = canonical_json(dataclasses.asdict(command))
                 if key not in spans:
                     spans[key] = render_tool_command_ids(
                         adapter.processor, command, chat_template_kwargs=dict(adapter.family.chat_template_kwargs)
                     )
-                planned = (rows[index]["state"], step) if first else planned
+                if first:
+                    command_state, issued_step = rows[index]["state"], step
                 rows[index].update(
                     span_ids=list(spans[key]),
-                    span_sampled=first,
-                    phase=report.phases[step],
-                    command_state=planned[0],
-                    command_steps=step - planned[1],
+                    span_sampled=first and plans,
+                    phase=phases[step],
+                    command_state=command_state,
+                    command_steps=step - issued_step,
                 )
         return rows
 

@@ -146,6 +146,24 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
             "windows; false keeps them and reads no report."
         },
     )
+    primitive_store: str | None = field(
+        default=None,
+        metadata={"help": "Trajectory store build_libero_primitives.py wrote; unset = no primitives."},
+    )
+    primitive_manifests: list[str] | None = field(
+        default=None,
+        metadata={
+            "help": "Train split manifests of primitive_store whose primitives a command family trains on beside the "
+            "demonstrations, each row carrying its primitive's command; unset = none."
+        },
+    )
+    instruction_dropout: float = field(
+        default=0.0,
+        metadata={
+            "help": "Share of a command family's training rows that carry their span and show a neutral task in "
+            "place of the instruction, frames and state kept; 0 = none."
+        },
+    )
 
     def _validate_fields(self) -> None:
         super()._validate_fields()
@@ -155,6 +173,9 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
         require_finite(owner, ge=0, **present(flow_loss_weight=self.flow_loss_weight))
         require_finite(owner, gt=0, **present(expert_learning_rate=self.expert_learning_rate))
         require_bool(owner, exclude_flagged=self.exclude_flagged, **present(command_features=self.command_features))
+        require_finite(owner, ge=0, lt=1, instruction_dropout=self.instruction_dropout)
+        if (self.primitive_store is None) != (self.primitive_manifests is None):
+            raise ValueError(f"{owner}: primitive_manifests are read from primitive_store; set both, or neither")
         train = [self.dataset] if isinstance(self.dataset, str) else self.dataset
         if self.eval_manifests is not None and len(self.eval_manifests) != len(train):
             raise ValueError(

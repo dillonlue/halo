@@ -172,8 +172,7 @@ class FlowActionExpert(nn.Module):
         actions = self.action_in_proj(noisy_actions.to(dtype))
         time = sinusoidal_time_embedding(timesteps, actions.shape[-1], config.min_period, config.max_period).to(dtype)
         if self.command_proj is not None:
-            padding = self.command_proj[0].in_features - self.command_dim
-            time = time + self.command_proj(F.pad(command.to(dtype), (0, padding)))
+            time = time + self.project_command_features(command)
         tokens = torch.cat([actions, time[:, None, :].expand_as(actions)], dim=2)
         tokens = self.action_time_mlp_out(F.silu(self.action_time_mlp_in(tokens))) + self.action_position_embeddings
         proprio = self.proprio_proj(conditioning.proprio.to(dtype))[:, None, :]
@@ -184,6 +183,13 @@ class FlowActionExpert(nn.Module):
             hidden = layer(hidden, features, conditioning.feature_mask)
         chunk = self.norm(hidden[:, -config.chunk_size :]).to(dtype)
         return self.velocity_proj(chunk).float()
+
+    def project_command_features(self, features: torch.Tensor) -> torch.Tensor:
+        """The learned numeric command embedding added to each denoising step's time embedding."""
+        if self.command_proj is None:
+            raise ValueError("This expert has no command projection. Enable command_features to project a command.")
+        padding = self.command_proj[0].in_features - self.command_dim
+        return self.command_proj(F.pad(features.to(self.action_in_proj.weight.dtype), (0, padding)))
 
 
 class FlowExpertPolicy(PreTrainedModel):

@@ -242,6 +242,17 @@ def build_forced_span_loader(loader, command: ToolCommand = MOVE_TO):
     return load
 
 
+def blind_to_spans(encode):
+    """A command adapter's ``encode`` with the span positions out of the features the expert attends to: an expert
+    that reads nothing of the command."""
+
+    def masked(adapter, backbone, observations, **kwargs):
+        conditioning = encode(adapter, backbone, observations, **kwargs)
+        return dataclasses.replace(conditioning, feature_mask=observations["attention_mask"].bool())
+
+    return masked
+
+
 def tiny_vlm_adapter(model_type: str, backbone: PreTrainedModel) -> VlmConditioningAdapter:
     return VlmConditioningAdapter(
         backbone.config,
