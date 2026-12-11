@@ -254,3 +254,105 @@ the open:
 A reach runs a median of 50 steps on LIBERO-Object (p90 58, longest 81) and 45 on LIBERO-Spatial (p90 54, longest
 72). A carry runs 62 (p90 74, longest 104) and 41 (p90 62, longest 106), and a grasp a median of 15 and 21 steps, as
 the fingers settle. Reach holds 35% to 36% of the steps, carry 41% and 34%, grasp 12% and 20%, place 12% and 10%.
+
+### Auditing the labels
+
+`halo/robotics/datasets/libero_command_audit.py` holds the labels to what they make the arm do, and
+`audit_libero_command_labels.py` runs it on [halo-libero](libero-simulator.md) servers:
+
+```bash
+python scripts/before_training/audit_libero_command_labels.py --store /path/to/store \
+    --manifest /path/to/manifests/libero_object/train.json --manifest /path/to/manifests/libero_spatial/train.json \
+    --sim-python <halo-libero env>/bin/python --sim-workers 12 --out /path/to/audit
+```
+
+- Gripper labels (`audit_gripper_labels`), every demonstration: the label's sign, the gripper command recorded at the
+  segment's start, the command the executor sends for the label and the finger gap's change over the next 12 steps.
+  They agree when all four close (+1, LIBERO's close, and a shrinking gap) or all four open.
+- Move labels (`audit_move_label`), `--demonstrations-per-task` clean demonstrations per task (5): a demonstration has
+  no simulator state, so the script replays its recorded actions open loop from the init state whose settled scene
+  frame differs least from its first (`match_init_states`, over `--init-states`). At each segment's start it
+  snapshots the state, runs the label through the [executor](vlm-conditioning.md#executing-commands) from it, restores
+  it and replays on. A label agrees when the executed displacement's cosine with the demonstrator's reaches 0.95, its
+  length lies within 0.8 to 1.25 of it, and the executed world-frame turn lies within 7.5 degrees of the recorded one.
+  Each row also gives where the label's turn lands from the recorded start under Neso's fixed-axis XYZ reading, a
+  body-frame composition and intrinsic XYZ Euler angles. Each gripper label also runs from its start, and reports the
+  gap's change.
+
+`report.json` gives each check's 5th, 50th and 95th percentiles per suite and phase, the replay's drift from the
+recorded start and how the replay itself moved, and every disagreement with its demonstration id.
+`tests/cpu/robotics/test_libero_command_audit.py` shows that a flipped gripper channel and an executor composing the
+turn in the body frame are both caught.
+
+On the seed-0 train splits (CPU job 19370501, 801 demonstrations, 100 of them replayed from init states whose scene
+frames differ from theirs by a median of 4.9 to 5.5 grey levels):
+
+- Every one of the 1,738 grasp and place labels has the sign of the recorded command and of the executor's. The fingers
+  move the label's way in all but 18: 17 lie in demonstrations the label checker flags, and the 18th, a LIBERO-Spatial
+  final release, opens them less than 0.1 mm in 12 steps. Run from their segment's start, all 156 replayed gripper
+  labels move the fingers their way.
+- The replay starts a segment a median of 1 cm from the recorded pose (p95 2 to 5 cm) and repeats the recorded
+  displacement (cosine 0.987 or more at p5).
+- 194 of 200 move labels agree: cosine 0.991 or more at p5, length ratio 0.87 to 1.10 from p5 to p95. Four reaches of
+  LIBERO-Spatial's top-drawer bowl hit the 88-step cap with 9 to 16 degrees of turn error. The recorded-frame
+  targets for all four are within 0.007 degrees of the demonstration. Two carries end with the episode after moving
+  76% and 79% of the demonstrated distance, both with direction cosine above 0.999.
+- Over the 173 labels that turn, the executed turn lands a median of 0.25 to 0.62 degrees from the demonstrator's. Read
+  as Neso's fixed-axis XYZ the label lands 0.005 degrees from the recorded end at the median (0.007 at p95), its
+  rounding; composed in the body frame it would miss by a median of 16 to 27 degrees, and read as intrinsic angles by
+  0.5 to 1.3.
+
+## Primitive commands
+
+In a demonstration the frames and the instruction already predict the action, so flow matching can learn to ignore
+the command. `halo/robotics/datasets/libero_primitives.py` builds a dataset in which one observation appears under
+several commands and their actions, and `build_libero_primitives.py` runs it on halo-libero servers:
+
+```bash
+python scripts/before_training/build_libero_primitives.py --store /path/to/store \
+    --manifest /path/to/manifests/libero_object/train.json --manifest /path/to/manifests/libero_spatial/train.json \
+    --sim-python <halo-libero env>/bin/python --sim-workers 12 --out /path/to/primitives
+```
+
+- States: per task, `--starts-per-task` seeded starts (3), and states a clean demonstration's recorded actions reach in
+  the middle of its reach (`--reach-states-per-task`, 3) or its carry (`--carry-states-per-task`, 6), replayed as the
+  audit replays them. Init states come from `--init-states`, 10 to 49 by default, so none is an evaluation cohort's.
+- Commands (`build_primitive_commands`): a `move_by` each way along each world axis, the sizes 2, 4, 6 and 8 cm cycled
+  over the states so each falls equally on every axis; a yaw turn each way of 10 or 20 degrees; and the one gripper
+  switch that changes the gripper in force. Each reasons as the label of the phase it acts in: a move reaches while
+  the gripper is open and carries while it is closed. The phase reads the gripper command, not the fingers, so a
+  carry state whose grasp missed still reasons that the object is held, and a close away from the object that the
+  gripper is at it.
+- Runs: each command runs from the restored state through the executor, capped at `--max-command-steps` (48).
+  `resolve_infeasibility` drops a run that did not complete, that left the suite's demonstrated end-effector box (the
+  train manifest's lowest and highest `robot0_eef_pos`, so below it is into the table or floor), or that brought a
+  joint within 0.1 rad of the Panda's range, the observable stand-in for reach and self-collision.
+- The feasible pool keeps opposite moves and turns together at each state. For the class-balanced subset,
+  `select_training_primitives` shuffles states within each gripper direction using the build seed. One open state and
+  one close state contribute both switches, a translation in both directions at one state and a turn in both directions
+  at the other. The translation cycles through x, y and z, with the two states alternating roles when feasible.
+  Selection stops when the next translation axis and turn cannot be paired. Each selected state has three commands.
+- Records: a `primitive` trajectory ([Episode records](README.md#episode-records)) holds the executor's steps, the
+  observation after the last, and in its provenance the kind, command, phase, outcome, executor rule and start: its
+  key, how it was reached and its snapshot, a float64 tensor in the store. Every primitive of a state starts from the
+  same observation, bit for bit.
+- Output: the store under `--out/store`, the feasible paired pool under `--out/manifests/<suite>/`, and its subsets
+  with equal counts of translations, turns and gripper switches under `--out/balanced-manifests/<suite>/`. Use the
+  latter's `train.json` for SFT. Counts are by primitive, so longer commands can supply more training windows. Each
+  state belongs to one split. `report.json` gives counts by suite, start, kind and infeasibility reason.
+
+A server ends a session at task success, so a run that completes the task first, such as an open over the target, is
+dropped as `episode_ended`. On the seed-0 train splits (CPU job 19366151, 39 minutes on 12 servers):
+
+- 240 states, 120 per suite (30 starts, 30 reach and 60 carry states), the replays from init states whose scene frames
+  differ from the demonstrations' first by a median of 5.2 grey levels; 2,160 runs.
+- 112 runs dropped: 39 left the workspace, 27 hit the cap, 27 ended the episode and 19 came near a joint limit. Balance
+  dropped 61 more.
+- 1,987 kept, 34,885 steps and 5.7 GB with the snapshots: 200 to 233 of each move and turn direction, 120 closes and
+  97 opens. 858 of the 955 primitives from carry states start with the object held, the fingers more than 3 mm
+  apart. The held-out split holds 22 states (13 on LIBERO-Object, 9 on LIBERO-Spatial) and 192 primitives.
+- The balanced train manifests select 492 of these primitives over 164 states, with 164 translations, 164 turns and
+  164 gripper switches (82 opens and 82 closes). The balanced validation manifests select 48 primitives over 16 states,
+  with 16 of each kind.
+
+`tests/cpu/robotics/test_libero_primitives.py` builds them on the fake server.

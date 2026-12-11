@@ -35,7 +35,7 @@ flow expert's tool-call tokens and flow transitions train together under
 Each record checks its invariants on construction, so a trajectory that loads is consistent:
 
 - Steps are numbered from 0 in order and stay within the horizon, and every executed action is inside the `ActionSpec` bounds.
-- `success` equals the native success the last step reported. A `demonstration` or `recovery_demonstration` must succeed; record a failed episode as a `policy_rollout`.
+- `success` equals the native success the last step reported. A `demonstration` or `recovery_demonstration` must succeed; record a failed episode as a `policy_rollout`. A `primitive`, one scripted command run from a restored state ([Primitive commands](demonstrations.md#primitive-commands)), records no decision and need not succeed at the task.
 - In a rollout, every step names a decision, and a decision's executed offsets 0 to `executed_steps - 1` run on consecutive steps starting at its own `step_index`.
 - A decision conditions only on feedback issued at or before its step. `oracle` feedback is always `privileged`.
 - A decision that carries a command names in `command_from` the latest earlier decision that sampled one and samples no
@@ -84,7 +84,7 @@ settings stay in `sampling`.
 
 ## JSON envelope and versions
 
-`to_json_dict` wraps a record as `{"schema_version": "1.4", "type": "<Record>", "data": {...}}`, and
+`to_json_dict` wraps a record as `{"schema_version": "1.5", "type": "<Record>", "data": {...}}`, and
 `from_json_dict` reads it back. A reader accepts its own major version at an equal or older minor, and raises on
 a newer one, an unknown or missing field, or a value of the wrong type. `to_json_dict` makes the same checks
 against each field's annotation, so a record holding a value the reader would refuse (a float in an `int` field, an
@@ -96,7 +96,9 @@ trainer to rescore. Version 1.2 added `EpisodeSpec.expected_scene`, the scene a
 `PolicyFingerprints`, `PolicyOutput.flow_trace` and `.fingerprints`, and `EpisodeSpec.expected_initial_state_digest`.
 Version 1.4 added `PolicyOutput.command`, `PolicyDecision.command_from` and `PolicyDecision.replan_reason`: an output holding a command span beside its
 flow path always holds `command`, so its record is written at 1.4 and a 1.3 reader asks for a newer Halo instead of
-refusing the pair of traces. Numbers round-trip bit for bit, including float32 values widened to float64. NaN and infinity are refused on write.
+refusing the pair of traces. Version 1.5 added the trajectory source `primitive`: a value a later version adds to a
+field's `Literal` names its version as a field does, so a primitive's record is written at 1.5 and a 1.4 reader asks for
+a newer Halo. Numbers round-trip bit for bit, including float32 values widened to float64. NaN and infinity are refused on write.
 A `float` field holding an integer is written as a float, so a record read back writes the same bytes whether its
 producer passed `20` or `20.0`.
 

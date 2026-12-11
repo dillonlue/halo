@@ -19,7 +19,9 @@
   "pick_up_the_alphabet_soup": 280,
   "pick_up_the_black_bowl_on_the_plate": 220,
   "pick_up_the_black_bowl_on_the_stove": 220,
-  "pick_up_the_milk": 280
+  "pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate": 220,
+  "pick_up_the_milk": 280,
+  "pick_up_the_orange_juice_and_place_it_in_the_basket": 280
  },
  "protocol_version": "1.1"
 }

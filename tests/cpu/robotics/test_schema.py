@@ -163,7 +163,7 @@ def test_a_command_flow_rollout_round_trips_at_1_4_and_an_older_envelope_over_it
     from: both added in 1.4, so the record is written at 1.4, and a 1.3 envelope over it was edited."""
     rollout = build_command_flow_rollout(store, tensors)
     payload = to_json_dict(rollout)
-    assert payload["schema_version"] == f"{SCHEMA_VERSION[0]}.{SCHEMA_VERSION[1]}" == "1.4"
+    assert payload["schema_version"] == "1.4"
     assert _through_text(rollout) == rollout
     planning, *motor = rollout.decisions
     assert planning.output.trace_kind == "command_flow" and planning.output.command == RECORDED_COMMAND
@@ -285,6 +285,27 @@ def test_a_reader_of_an_older_minor_reads_what_sets_no_newer_field(tensors, stor
     assert from_json_dict(RobotTrajectory, payloads[0]) == rollout
     with pytest.raises(ValueError, match="schema_version 1.3 cannot be read by schema 1.2"):
         from_json_dict(RobotTrajectory, payloads[1])
+
+
+def test_a_primitive_needs_no_task_success_and_is_written_at_1_5_which_a_1_4_reader_refuses(store, monkeypatch):
+    """A primitive records a scripted command's steps and no decision, and need not succeed at the task; the source
+    was added in 1.5, so its record names 1.5, a 1.4 envelope over it was edited, and a 1.4 reader asks for a newer
+    Halo, while a demonstration keeps the bytes 1.2 wrote."""
+    demonstration = build_demonstration(store)
+    last = dataclasses.replace(demonstration.transitions[-1], success=False)
+    primitive = dataclasses.replace(
+        demonstration, source="primitive", success=False, transitions=(*demonstration.transitions[:-1], last)
+    )
+    payload = to_json_dict(primitive)
+    assert payload["schema_version"] == f"{SCHEMA_VERSION[0]}.{SCHEMA_VERSION[1]}" == "1.5"
+    assert to_json_dict(demonstration)["schema_version"] == "1.2" and _through_text(primitive) == primitive
+    with pytest.raises(ValueError, match="this RobotTrajectory needs schema 1.5"):
+        from_json_dict(RobotTrajectory, {**payload, "schema_version": "1.4"})
+    with pytest.raises(ValueError, match="a demonstration must succeed"):
+        dataclasses.replace(primitive, source="demonstration")
+    monkeypatch.setattr(schema, "SCHEMA_VERSION", (1, 4))
+    with pytest.raises(ValueError, match="schema_version 1.5 cannot be read by schema 1.4"):
+        from_json_dict(RobotTrajectory, payload)
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,4 @@
-"""A deterministic stand-in for LIBERO: two suites of two tasks with three init states each, proprio drawn from the
+"""A deterministic stand-in for LIBERO: two suites of three tasks with eight init states each, proprio drawn from the
 task and init state or started from a given state, 7-D OSC_POSE actions, success at a fixed step, and a release that
 names a fake LIBERO revision. Seeds and scenes follow the real server's rules (halo_libero.episodes)."""
 
@@ -11,9 +11,18 @@ from halo_simulator_server.protocol import EpisodeRequest, ProtocolError, observ
 from halo_simulator_server.server import state_digest
 from halo_simulator_server.simulation import SimulatorBase, SimulatorRelease, StartResult, StepOutcome
 
+# The last task of each suite is its benchmark task 9, a pick and place whose instruction LIBERO's subgoal labels read.
 FAKE_TASKS = {
-    "libero_spatial": ("pick_up_the_black_bowl_on_the_plate", "pick_up_the_black_bowl_on_the_stove"),
-    "libero_object": ("pick_up_the_alphabet_soup", "pick_up_the_milk"),
+    "libero_spatial": (
+        "pick_up_the_black_bowl_on_the_plate",
+        "pick_up_the_black_bowl_on_the_stove",
+        "pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate",
+    ),
+    "libero_object": (
+        "pick_up_the_alphabet_soup",
+        "pick_up_the_milk",
+        "pick_up_the_orange_juice_and_place_it_in_the_basket",
+    ),
 }
 INIT_STATES = 8
 # eef position, eef quaternion, finger joints, arm joints: the state keys a request gets by default.

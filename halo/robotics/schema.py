@@ -13,16 +13,20 @@ from typing import Any, ClassVar, Literal, Union, get_args, get_origin, get_type
 
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeKind
 
-SCHEMA_VERSION = (1, 4)
+SCHEMA_VERSION = (1, 5)
 # Every field up to this version is written whatever it holds, so a record is never written at an older one. A field a
 # later minor adds is written only when it differs from its default, so a record that sets none keeps 1.2's bytes.
 _ALWAYS_WRITTEN_VERSION = (1, 2)
 # The field metadata key naming the version that added a field to a record older than it; a record type added after
 # 1.2 names its own version in the class attribute ``added_in``.
 _SINCE = "since"
+# The field metadata key mapping each value a later version added to a field's ``Literal`` to that version.
+_VALUES_SINCE = "values_since"
 SHA256_HEX_LENGTH = 64
 
-TrajectorySource = Literal["demonstration", "recovery_demonstration", "policy_rollout"]
+# A primitive is one scripted command run from a restored state: it records the executor's actions and no decision, and
+# succeeds at its command rather than the task.
+TrajectorySource = Literal["demonstration", "recovery_demonstration", "policy_rollout", "primitive"]
 # The sources a successful record is required for: a demonstration that failed is not a demonstration.
 _DEMONSTRATION_SOURCES = frozenset({"demonstration", "recovery_demonstration"})
 FeedbackMode = Literal["rule", "vlm", "self", "oracle"]
@@ -479,7 +483,7 @@ class RobotTrajectory:
     snapshot reports, which hashes another vector. It must be the one the episode spec pins, if it pins one."""
 
     trajectory_id: str
-    source: TrajectorySource
+    source: TrajectorySource = field(metadata={_VALUES_SINCE: {"primitive": (1, 5)}})
     episode: EpisodeSpec
     action_spec: ActionSpec
     transitions: tuple[RobotTransition, ...]
@@ -671,6 +675,9 @@ def _encode(value: Any, path: str, annotation: Any, versions: set[tuple[int, int
                 if item == spec.default:
                     continue
                 versions.add(spec.metadata[_SINCE])
+            values_since = spec.metadata.get(_VALUES_SINCE)
+            if values_since is not None and item in values_since:
+                versions.add(values_since[item])
             encoded[spec.name] = _encode(item, f"{path}.{spec.name}", hints[spec.name], versions)
         return encoded
     if origin is dict or (annotation is Any and isinstance(value, dict)):
@@ -734,6 +741,11 @@ def _decode(annotation: Any, value: Any, path: str, version: tuple[int, int]) ->
         needed = max(
             [getattr(annotation, "added_in", version)]
             + [spec.metadata[_SINCE] for name, spec in declared.items() if name in value and _SINCE in spec.metadata]
+            + [
+                spec.metadata[_VALUES_SINCE][value[name]]
+                for name, spec in declared.items()
+                if isinstance(value.get(name), str) and value[name] in spec.metadata.get(_VALUES_SINCE, {})
+            ]
         )
         if needed > version:
             raise ValueError(
