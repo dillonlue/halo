@@ -854,10 +854,6 @@ def test_no_session_outlives_a_failed_rollout(fake, tmp_path):
     assert asyncio.run(run())["sessions"] == 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 @by_backend
 def test_reset_sequence_uses_one_worker_and_scores_only_the_requested_episode(fake, tmp_path, monkeypatch):
     starts = []
@@ -879,3 +875,7 @@ def test_reset_sequence_uses_one_worker_and_scores_only_the_requested_episode(fa
     assert [seed for _, seed in starts] == [0, 2, 6]
     assert len({id(client) for client, _ in starts}) == 1
     assert len(steps) == 3 and termination.reason == "success"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

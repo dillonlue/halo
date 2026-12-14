@@ -127,10 +127,6 @@ def test_a_used_out_directory_is_refused(tmp_path):
     assert not (tmp_path / "sim").exists()
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 def test_original_gemma_resets_resolve_only_frozen_starts(tmp_path):
     data = Path(__file__).resolve().parents[3] / "competition/results/evidence/gem4"
     cohort = read_cohort(data / "cohort-libero_spatial-02.json")
@@ -147,3 +143,7 @@ def test_original_gemma_resets_resolve_only_frozen_starts(tmp_path):
     invalid.write_text(json.dumps({drawer[0].episode_id: ["unknown"]}))
     with pytest.raises(ValueError, match="episode IDs"):
         EVALUATE.collect_rollouts._reset_sequences(cohort, invalid)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

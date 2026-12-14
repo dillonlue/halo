@@ -208,10 +208,6 @@ def test_the_derivation_is_pinned_and_every_part_of_a_key_moves_it():
     assert len(seeds | {pinned}) == len(variants) + 1
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 def test_original_flow_noise_is_pinned_and_independent_of_batch_order():
     first = DecisionKey("episode-1", 0, 0)
     second = DecisionKey("episode-1", 1, 0)
@@ -222,3 +218,7 @@ def test_original_flow_noise_is_pinned_and_independent_of_batch_order():
         assert [g.initial_seed() for g in original_flow_generators(96510, keys, "cpu")] == seeds
     modern = build_decision_generators(96510, [first], "flow_noise", "cpu")[0]
     assert modern.initial_seed() != 16680222001428987349
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
