@@ -112,7 +112,7 @@ finetune:
   generated_with: ["local Halo LIBERO rollouts: princeton-halo/smolvla-libero-rl-start (HuggingFaceVLA/smolvla_libero with its expert in FP32)"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "python scripts/robocasa/evaluate_libero.py --policy smolvla --model princeton-halo/smolvla-libero-spatial-flow-sde-grpo --revision 8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc --seed 23 --sim-env /tmp/libero-sim --out /tmp/libero-score-smolvla-grpo-23"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "LIBERO 0.1.0 (Lifelong-Robot-Learning/LIBERO at 8f1084e3), init states 0 and 1 of the ten Spatial and ten Object tasks, frozen in examples/rl/libero/cohorts/libero-spatial-primary.json and libero-object-primary.json; RL trained on init state 5 only"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/usbastats/status/2132381916183888044"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
