@@ -35,6 +35,17 @@ These combinations train today:
 
 Any other combination stops before loading a model, with an error listing these.
 
+## Score a checkpoint on LIBERO
+
+One command builds the simulator environment if it is missing, runs the policy once on each of LIBERO-Spatial's and
+LIBERO-Object's ten tasks at init states 0 and 1, and prints successes, attempts and the success rate as one JSON line
+([Scoring a checkpoint ↗](../agent-docs/robotics/evaluation.md#scoring-a-checkpoint-on-libero)):
+
+```bash
+python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> --seed 11 \
+    --sim-env /data/libero-sim --out /data/scores/<run>
+```
+
 ## SmolVLA on native LIBERO
 
 Start LIBERO servers on a GPU node, one per concurrent episode
