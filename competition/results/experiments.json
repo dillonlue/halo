@@ -596,7 +596,7 @@
    "attempts": 200,
    "success_rate": 0.37,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
-   "training_config": "examples/rl/libero/ministral3-3b-command-flow-grpo.yaml (job 19465473; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
+   "training_config": "competition/recipes/ministral3-3b-command-flow-grpo.yaml (job 19465473; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
    "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
@@ -817,7 +817,7 @@
    "attempts": 200,
    "success_rate": 0.58,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
-   "training_config": "examples/rl/libero/ministral3-3b-command-flow-grpo.yaml (job 19465473; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
+   "training_config": "competition/recipes/ministral3-3b-command-flow-grpo.yaml (job 19465473; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
    "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [

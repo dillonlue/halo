@@ -595,7 +595,7 @@ backbone at `learning_rate` 2e-7 and the expert, its command projection included
 expert-only flow recipes' rate, each decaying over the round's update under `cosine_with_min_lr` to a tenth of its own
 rate. `expert_learning_rate` takes a flow policy's `ACTION_EXPERT_MODULES` ([Trainer Architecture → Optimizer
 construction](../reference/trainer-architecture.md#optimizer-construction)); GEM-4's update refuses it.
-[`ministral3-3b-command-flow-grpo.yaml`](../../examples/rl/libero/ministral3-3b-command-flow-grpo.yaml) scores the
+[`ministral3-3b-command-flow-grpo.yaml`](../../competition/recipes/ministral3-3b-command-flow-grpo.yaml) scores the
 `flow` branch alone under `trainable_scope: action_expert`, the expert at `learning_rate` 5e-7 decaying to 5e-8.
 
 `scripts/robocasa/check_joint_gradients.py` (`halo run robocasa/check-joint-gradients`) checks the update on

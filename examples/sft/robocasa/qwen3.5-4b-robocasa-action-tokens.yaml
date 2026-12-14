@@ -2,7 +2,7 @@
 # state, the task), the next 8 actions as 256-bin integers. Build the dataset first:
 #   python scripts/before_training/build_robocasa_chat_sft.py --store <store> --manifest <manifests>/train.json --out <data>
 # Set `dataset` to that directory in a copy of this config (a list field takes no CLI override), then launch:
-#   torchrun --nproc_per_node=<gpus> scripts/training/sft.py <the copy>
+#   PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True torchrun --nproc_per_node=<gpus> scripts/training/sft.py <the copy>
 # Agent page: agent-docs/robotics/robocasa-sft.md
 
 # --- Model ---
