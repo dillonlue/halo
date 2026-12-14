@@ -44,6 +44,10 @@ CHECK
 
 The top-level score combines both suites. The task-specific scores in the paper come from the two entries under `cohorts`. The [Spatial](../examples/rl/libero/cohorts/libero-spatial-primary.json) and [Object](../examples/rl/libero/cohorts/libero-object-primary.json) cohorts freeze the task starts, success criteria, horizons and sampling settings. Exact trajectories can vary across systems.
 
+## Public training data
+
+The [training rollouts](https://huggingface.co/datasets/princeton-halo/smolvla-libero-spatial-grpo-rollouts) contain the 72 attempts used for the update. The [run records](https://huggingface.co/datasets/princeton-halo/halo-robotics-evidence) include the training log and the separate confirmation runs. [Public sources and revisions](results/checkpoints.json) lists the verified model and dataset revisions.
+
 ## Train the action expert
 
 First run the single-seed evaluation in [SUBMISSION.md](SUBMISSION.md) to create the simulator environment. From the same checkout, fetch the exact starting checkpoint and run the round. Use fresh directories. This command starts local simulator workers in place of the team's pre-launched servers.

@@ -49,6 +49,8 @@ For the baseline, change the model to `princeton-halo/smolvla-libero-rl-start` a
 
 [SmolVLA LIBERO](https://huggingface.co/HuggingFaceVLA/smolvla_libero) · [SmolVLA base](https://huggingface.co/lerobot/smolvla_base) · [LeRobot](https://github.com/huggingface/lerobot) · [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) · [Flow-GRPO](https://arxiv.org/abs/2505.05470) · [πRL](https://arxiv.org/abs/2510.25889)
 
+[Training rollouts](https://huggingface.co/datasets/princeton-halo/smolvla-libero-spatial-grpo-rollouts) · [Run records](https://huggingface.co/datasets/princeton-halo/halo-robotics-evidence)
+
 ## Limits
 
 We selected the checkpoint using seed 11 on the same starts as the main evaluation. With 21 gains and 12 losses on Spatial, an exact sign test gives p = 0.16 even if we treat the pairs as independent. The held-out starts show little change. This release has no chat interface.
