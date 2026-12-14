@@ -33,14 +33,14 @@ The main comparison uses all ten tasks per suite, starts 0 and 1 and ten paired 
 From the checkout root, score one seed on both suites with NVIDIA EGL available.
 
 ```bash
-python scripts/robocasa/evaluate_libero.py --policy command_flow_expert \
+python -m scripts.robocasa.evaluate_ministral \
   --model princeton-halo/ministral-3-3b-libero-command-flow-sft \
   --revision 7b41c0e866176d0df245a91318ef44ebb39aa79a \
   --seed 23 --sim-env /tmp/libero-sim \
   --out /tmp/libero-score-ministral-23
 ```
 
-For the GRPO comparison, keep the same model and change the revision to `3b37705defff817145ff71ef191c564554f64d2c`. We used one H200 per checkpoint. We have no separate timing for this model. Use a fresh output directory each time. Read the suite counts under `cohorts` in `score.json`. [Reproduce the full comparison](REPRODUCE.md) or recount the [saved episodes](results/evidence/ten-seed-matrix/episodes.csv) with `python competition/results/registry.py check`.
+For the base model use `--model mistralai/Ministral-3-3B-Instruct-2512-BF16 --revision ef287ce8b4b5f858eaf679e9d6402265beb8624f`. For GRPO change the trained revision to `3b37705defff817145ff71ef191c564554f64d2c`. Use fresh output directories and read the suite counts under `cohorts` in `score.json`. See the [full comparison](REPRODUCE.md).
 
 ## What it builds on
 
@@ -48,7 +48,7 @@ For the GRPO comparison, keep the same model and change the revision to `3b37705
 
 ## Limits
 
-The original chat model cannot run this action interface, so its baseline is unmeasured. SFT covered all evaluated tasks. A general benchmark result of 7/360 after joint training has no surviving checkpoint identifier. We cannot attribute it to the submitted weights. Reversed translations reached 20.7% against an 80% target.
+Original Ministral issues text commands through Halo’s robot tools. The trained policy uses a learned action head. This comparison includes both the interface and the training. SFT covered all evaluated tasks. A general benchmark result of 7/360 after joint training has no surviving checkpoint identifier. We cannot attribute it to the submitted weights. Reversed translations reached 20.7% against an 80% target.
 
 ## Acknowledgment
 

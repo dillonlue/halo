@@ -1654,30 +1654,33 @@
    "training_checkpoint": null,
    "evaluation_checkpoint": "mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f",
    "eval_suite": "LIBERO-Spatial (tool-call control)",
-   "n_tasks": null,
-   "n_starts": null,
-   "start_definition": null,
-   "sampling_seeds": null,
+   "n_tasks": 10,
+   "n_starts": 10,
+   "start_definition": "init state 0 on each of ten tasks",
+   "sampling_seeds": [
+    42
+   ],
    "training_seed": null,
    "successes": 0,
    "attempts": 10,
    "success_rate": 0.0,
-   "protocol": null,
+   "protocol": "Neso vLLM tool calls with schemas, cap 200 robot commands and 256 turns. Temperature 1.0, top-p 0.95, top-k 20.",
    "training_config": null,
    "evaluation_command": null,
    "source_commit": null,
-   "raw_evidence": [],
-   "job_ids": [],
+   "raw_evidence": [
+    "competition/results/evidence/ministral-base/tool-pilot.json"
+   ],
+   "job_ids": [
+    "13814920"
+   ],
    "hardware": null,
    "runtime": null,
    "known_limitations": [
-    "claim comes from the task brief, not from issue #153",
-    "denominator differs: base /10, fine-tuned /20",
-    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
-    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+    "One start per task. The budget counts tool commands, not low-level simulator steps."
    ],
-   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
-   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+   "verification_status": "VERIFIED",
+   "source_of_claim": "Per-task results from the two Argo suite-comparison base.json files. Source SHA-256 values in tool-pilot.json."
   },
   {
    "id": "ministral-early-toolcall/base/object",
@@ -1688,30 +1691,33 @@
    "training_checkpoint": null,
    "evaluation_checkpoint": "mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f",
    "eval_suite": "LIBERO-Object (tool-call control)",
-   "n_tasks": null,
-   "n_starts": null,
-   "start_definition": null,
-   "sampling_seeds": null,
+   "n_tasks": 10,
+   "n_starts": 10,
+   "start_definition": "init state 0 on each of ten tasks",
+   "sampling_seeds": [
+    42
+   ],
    "training_seed": null,
    "successes": 0,
    "attempts": 10,
    "success_rate": 0.0,
-   "protocol": null,
+   "protocol": "Neso vLLM tool calls with schemas, cap 200 robot commands and 256 turns. Temperature 1.0, top-p 0.95, top-k 20.",
    "training_config": null,
    "evaluation_command": null,
    "source_commit": null,
-   "raw_evidence": [],
-   "job_ids": [],
+   "raw_evidence": [
+    "competition/results/evidence/ministral-base/tool-pilot.json"
+   ],
+   "job_ids": [
+    "13814920"
+   ],
    "hardware": null,
    "runtime": null,
    "known_limitations": [
-    "claim comes from the task brief, not from issue #153",
-    "denominator differs: base /10, fine-tuned /20",
-    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
-    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+    "One start per task. The budget counts tool commands, not low-level simulator steps."
    ],
-   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
-   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+   "verification_status": "VERIFIED",
+   "source_of_claim": "Per-task results from the two Argo suite-comparison base.json files. Source SHA-256 values in tool-pilot.json."
   },
   {
    "id": "ministral-early-toolcall/checkpoint-250/spatial",
@@ -1741,7 +1747,6 @@
    "known_limitations": [
     "claim comes from the task brief, not from issue #153",
     "denominator differs: base /10, fine-tuned /20",
-    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
     "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
    ],
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
@@ -1775,7 +1780,6 @@
    "known_limitations": [
     "claim comes from the task brief, not from issue #153",
     "denominator differs: base /10, fine-tuned /20",
-    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
     "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
    ],
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
@@ -1809,7 +1813,6 @@
    "known_limitations": [
     "claim comes from the task brief, not from issue #153",
     "denominator differs: base /10, fine-tuned /20",
-    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
     "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
    ],
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
@@ -1843,7 +1846,6 @@
    "known_limitations": [
     "claim comes from the task brief, not from issue #153",
     "denominator differs: base /10, fine-tuned /20",
-    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
     "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
    ],
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",

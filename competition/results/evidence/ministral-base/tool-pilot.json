@@ -1,0 +1,244 @@
+{
+  "spatial": {
+    "suite": "libero_spatial",
+    "seed": 42,
+    "init_states": [
+      0
+    ],
+    "max_actions": 200,
+    "max_turns": 256,
+    "max_new_tokens": 16384,
+    "inference_backend": "vllm",
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "successes": 0,
+    "episodes": 10,
+    "model": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+    "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+    "source_sha256": "c88d59b6ae25c128d3063e3ccbfcbffb4d0b6a3d080eacbeb67533bce21db081",
+    "tasks": [
+      {
+        "task_id": 0,
+        "episode_seed": 21000,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 13,
+        "model_turns": 14,
+        "tool_errors": 0,
+        "termination": "invalid_tool_call"
+      },
+      {
+        "task_id": 1,
+        "episode_seed": 21050,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 14,
+        "model_turns": 16,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 2,
+        "episode_seed": 21100,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 9,
+        "model_turns": 8,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 3,
+        "episode_seed": 21150,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 16,
+        "model_turns": 11,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 4,
+        "episode_seed": 21200,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 11,
+        "model_turns": 12,
+        "tool_errors": 2,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 5,
+        "episode_seed": 21250,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 44,
+        "model_turns": 16,
+        "tool_errors": 0,
+        "termination": "invalid_tool_call"
+      },
+      {
+        "task_id": 6,
+        "episode_seed": 21300,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 17,
+        "model_turns": 11,
+        "tool_errors": 0,
+        "termination": "invalid_tool_call"
+      },
+      {
+        "task_id": 7,
+        "episode_seed": 21350,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 10,
+        "model_turns": 8,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 8,
+        "episode_seed": 21400,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 7,
+        "model_turns": 9,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 9,
+        "episode_seed": 21450,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 50,
+        "model_turns": 22,
+        "tool_errors": 2,
+        "termination": "invalid_tool_call"
+      }
+    ]
+  },
+  "object": {
+    "suite": "libero_object",
+    "seed": 42,
+    "init_states": [
+      0
+    ],
+    "max_actions": 200,
+    "max_turns": 256,
+    "max_new_tokens": 16384,
+    "inference_backend": "vllm",
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "successes": 0,
+    "episodes": 10,
+    "model": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+    "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+    "source_sha256": "5bf9733d79a32b07edc5e6bae69fa4048bcea0e898ebaaedf869c4b9d2e75d5c",
+    "tasks": [
+      {
+        "task_id": 0,
+        "episode_seed": 21000,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 6,
+        "model_turns": 9,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 1,
+        "episode_seed": 21050,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 10,
+        "model_turns": 12,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 2,
+        "episode_seed": 21100,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 9,
+        "model_turns": 11,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 3,
+        "episode_seed": 21150,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 8,
+        "model_turns": 10,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 4,
+        "episode_seed": 21200,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 9,
+        "model_turns": 11,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 5,
+        "episode_seed": 21250,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 6,
+        "model_turns": 8,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 6,
+        "episode_seed": 21300,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 5,
+        "model_turns": 7,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 7,
+        "episode_seed": 21350,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 0,
+        "model_turns": 2,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 8,
+        "episode_seed": 21400,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 10,
+        "model_turns": 11,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      },
+      {
+        "task_id": 9,
+        "episode_seed": 21450,
+        "init_state": 0,
+        "success": false,
+        "robot_actions": 8,
+        "model_turns": 10,
+        "tool_errors": 0,
+        "termination": "model_stopped"
+      }
+    ]
+  }
+}
