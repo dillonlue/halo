@@ -10,6 +10,7 @@ from typing import NoReturn
 import requests
 import torch
 
+from halo.checkpoint.reading import find_mistral_format_release
 from halo.env import parse_flag
 from halo.models.moe.family_specs import INKLING2, INKLING2_ATTENTION_LINEARS, MUSE_SPARK
 from halo.weight_sync.chunking import describe_chunk
@@ -50,6 +51,22 @@ _RUNTIME_LORA_KEY = "VLLM_ALLOW_RUNTIME_LORA_UPDATING"
 _TOKEN_ID_PREFIX = "token_id:"
 
 
+def _resolve_serves_hub_layout(model: dict, load: dict) -> bool | None:
+    """Whether the server serves its checkpoint through the class a push's hub names and layout land in. Its ``auto``
+    formats take a Mistral-format release's native class, and ``mistral`` takes it anywhere, so on a release only the
+    ``hf`` config with ``hf`` or ``safetensors`` weights does. ``None`` where the reply names no format or this host
+    cannot tell whether the served checkpoint is a release."""
+    config_format, load_format = model.get("config_format"), load.get("load_format")
+    if config_format is None or load_format is None:
+        return None
+    if "mistral" in (config_format, load_format):
+        return False
+    if config_format == "hf" and load_format in ("hf", "safetensors"):
+        return True
+    release = find_mistral_format_release(model["model"], model.get("revision")) if model.get("model") else None
+    return None if release is None else not release
+
+
 class VLLMWeightSyncClient(WeightSyncClientBase):
     BACKEND_KEY = "vllm"
     BACKEND_NAME = "vLLM"
@@ -78,6 +95,7 @@ class VLLMWeightSyncClient(WeightSyncClientBase):
     )
     MOE_BACKEND_FLAG = "--moe-backend triton (VLLM_MOE_BACKEND)"
     CONTEXT_WINDOW_FLAG = "--max-model-len"
+    HUB_LAYOUT_FLAGS = "--config-format hf --load-format safetensors --tokenizer-mode hf"
     REASONING_PARSER_FLAG = "--reasoning-parser (VLLM_REASONING_PARSER)"
     ADAPTER_LOADED_LIMIT_FLAG = "--max-cpu-loras"
     ADAPTER_BATCH_LIMIT_FLAG = "--max-loras"
@@ -217,6 +235,7 @@ class VLLMWeightSyncClient(WeightSyncClientBase):
             # The scale is read off config.llama_4_scaling, which only the params.json (Mistral-format) config sets.
             # The reply names the launch flag, not the format ``auto`` resolved to, so only ``mistral`` is known scaled.
             scales_llama_4_queries=model["config_format"] == "mistral" if "config_format" in model else None,
+            serves_hub_layout=_resolve_serves_hub_layout(model, config.get("load_config", {})),
             extras={
                 **pick_launch_facts(config, self.LAUNCH_FACTS),
                 "enable_lora": bool(config.get("lora_config")),

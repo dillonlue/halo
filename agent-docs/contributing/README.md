@@ -88,12 +88,15 @@ The SGLang server needs only cuMem parity on top, the compose default
 
 Each server tier runs one pass per served model: the tests broadcast the trainer's own weights into
 the served model and assert the served policy moved, so server and trainer hold the same checkpoint.
-`SERVER_TIER` defaults to `not moe and not untied_dense` (serve `Qwen/Qwen3-0.6B`). The MoE passes
+`SERVER_TIER` defaults to `not moe and not untied_dense and not vlm` (serve `Qwen/Qwen3-0.6B`). The MoE passes
 restart the vLLM server on `Qwen/Qwen3-30B-A3B-Instruct-2507` for `SERVER_TIER='moe and not gptoss'` and
 on `unsloth/gpt-oss-20b-BF16` for `SERVER_TIER='moe and gptoss'`; SGLang's MoE pass serves gpt-oss alone
 (`SERVER_TIER=moe`). The vLLM `SERVER_TIER=untied_dense` pass serves `Qwen/Qwen3-8B` for the two dense
 `lora_head_fsdp_zero3` rows, whose LoRA adapter on `lm_head` needs a head not tied to the input
-embedding. On either engine the `moe` marker also selects the per-family rows of
+embedding. The vLLM `SERVER_TIER=vlm` pass serves `Qwen/Qwen3.5-4B` with `VLLM_TOOL_PARSER=qwen3_xml` and
+`--limit-mm-per-prompt '{"image": 3}'` for the RoboCasa chat entry-script row, which plays the fake halo-robocasa
+server's episodes with robot tools.
+On either engine the `moe` marker also selects the per-family rows of
 `trainers/grpo/test_weight_push_exact.py`, which skip unless `HALO_TEST_PUSH_EXACT_FRESH` is set and the
 server serves the row's checkpoint.
 
@@ -309,6 +312,8 @@ the script:
 | Var | Meaning |
 |---|---|
 | `HALO_TEST_<SUITE>_MODEL` | Swap the checkpoint a family or phase suite loads; the per-suite spelling keeps a global export from pointing a family test at another family. Per family (`HALO_TEST_ZAYA_MODEL`, `HALO_TEST_GLM4_MODEL`, `HALO_TEST_GEMMA4_MODEL`, `HALO_TEST_QWEN3_5_MODEL`, …) and per phase: `HALO_TEST_EP_RT_MODEL` (EP round-trip, default a local Gemma4-26B-A4B checkpoint), `HALO_TEST_EP_CP_RT_MODEL` (EP+CP round-trip, local gpt-oss-20b), `HALO_TEST_EP1_KNOB_MODEL` (ep1 weight sync, default gpt-oss), `HALO_TEST_RESUME_MODEL` / `HALO_TEST_RESUME_EP_MODEL` (SFT resume: dense Qwen3-0.6B, and the MoE the `ep` mode needs), `HALO_TEST_STEP3P7_MODEL` (the Step-3.7 vLLM sync suite serves its own `--write-checkpoint` tree, so it has no default and skips without one) and `HALO_TEST_GLM5_NEXT_MODEL` (the same for GLM-5 Next's `test_weight_push_exact.py` rows), `HALO_TEST_QWEN4_EXP_MODEL` (the Qwen3.8-Flash-Next real-checkpoint suite, `tests/gpu/models/test_qwen4_exp_real_checkpoint.py`: a repo id it reads from the local Hub cache only, or a directory), `HALO_TEST_NEMOTRON_MODEL` and `HALO_TEST_NEMOTRON_LIGHTNING_MODEL` (the Nemotron-H release suite, `tests/gpu/models/test_nemotron_h_real_checkpoint.py`, and the MTP real and serving rows, one per `--release`, default that Hub release). A suite whose local default is absent skips |
+| `HALO_TEST_GEM4_REFERENCE` | The `.npz` that `tests/gpu/models/gem4_upstream_reference.py` writes in GEM-4-VLA's own pinned environment (upstream's `src` on `PYTHONPATH`; `--dtype bf16` or `fp32`): one LIBERO batch and upstream's outputs, which `tests/gpu/models/test_gem4_upstream_parity.py` holds the port to. Unset, or without the release in the local Hub cache, the suite skips |
+| `HALO_TEST_SMOLVLA_REFERENCE` | A directory of LIBERO observations, each an `obs_stepNN_inputs.safetensors` of lerobot's preprocessed batch listed in its `manifest.json`, beside which `tests/gpu/models/smolvla_upstream_reference.py` writes lerobot v0.6.0's sampler at three precisions in that release's own environment. `tests/gpu/models/test_smolvla_upstream_parity.py` holds the SmolVLA port to it. Unset, or without the release in the local Hub cache, the suite skips |
 | `HALO_TEST_MTP_REAL_MODEL` / `HALO_TEST_MTP_REAL_STALE_HEAD` | The trunk (default `Qwen/Qwen3.6-35B-A3B`) and the checkpoint holding the stale head (default `Qwen/Qwen3.5-35B-A3B`) of `tests/gpu/trainers/sft/test_sft_mtp_head_real.py` and the trunk of `test_sft_mtp_head_cost.py`. Set to anything else, a row records its numbers and holds no bar read off the defaults |
 | `HALO_TEST_MUSE_SPARK_NVFP4_READS` | Run `tests/cpu/models/test_muse_spark_nvfp4_release_decode.py`, which reads about 70 KiB of Muse Spark Open's NVFP4 and bf16 releases by HTTP range at their pinned revisions (default off; skipped under `HF_HUB_OFFLINE`) |
 | `HALO_TEST_ZAYA_EP_STEPS` / `HALO_TEST_ZAYA_EP_SEQ` | Steps (default `4`, asserted) and `max_length` (default `512`) of the ZAYA1-8B EP suite (`tests/gpu/parallelism/ep/test_zaya_ep.py`) |
@@ -459,6 +464,7 @@ python -m tests.common.goldens.<name> --regen  # rewrites it from today's code
 | `balancing_collectives` | What configuring MoE balancing and building the run's callbacks issue on rank 0 of a two-rank job, for every `moe_balancing` mode, loss kind and weight-sync flag over tiny dense and MoE stand-ins: the collectives in order, the log records between them, the raise, the callback roster and the router config fields left | `tests/cpu/callbacks/test_balancing_collectives.py` |
 | `weight_sync_wire` | The vLLM weight-transfer bootstrap: the rendezvous `TCPStore` arguments, its one write (the pickled `ncclUniqueId` under `broadcast_from/0/0`), the id the communicator initializes with, and the class's module, qualname and fields | `tests/cpu/weight_sync/test_wire_pins.py` |
 | `weight_sync_transcript` | What each engine's client sends through its public lifecycle in twelve scenarios per engine (dense and MoE syncs, formation and finish failures, aborts before and mid-stream, an unusable client at exit): every request with its route, body, timeout and retry policy, what went on the NCCL wire, and the at-exit hooks left | `tests/cpu/weight_sync/test_request_transcript.py` |
+| `robocasa_chat_turns` | What `RoboCasaChatEnvironment` shows the engine and runs, under action tokens and robot tool calls, against an in-process simulator: each turn's request (frames by pixel digest), each decision's actions and digest, the actions that ran, the termination, the reward and the record's provenance | `tests/cpu/robotics/test_robocasa_chat_golden.py` |
 | `registry_order` | What each toolkit registry holds, in its own order: the EP layer classes and their claims, the CP, PP and head claims, the weight-sync clients, the Liger and MoE family specs, the sequence-classification heads, the named optimizers and the environment types | `tests/cpu/conventions/test_registry_order.py` |
 | `token_mix_stream` | The source and window each of the first 12,288 samples of a fixed weighted mix over two task files of the recorded 4-byte datatrove folder reads, and a digest of their rows | `tests/cpu/data/test_token_mix.py` |
 

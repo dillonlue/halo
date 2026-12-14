@@ -1,0 +1,45 @@
+# GRPO on GEM-4-VLA's native LIBERO rollouts: each rollout's reward against its group's (rollouts from one start
+# state), one clipped ratio per sampled action chunk of its Gaussian regression head. One synchronous round: collect
+# grouped rollouts from model_name_or_path on a LIBERO cohort frozen at --temperature 1, at --policy-version N, then
+#   halo launch robot-policy-rl <this config> --model_name_or_path=<checkpoint> --rollout_store=<store> --policy_version=N
+# scripts/robocasa/rl_rounds.py runs the rounds. Agent page: agent-docs/robotics/rl.md
+
+# --- Model: a GEM-4-VLA LIBERO release's directory, or a policy an update of one saved, by the same path the rollouts
+# named ---
+action_expert: regression_head
+environment: libero
+model_name_or_path: /path/to/GEM-4-FT-libero-spatial
+
+# --- Rollouts ---
+rollout_store: /path/to/libero/rollouts/round-0
+reward_weights:
+  task_success: 1.0
+
+# --- Objective ---
+advantage_estimator: group
+logprob_level: chunk
+clip_epsilon_high: 0.28
+# An update whose approx KL to the rollouts' policy passes this ends there, applying nothing past it.
+target_kl: 0.15
+
+# --- Training: the worker's batch of 8 rows ---
+per_device_train_batch_size: 8
+gradient_accumulation_steps: 16
+num_train_epochs: 1
+learning_rate: 2.0e-07
+lr_scheduler_type: constant
+weight_decay: 0.01
+adam_beta2: 0.95
+
+# --- Output: the last epoch's checkpoint is the next round's policy ---
+output_dir: checkpoints/gem4-libero-grpo
+save_strategy: epoch
+save_only_model: true
+save_total_limit: 1
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+
+# --- Data ---
+dataloader_num_workers: 2

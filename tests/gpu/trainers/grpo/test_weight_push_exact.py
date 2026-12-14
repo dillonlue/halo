@@ -6,7 +6,9 @@ has taken no other suite's push (a row ends on a restoring push, so the rows of 
 two ranks do not own.
 
 vLLM (all GPUs visible, masked by CUDA_VISIBLE_DEVICES; ``--trust-remote-code`` for Ling-mini-2.0 and Step-3.7, plus
-``--max-model-len 1024`` for Step-3.7's tiny checkpoint):
+``--max-model-len 1024`` for Step-3.7's tiny checkpoint, and ``--config-format hf --load-format safetensors
+--tokenizer-mode hf --max-model-len 16384`` for Ministral 3, whose release the default formats serve through a native
+class no push lands in):
     docker run -d --gpus all -e CUDA_VISIBLE_DEVICES=7 -e VLLM_SERVER_DEV_MODE=1 -e VLLM_ENFORCE_STRICT_TOOL_CALLING=0 \\
         --network host --ipc host \\
         -v $HF_HOME:/root/.cache/huggingface:ro -e HF_HUB_OFFLINE=1 -e HF_MODULES_CACHE=/root/hf_modules \\

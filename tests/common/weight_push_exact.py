@@ -1,22 +1,27 @@
 """Body of the push-exactness suite: a push of the unchanged checkpoint leaves a live server's log-probs where they
-were. Scored on the prompt log-probs of fixed token rows through the clients' own re-score, against the bar the row
-measures: twice the server's run-to-run noise, with a floor for a server that repeats itself exactly. A second push
-with one tensor scaled must clear that bar, or the bar proves nothing; text rows never reach a vision tensor, so the
-scaled one sits in a text tower. After one real optimizer step, a push must leave the server computing what the trainer
-computes, within the gap the two already had before the step. On a family whose bf16 routing noise makes that gap large
-(Laguna, Gemma 4) the bar is gross, so ``--reach`` scales each forwarded name in turn: an engine that drops a name
-answers 200 and an unchanged push reads exact, and only a change that fails to reach the served model shows it."""
+were. Scored on the prompt log-probs of fixed token rows through the clients' own re-score, plus on vLLM one image row
+through the chat route for a model with a vision tower (the only row that reaches the tower and its projector), against
+the bar the rows measure: twice the server's run-to-run noise, with a floor for a server that repeats itself exactly. A
+second push with one text tensor scaled must clear that bar, or the bar proves nothing. After one real optimizer step,
+a push must leave the server computing what the trainer computes on the text rows, within the gap the two already had
+before the step. On a family whose bf16 routing noise makes that gap large (Laguna, Gemma 4) the bar is gross, so
+``--reach`` scales each forwarded name in turn: an engine that drops a name answers 200 and an unchanged push reads
+exact, and only a change that fails to reach the served model shows it."""
 
 import argparse
+import base64
+import io
 import math
 import re
 import sys
 from pathlib import Path
 
+import numpy as np
 import requests
 import torch
 import torch.nn.functional as F
 from huggingface_hub import snapshot_download
+from PIL import Image
 from transformers import AutoTokenizer
 
 from halo.distributed.expert_parallel.moe_layer.layer import named_ep_layers
@@ -28,6 +33,7 @@ from halo.models.moe.balancing import is_balancing_state_key
 from halo.optimizers.adamw_bf16 import AdamWBF16
 from halo.runtime.collectives import broadcast_from_rank0
 from halo.trainers.grpo.rollout.weight_push import reject_unsyncable_model, sync_weights_to_client
+from halo.weight_sync.clients.base import RESCORE_TIMEOUT_S
 from halo.weight_sync.registry import resolve_weight_sync_client, rollout_backends
 from tests.common.harness import Ctx
 from tests.common.models import (
@@ -125,9 +131,13 @@ _BAR_FLOOR = 1e-5
 _CONTROL_SCALE = 1.01
 # A text attention weight past the first layer, whichever layer type the family starts with.
 _CONTROL_TENSOR = re.compile(r"layers\.\d*[1-9]\.(self_attn|attention)\.")
-# A DSA or QSA indexer weight only ranks keys, and scaling it leaves the ranking where it was. A projector maps image
-# features into the text tower, which a text row never carries.
-_NO_TEXT_ROW_REACHES = re.compile(r"vision|visual|audio|mtp|indexer|multi_modal_projector")
+# A DSA or QSA indexer weight only ranks keys, and scaling it leaves the ranking where it was; no row reaches an audio
+# tower or an MTP head.
+_NO_ROW_REACHES = re.compile(r"audio|mtp|indexer")
+# A vision tower and the projector that maps its features into the text tower, which only the image row carries.
+_IMAGE_ROW_REACHES = re.compile(r"vision|visual|multi_modal_projector")
+# The image row's square frame, a fixed pattern every processor resizes alike.
+_IMAGE_ROW_SIDE = 224
 _LAYER_INDEX = re.compile(r"\.\d+(?=\.)")
 # What a push without a family's declared buffers does: vLLM's reload rebuilds the module they sit on from
 # uninitialized storage, while SGLang's loader copies name by name.
@@ -252,6 +262,39 @@ def _score(client, rows: list[list[int]]) -> list[float]:
     return [value for row in rows for value in client.score_completion_logprobs(row[:1], row[1:])]
 
 
+def _image_row(model, backend: str) -> list[dict] | None:
+    """The image row's chat messages: one fixed frame and a question, for a model with a vision tower on a backend whose
+    chat route returns prompt log-probs (vLLM); ``None`` elsewhere."""
+    if backend != "vllm" or getattr(getattr(model, "config", None), "vision_config", None) is None:
+        return None
+    pixels = np.arange(_IMAGE_ROW_SIDE * _IMAGE_ROW_SIDE * 3).reshape(_IMAGE_ROW_SIDE, _IMAGE_ROW_SIDE, 3) * 7 % 256
+    buffer = io.BytesIO()
+    Image.fromarray(pixels.astype(np.uint8)).save(buffer, format="PNG")
+    url = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+    content = [{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": "Describe the picture."}]
+    return [{"role": "user", "content": content}]
+
+
+def _score_image_row(client, messages: list[dict]) -> list[float]:
+    """The served log-prob of every prompt token of the image row past the first, keyed by its id in each entry."""
+    reply = client.request(
+        "POST",
+        "/v1/chat/completions",
+        retry=True,
+        timeout=RESCORE_TIMEOUT_S,
+        json={
+            "model": client.served_model_id(),
+            "messages": messages,
+            "max_tokens": 1,
+            "temperature": 0.0,
+            "prompt_logprobs": 0,
+            "return_token_ids": True,
+        },
+    ).json()
+    ids, entries = reply["prompt_token_ids"], reply["prompt_logprobs"]
+    return [entry[str(token)]["logprob"] for token, entry in zip(ids[1:], entries[1:], strict=True)]
+
+
 def _difference(reference: list[float], scores: list[float]) -> dict[str, float]:
     gaps = [abs(a - b) for a, b in zip(reference, scores, strict=True)]
     finite = all(math.isfinite(value) for value in (*reference, *scores))
@@ -323,7 +366,8 @@ class _RoundSender:
             and self.scaled is None
             and weights.ndim >= 2
             and _CONTROL_TENSOR.search(name)
-            and not _NO_TEXT_ROW_REACHES.search(name)
+            and not _NO_ROW_REACHES.search(name)
+            and not _IMAGE_ROW_REACHES.search(name)
         ):
             self.scaled = name
             weights = weights * _CONTROL_SCALE
@@ -340,14 +384,17 @@ class _RoundSender:
         self._client.abort_weight_update()
 
 
-def _reach_patterns(forwarded: dict[str, bool], client, model_types: set[str]) -> list[str]:
-    """The names a change must move the served log-probs through: those holding a value, off a tower no text row reaches,
-    less a balancing bias this engine's loader declares it drops."""
+def _reach_patterns(forwarded: dict[str, bool], client, model_types: set[str], image_row: bool) -> list[str]:
+    """The names a change must move the served log-probs through: those holding a value, off a tower no scored row
+    reaches, less a balancing bias this engine's loader declares it drops."""
     dropped = bool(client.DROPPED_BALANCING_BIAS_MODEL_TYPES & model_types)
     return sorted(
         pattern
         for pattern, nonzero in forwarded.items()
-        if nonzero and not _NO_TEXT_ROW_REACHES.search(pattern) and not (dropped and is_balancing_state_key(pattern))
+        if nonzero
+        and not _NO_ROW_REACHES.search(pattern)
+        and (image_row or not _IMAGE_ROW_REACHES.search(pattern))
+        and not (dropped and is_balancing_state_key(pattern))
     )
 
 
@@ -384,13 +431,24 @@ def run_push_exactness(ctx: Ctx, row: argparse.Namespace) -> dict:
         client.init_communicator(device=ctx.device)
     window = broadcast_from_rank0(client.served_max_model_len() if ctx.rank == 0 else None)
     rows = _token_rows(checkpoint, window)
+    image_row = _image_row(model, row.backend)
+
+    def score_rows() -> list[float]:
+        """The text rows' scores, then the image row's: a slice of the text alone lines up with the trainer's."""
+        text = _score(client, rows)
+        return text if image_row is None else text + _score_image_row(client, image_row)
+
     if ctx.rank == 0:
-        baseline, *repeats = [_score(client, rows) for _ in range(_BASELINE_RUNS)]
+        baseline, *repeats = [score_rows() for _ in range(_BASELINE_RUNS)]
         noise = max(_difference(baseline, repeat)["max"] for repeat in repeats)
         bar = max(_NOISE_MARGIN * noise, _BAR_FLOOR)
         checks["baseline_is_finite"] = math.isfinite(noise)
-        metrics |= {"noise": noise, "bar": bar, "positions": len(baseline)}
-        log(f"  {checkpoint} on {row.backend}: {len(baseline)} positions, noise {noise:.3e}, bar {bar:.3e}")
+        image_positions = len(baseline) - sum(len(token_row) - 1 for token_row in rows)
+        metrics |= {"noise": noise, "bar": bar, "positions": len(baseline), "image_positions": image_positions}
+        log(
+            f"  {checkpoint} on {row.backend}: {len(baseline)} positions ({image_positions} on the image row), noise "
+            f"{noise:.3e}, bar {bar:.3e}"
+        )
 
     def pushed(label: str, **sender_args) -> tuple[dict[str, float], _RoundSender | None]:
         """One full push and, on rank 0, how far it left the served log-probs from the baseline."""
@@ -399,7 +457,7 @@ def run_push_exactness(ctx: Ctx, row: argparse.Namespace) -> dict:
         ctx.barrier()
         if ctx.rank != 0:
             return {}, None
-        scored = _score(client, rows)
+        scored = score_rows()
         moved = _difference(baseline, scored)
         short = slice(0, len(rows[0]) - 1)
         moved["short_max"] = _difference(baseline[short], scored[short])["max"]
@@ -440,7 +498,9 @@ def run_push_exactness(ctx: Ctx, row: argparse.Namespace) -> dict:
         if row.reach:
             model_types = set(config_model_types(getattr(model, "config", None)))
             patterns = broadcast_from_rank0(
-                _reach_patterns(forwarded_patterns, client, model_types) if ctx.rank == 0 else None
+                _reach_patterns(forwarded_patterns, client, model_types, image_row is not None)
+                if ctx.rank == 0
+                else None
             )
             unreached, unreached_short = [], []
             for pattern in patterns:
@@ -448,7 +508,7 @@ def run_push_exactness(ctx: Ctx, row: argparse.Namespace) -> dict:
                 moved, _ = pushed(f"reach/{pattern}", scale_pattern=pattern, leave_out_patterns=leave_out)
                 if ctx.rank == 0 and stays(moved):
                     unreached.append(pattern)
-                elif ctx.rank == 0 and moved["short_max"] <= bar:
+                elif ctx.rank == 0 and moved["short_max"] <= bar and not _IMAGE_ROW_REACHES.search(pattern):
                     unreached_short.append(pattern)
             moved, _ = pushed("restored_after_reach")
             if ctx.rank == 0:
@@ -479,8 +539,8 @@ def run_push_exactness(ctx: Ctx, row: argparse.Namespace) -> dict:
             after_step = _trainer_scores(model, rows, ctx.device)
             moved, _ = pushed("after_a_real_step")
             if ctx.rank == 0:
-                floor = _difference(before_step, baseline)
-                stale = _difference(after_step, baseline)
+                floor = _difference(before_step, baseline[: len(before_step)])
+                stale = _difference(after_step, baseline[: len(after_step)])
                 served_scores = _score(client, rows)
                 served = _difference(after_step, served_scores)
                 confident = [index for index, score in enumerate(served_scores) if score > _CONFIDENT_LOGPROB]

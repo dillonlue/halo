@@ -18,7 +18,7 @@ from halo.environments.episodes.episode_keys import (
     REWARD_COMPONENTS_KEY,
 )
 from halo.environments.episodes.episode_scoring import EpisodeGrade
-from halo.environments.episodes.messages import Message, Trajectory
+from halo.environments.episodes.messages import Message, Trajectory, engine_view, task_prompt
 from halo.environments.protocols.mcp import (
     MCP_SERVERS,
     build_mcp_environment,
@@ -141,6 +141,24 @@ def test_append_to_last_user_refuses_a_trajectory_without_a_user_message():
     traj.add_message(Message.assistant("a"))
     traj.append_to_last_user(" + more")
     assert [m.content for m in traj.messages] == ["s", "q + more", "a"]
+
+
+def test_an_environments_own_image_parts_reach_the_engine_and_a_tasks_image_is_refused():
+    """An environment that shows frames writes image_url parts the engine reads as they are; a dataset prompt still
+    reaches its environment as text, so an image in it raises instead of vanishing."""
+    parts = [
+        {"type": "text", "text": "Task: close the fridge"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+    ]
+    traj = Trajectory()
+    traj.add_message(Message.system("s"))
+    traj.add_message(Message.from_dict({"role": "user", "content": parts}))
+    traj.append_to_last_user("Feedback: open the gripper")
+    view = [m.to_dict() for m in engine_view(traj.messages, carry_reasoning=False)]
+    assert view[1]["content"] == [*parts, {"type": "text", "text": "Feedback: open the gripper"}]
+    assert len(parts) == 2, "the environment's own parts list was written to"
+    with pytest.raises(ValueError, match="image_url"):
+        task_prompt([{"role": "user", "content": parts}])
 
 
 class SimpleTestEnvironment:

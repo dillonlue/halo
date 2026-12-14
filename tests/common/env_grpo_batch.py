@@ -64,10 +64,11 @@ def batch_host(
     skip_update_masked_frac: float | None = None,
     balance_token_mass: bool = False,
     save_completions: bool = False,
+    trainer_cls: type = DistributedAsyncEnvironmentalGRPOTrainer,
 ):
-    """A trainer stand-in whose ``_build_training_tensors`` is real; the recompute forward returns ``policy``, the
-    reference forward ``reference``."""
-    host = attach_world_metrics(object.__new__(DistributedAsyncEnvironmentalGRPOTrainer))
+    """A ``trainer_cls`` stand-in whose ``_build_training_tensors`` is real; the recompute forward returns ``policy``,
+    the reference forward ``reference``."""
+    host = attach_world_metrics(object.__new__(trainer_cls))
     host.model = types.SimpleNamespace(training=training)
     host.args = types.SimpleNamespace(
         scale_rewards=scale_rewards,

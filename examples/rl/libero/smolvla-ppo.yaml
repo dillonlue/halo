@@ -1,0 +1,46 @@
+# PPO on SmolVLA's native LIBERO rollouts under a Flow-SDE schedule: GAE over each rollout's decisions with a value
+# head the run attaches and trains beside the action expert, one clipped ratio per denoising transition. A rollout its
+# horizon cut continues from the critic's value at the observation it stopped on. One synchronous round: collect
+# rollouts from model_name_or_path on a frozen Flow-SDE cohort at --policy-version N, then
+#   halo launch robot-policy-rl <this config> --model_name_or_path=<checkpoint> --rollout_store=<store> --policy_version=N
+# scripts/robocasa/rl_rounds.py runs the rounds. Agent page: agent-docs/robotics/rl.md
+
+# --- Model: the checkpoint the rollouts were sampled from, by the same path. Start from the release with its action
+# expert stored in fp32:
+#   halo run robocasa/prepare-flow-rl --policy smolvla --model HuggingFaceVLA/smolvla_libero --out <start>
+policy: smolvla
+model_name_or_path: /path/to/smolvla-libero-rl-start
+
+# --- Rollouts ---
+rollout_store: /path/to/libero/rollouts/round-0
+reward_weights:
+  task_success: 1.0
+
+# --- Objective: lambda 0.95 and the value loss's clip and Huber threshold are the defaults ---
+advantage_estimator: value
+logprob_level: transition
+clip_epsilon_high: 0.28
+# An update whose approx KL to the rollouts' policy passes this ends there, applying nothing past it.
+target_kl: 0.15
+
+# --- Training: as smolvla-grpo.yaml, with the critic trained in fp32 at 20 times the expert's rate, as RLinf runs
+# its critic ---
+per_device_train_batch_size: 8
+gradient_accumulation_steps: 32
+num_train_epochs: 1
+learning_rate: 5.0e-07
+value_learning_rate: 1.0e-05
+bf16: false
+bf16_optimizer: false
+lr_scheduler_type: constant
+dataloader_pin_memory: false
+
+# --- Output: the last epoch's checkpoint is the next round's policy ---
+output_dir: checkpoints/smolvla-libero-ppo
+save_strategy: epoch
+save_only_model: true
+save_total_limit: 1
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true

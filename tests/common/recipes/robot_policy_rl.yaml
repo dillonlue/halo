@@ -1,0 +1,12 @@
+# Tiny GEM-4 RL recipe for the entry-script runs (tests/common/entry_scripts.py), which add the model, the rollout store
+# its checkpoint recorded, output_dir and the step counts.
+environment: robocasa
+attn_implementation: sdpa
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 1
+# The tiny policy's chunk densities move past max_log_ratio in one step at 1e-3.
+learning_rate: 1.0e-6
+lr_scheduler_type: constant
+logging_steps: 1
+report_to: none
+seed: 42

@@ -1,0 +1,7 @@
+{
+ "close_on_place": {"max_true_rate": 0.1, "min_response": 0.8},
+ "close_on_reach": {"max_true_rate": 0.1, "min_response": 0.8},
+ "open_on_carry": {"max_true_rate": 0.1, "min_response": 0.8},
+ "open_on_grasp": {"max_true_rate": 0.1, "min_response": 0.8},
+ "reverse_move_by": {"max_true_rate": 0.2, "min_response": 0.8}
+}

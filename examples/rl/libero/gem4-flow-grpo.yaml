@@ -1,0 +1,44 @@
+# GRPO on the native LIBERO rollouts of a GEM-4-VLA flow expert under a Flow-SDE schedule: each rollout's reward against
+# its group's (rollouts from one start state), one clipped ratio per denoising transition. One synchronous round:
+# collect grouped rollouts from model_name_or_path, the expert the LIBERO flow SFT saved, on a frozen
+# Flow-SDE cohort at --policy-version N, then
+#   halo launch robot-policy-rl <this config> --model_name_or_path=<expert> --rollout_store=<store> --policy_version=N
+# scripts/robocasa/rl_rounds.py runs the rounds. Agent page: agent-docs/robotics/rl.md
+
+# --- Model: the saved expert the rollouts were sampled from, by the same path ---
+action_expert: flow_expert
+model_name_or_path: /path/to/libero-sft-gem4-flow/expert
+
+# --- Rollouts ---
+rollout_store: /path/to/libero/rollouts/round-0
+reward_weights:
+  task_success: 1.0
+
+# --- Objective ---
+advantage_estimator: group
+logprob_level: transition
+clip_epsilon_high: 0.28
+# An update whose approx KL to the rollouts' policy passes this ends there, applying nothing past it.
+target_kl: 0.15
+
+# --- Training: the expert in fp32, as the SFT saved it, beside the frozen bf16 release (trainable_scope:
+# action_expert, unset), under fp32 AdamW, on batches of the worker's 8 rows. The rows build their observations on the
+# GPU, where the worker built them, so no memory is pinned. The approx KL to the rollouts' policy grows with every
+# step taken on one round's rollouts, so a step takes 256 decisions ---
+per_device_train_batch_size: 8
+gradient_accumulation_steps: 32
+num_train_epochs: 1
+learning_rate: 5.0e-07
+bf16: false
+bf16_optimizer: false
+lr_scheduler_type: constant
+dataloader_pin_memory: false
+
+# --- Output: the expert alone, as its family saves it, in <output_dir>/checkpoint-<step> once the update ends; the
+# trainer's own checkpoints would write the frozen backbone beside it ---
+output_dir: checkpoints/gem4-libero-flow-grpo
+save_strategy: "no"
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true

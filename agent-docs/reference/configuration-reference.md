@@ -205,6 +205,8 @@ Each trainer combines a **trainer config** (hyperparameters) with **script argum
 | `DistributedTeacherDistillationTrainer` | [TeacherDistillationConfig](#teacherdistillationconfig) | [TeacherDistillScriptArguments](#teacherdistillscriptarguments) | `distillation/teacher_distill.py` |
 | `DistributedSelfDistillationTrainer` (offline SDPG) | [SFTConfig](#trl-trainer-configs) (TRL) | [SelfDistillScriptArguments](#selfdistillscriptarguments) | `distillation/self_distill.py` |
 | `EmbeddingTrainer` | [EmbeddingConfig](#embeddingconfig) (extends `SentenceTransformerTrainingArguments`) | [EmbeddingScriptArguments](#other-script-arguments) | `embedding.py` |
+| `ContinuousPolicyTrainer` | [ContinuousPolicyConfig](#continuouspolicyconfig) | [RobotPolicyRLScriptArguments](#robotpolicyrlscriptarguments) | `robot_policy_rl.py` |
+| `ImageEnvironmentalGRPOTrainer` | [GRPOConfig](#trl-trainer-configs) (TRL) + [EnvironmentConfig](#environmentconfig) + [AsyncRolloutConfig](#asyncrolloutconfig) | [RoboCasaChatGRPOScriptArguments](#robocasachatgrposcriptarguments) | `grpo/robocasa_chat.py` |
 
 All distributed trainers parse the [ParallelismConfig](#parallelismconfig) parameters, in the YAML or on the CLI. A trainer refuses, before any model loads, what it does not support: a `context_parallel_size` or `pipeline_parallel_size` above 1 where its class does not declare that axis, the `lowp_*` knobs outside SFT and teacher distillation, and `init_from_scratch` outside SFT.
 
@@ -456,6 +458,44 @@ The class also overrides four `TrainingArguments` defaults: `learning_rate=1e-6`
 | `compute_per_class_metrics` | `bool` | `False` | Log per-class precision/recall/F1. Single-label only — refused on a multi-label dataset. |
 | `compute_auc_roc` | `bool` | `False` | Compute AUC-ROC (multiclass = one-vs-rest macro). |
 | `compute_mcc` | `bool` | `True` | Compute Matthews Correlation Coefficient. Single-label only — ignored on a multi-label dataset. |
+
+## ContinuousPolicyConfig
+
+`ContinuousPolicyTrainer` ([RL on RoboCasa rollouts](../robotics/rl.md#the-policy-update)). **Source:**
+`halo/configs/continuous_policy.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `advantage_estimator` | `"group" \| "value"` | `"group"` | `group`: GRPO, each rollout's reward normalized within its group of rollouts from one start state. `value`: PPO, GAE over the rollout's decisions with a value head the value loss trains. |
+| `logprob_level` | `"chunk" \| "action" \| "element" \| "transition" \| "path" \| "factor" \| None` | `None` | What one ratio covers. GEM-4: a decision's executed steps and action dimensions summed, one step's dimensions, or each element. A Flow-SDE policy: one denoising transition, or a decision's whole path. A command flow policy: `factor`, each span token and each transition. `None` takes the policy evaluator's first, `chunk` for GEM-4, `transition` for a flow policy and `factor` for a command flow policy; another evaluator's level is refused. |
+| `old_log_prob_source` | `"behavior" \| "trainer"` | `"behavior"` | The ratio's denominator: the log-densities the inference worker recorded, or the trainer's own from before the first step. A store recorded without policy fingerprints and inference numerics trains only under `trainer`. |
+| `behavior_gap_tolerance` | `float` | `1e-3` | Largest gap in nats, per executed element and per ratio unit, between the trainer's pre-update log-densities and the worker's; a larger one raises before the first step under `behavior` or `behavior_correction`. `>= 0`. |
+| `behavior_correction` | `bool` | `False` | Under `trainer`, weigh each unit's clipped surrogate by `exp(trainer - behavior)` of its pre-update log-densities, a constant. Refused under `behavior`. |
+| `max_log_ratio` | `float` | `20.0` | Largest log-ratio, in nats either way, a unit may reach; a step holding a non-finite one or a larger one applies nothing on any rank and is reported. In `(0, 40]`: past 40 a ratio's square nears fp32's largest value. |
+| `max_consecutive_skipped_steps` | `int` | `5` | Raise on every rank once more steps in a row than this applied nothing (a refused unit, or no unit carrying a gradient) without passing `target_kl`. `>= 0`. |
+| `target_kl` | `float \| None` | `None` | End the update at the first step whose approx KL, over its usable units on every rank, exceeds it, even if the step is skipped for another reason; that step applies nothing. `> 0`; unset never ends early. |
+| `mask_constant_action_dims` | `bool` | `True` | Leave out of every log-density the normalized action dimensions whose q01 equals their q99 in the store's bounds. |
+| `loss_reduction` | `"decision" \| "trajectory" \| "fixed"` | `"decision"` | `decision` and `trajectory` divide a step's loss by its unit count on every rank. `decision`: each ratio unit weighs the same, so a rollout weighs in proportion to its units. `trajectory`: a unit weighs the mean units per rollout over its own rollout's, so every rollout weighs the same. `fixed`: each unit weighs the same, and the policy and KL terms divide by the decisions a full step holds, `per_device_train_batch_size × gradient_accumulation_steps ×` the data-parallel size ([RL on RoboCasa rollouts](../robotics/rl.md#the-policy-update)). |
+| `kl_coef` | `float` | `0.0` | Weight of the closed-form transition KL from the policy to the frozen `reference_model`, per unit under the loss's weights and divisor; above 0 the trainer needs a reference in the dtype the policy computes in, at 0 it refuses one. Flow-SDE policies only; refused under GEM-4 and under a command flow policy. `>= 0`. |
+| `clip_epsilon_low` | `float` | `0.2` | The ratio's lower clip, `1 - epsilon`; in `(0, 1)`. |
+| `clip_epsilon_high` | `float` | `0.2` | The ratio's upper clip, `1 + epsilon`; `> 0`. |
+| `branch_clip_epsilons` | `dict[str, list[float]]` | `{}` | `[low, high]` clip epsilons by branch, for the units an evaluator that declares `BRANCHES` labels with it; a branch not named clips at `clip_epsilon_low` and `clip_epsilon_high`. Each `low` in `(0, 1)` and `high > 0`; a key naming no branch of the policy's evaluator is refused ([The evaluation seam](../robotics/rl.md#the-evaluation-seam)). YAML only. |
+| `scale_rewards` | `"group" \| "batch" \| "none"` | `"group"` | Divisor of the group advantages. Refused off its default under `value`. |
+| `advantage_std_floor` | `float` | `0.1` | Least standard deviation, in reward units, that divides the group advantages, `>= 0`; `0` divides by the standard deviation alone. Refused off its default under `value` or `scale_rewards: none`. |
+| `drop_tied_groups` | `bool` | `True` | Train only on groups whose rewards differ; a run whose groups all tie raises. Refused off its default under `value`. |
+| `discount` | `float` | `0.99` | GAE's gamma, in `(0, 1]`: per executed step under `discount_unit: primitive_step`, so it sets the horizon in steps ([PPO targets](../robotics/rl.md#ppo-targets)). Refused off its default under `group`. |
+| `discount_unit` | `"primitive_step" \| "decision"` | `"primitive_step"` | `primitive_step`: gamma per executed environment step, so a decision of `m` steps discounts its steps' rewards within it and the next decision's value by gamma^m. `decision`: gamma once per decision. Refused off its default under `group`. |
+| `gae_lambda` | `float` | `0.95` | GAE's lambda, per decision, in `[0, 1]`. Refused off its default under `group`. |
+| `truncation` | `"bootstrap" \| "terminal"` | `"bootstrap"` | A rollout its horizon cut: `bootstrap` continues from the value of the observation it stopped on, `terminal` ends it at 0. Refused off its default under `group`. |
+| `value_loss_coef` | `float` | `1.0` | Weight of the value loss, `> 0`. Refused off its default under `group`. |
+| `value_clip` | `float` | `0.2` | How far a value estimate may move from its pre-update value in the loss, `> 0`. Refused off its default under `group`. |
+| `value_huber_delta` | `float` | `10.0` | Huber threshold of the value loss, `> 0`. Refused off its default under `group`. |
+| `value_learning_rate` | `float \| None` | `None` | Learning rate of the value head, in optimizer groups of its own, `> 0`; unset trains it at `learning_rate`. Refused off its default under `group`. |
+| `action_std` | `float \| None` | `None` | The Gaussian's exploration standard deviation on every action dimension, `> 0`, which the rollouts must have been sampled at; unset takes the one their sampling settings name, else the checkpoint's ([Exploration](../robotics/rl.md#exploration)). |
+| `action_std_trainable` | `bool` | `False` | Train the log standard deviation with the policy, clamped into `action_std_bounds` and weight-decayed; unset holds it at the exploration standard deviation. |
+| `action_std_bounds` | `list[float] \| None` | `None` | `[low, high]` the Gaussian's standard deviation is clamped into, saved with the policy; unset leaves it free. Bounds that move the standard deviation the rollouts were sampled at raise. |
+| `allow_action_std_bounds_change` | `bool` | `False` | Let `action_std_bounds` differ from the bounds the checkpoint carries. |
+| `remove_unused_columns` | `bool` | `False` | Must stay False: the collator reads the rows' frame paths and instruction. |
 
 ## EmbeddingConfig
 
@@ -710,6 +750,82 @@ The conversation-rendering and vision fields of [SFTScriptArguments](#sftscripta
 | `context_fields` | `list[str] \| None` | `None` | Additional fields passed as context to the environment. |
 
 There is no `system_prompt`: the environment builds the rollout conversation from its own system prompt plus the dataset's user turn, so a config setting the key raises; set it with `environment_kwargs: {system_prompt: ...}` ([Async GRPO](../training-methods/async-grpo/README.md)). The ReAct presets (`react_math`, `react_search`) hardcode theirs and refuse the kwarg.
+
+### Gem4SFTScriptArguments
+
+The fields of [CommonScriptArguments](#commonscriptarguments), with `dataset` naming one train split manifest, plus the
+fields below ([RoboCasa SFT → GEM-4-VLA](../robotics/robocasa-sft.md#gem-4-vla)). **Source:** `halo/configs/robotics.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `demonstration_store` | `str` | `"/path/to/store"` | Trajectory store the split manifests were written over. |
+| `eval_manifest` | `str \| None` | `None` | Validation split manifest scored at each evaluation; unset = no evaluation rows. |
+| `decision_stride` | `int` | `1` | Demonstration steps between training chunks, `>= 1`; 1 trains on every step. |
+| `growth_seed` | `int` | `0` | Seed of the RoboCasa row grown onto a release checkpoint, `>= 0`; unused on a fine-tuned one. |
+
+### LiberoFlowSFTScriptArguments
+
+The fields of [CommonScriptArguments](#commonscriptarguments), with `dataset` naming one train split manifest per
+LIBERO suite, plus the fields below ([Flow expert → On native LIBERO](../robotics/flow-expert.md#on-native-libero)).
+**Source:** `halo/configs/robotics.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `flow_family` | `str` | `"vlm"` | LIBERO flow family of the policy, a key of `LIBERO_FLOW_FAMILIES`: `vlm` for Ministral 3 and Neso-4B, `vlm_command` for the same experts writing a tool command first, `gem4` for GEM-4's LIBERO releases. |
+| `demonstration_store` | `str` | `"/path/to/store"` | Trajectory store the split manifests were written over. |
+| `eval_manifests` | `list[str] \| None` | `None` | Validation split manifest of each train manifest in `dataset`, in its order, scored at each evaluation; unset = no evaluation rows. Another count than `dataset`'s is refused. |
+| `decision_stride` | `int` | `1` | Demonstration steps between training windows, `>= 1`; 1 trains on every step. |
+| `eval_decision_stride` | `int` | `1` | Demonstration steps between validation windows, `>= 1`; 1 scores every step. |
+| `flow_expert` | `dict[str, int]` | `{}` | The family's expert config sizes to set by field (for `FlowExpertConfig`: `chunk_size`, `hidden_size`, `num_layers`, `num_heads`, `intermediate_size`, `num_action_queries`); YAML only, the rest keep their defaults. The script refuses any other key. |
+| `expert_save_steps` | `int \| None` | `None` | Optimizer steps between saves of the expert into `output_dir/expert-<step>`, `>= 1`, each as the final save writes `output_dir`, the backbone included under `trainable_scope: full`; unset = the final save only. |
+| `trainable_scope` | `str` | `"action_expert"` | What trains: `action_expert`, the expert over the frozen backbone; `full`, the whole policy, each parameter stored in fp32, saved with the backbone as an update of `init_expert`, which it requires. A family that starts its expert fresh (all but `vlm_command`) refuses `full`; another value is refused. |
+| `init_expert` | `str \| None` | `None` | A saved flow expert whose weights outside the backbone start the policy's expert, through the family's `load_warm_start_expert`: for `vlm_command`, a `vlm` or `vlm_command` expert over the same backbone weights, read layer, width, bounds and expert sizes. A family that starts its expert fresh refuses it; unset = a fresh expert. |
+| `flow_loss_weight` | `float \| None` | `None` | A command family's weight on the flow-matching loss beside its span's cross-entropy, `>= 0`; an expert config without the field refuses it; unset = the config's default. |
+| `command_features` | `bool \| None` | `None` | A command family's expert also reads each window's command as numbers ([Command features](../robotics/vlm-conditioning.md#command-features)) through a projection of its own; an expert config without the field refuses it; unset = the config's default, off. |
+| `expert_learning_rate` | `float \| None` | `None` | Learning rate of the policy's `ACTION_EXPERT_MODULES`, a command projection included, in optimizer groups of its own beside the rest at `learning_rate`, `> 0` ([Optimizer construction](trainer-architecture.md#optimizer-construction)); an optimizer built off the stock path raises as training begins. Unset = every parameter at `learning_rate`. |
+| `subgoal_report` | `str \| None` | `None` | `check_libero_subgoals.py`'s `report.json`, which must hold every train and eval manifest, found by its digest, labeled at the expert's `chunk_size`. A command family under `exclude_flagged` requires it; otherwise it is refused. |
+| `exclude_flagged` | `bool` | `true` | A command family leaves out every demonstration `subgoal_report` flags from its train and validation windows; `false` keeps them. A family that writes no command refuses `false`. |
+| `primitive_store` | `str \| None` | `None` | Trajectory store `build_libero_primitives.py` wrote; set with `primitive_manifests`, or neither. A family that writes no command refuses it. |
+| `primitive_manifests` | `list[str] \| None` | `None` | Train split manifests of `primitive_store` whose primitives a command family trains on beside the demonstrations, each row carrying its primitive's command and none sampling it; the bounds stay the demonstrations'. Unset = none. |
+| `teacher_store` | `str \| None` | `None` | Store containing successful LIBERO command-teacher episodes. Set together with `teacher_manifest`. |
+| `teacher_manifest` | `str \| None` | `None` | Pinned train split of `teacher_store` that supplies [command-conditioned action targets](../robotics/demonstrations.md#command-teacher-episodes). |
+| `instruction_dropout` | `float` | `0.0` | Share of a command family's training rows that carry their span and show `follow the command` in place of the instruction, frames and state kept, in `[0, 1)`; planning rows keep theirs. A family that writes no command refuses another value. |
+
+### RobotPolicyRLScriptArguments
+
+The fields of [CommonScriptArguments](#commonscriptarguments), whose `dataset` the script refuses off its default, plus
+the fields below ([RL on RoboCasa rollouts](../robotics/rl.md#the-policy-update)). `model_name_or_path` must be the
+checkpoint the rollouts were sampled from, by the same path. **Source:** `halo/configs/robotics.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `policy` | `str` | `"gem4"` | The model the rollouts were sampled by: `gem4`, `smolvla`, `ministral` or `neso`. With the three fields below it picks the run's [RL binding](../robotics/rl.md#rl-bindings); a combination none registers is refused. |
+| `action_expert` | `str \| None` | `None` | The action expert the policy decides through: `native_flow`, its own flow head; `flow_expert`, Halo's shared flow expert; `command_flow_expert`, that expert under a command span the backbone writes; `regression_head`, GEM-4's. Unset takes the policy's one binding. |
+| `environment` | `str \| None` | `None` | The simulator the rollouts ran in: `libero` (native LIBERO) or `robocasa`. Unset takes the policy's one binding. |
+| `distribution` | `str \| None` | `None` | The action distribution the update scores: `flow_sde`, a flow expert's denoising transitions; `command_flow_sde`, a command span's tokens and the transitions under it; or `gaussian`, GEM-4's regression head. Unset takes the binding's own. |
+| `rollout_store` | `str` | `"/path/to/rollouts"` | Trajectory store of the rollouts `collect_rollouts.py` wrote. |
+| `policy_version` | `int` | `0` | Version the rollouts were sampled at (`collect_rollouts.py --policy-version`), `>= 0`; a decision of another version raises. |
+| `trainable_scope` | `str \| None` | `None` | What a flow policy's update trains, each parameter in fp32 as the checkpoint stores it (`prepare_flow_rl.py` stores them): `action_expert` (unset, but `full` under `command_flow_sde`), the expert and its projections beside a frozen trunk; `backbone`, the trunk beside a frozen expert; or `full`. A parameter of the scope stored in another dtype is refused, and so is `action_expert` with the `command` branch scored. Flow policies only; GEM-4's Gaussian update refuses it, and a flow family that cannot save a trained backbone (GEM-4-VLA's) refuses `backbone` and `full`. |
+| `scored_branches` | `list[str]` | `["command", "flow"]` | The branches a `command_flow_sde` update scores, each unit of the others left out of its loss: `command`, the span tokens a decision sampled; `flow`, its path's transitions ([Ablations](../robotics/rl.md#ablations)). Each at most once, at least one; YAML only. Another distribution's update refuses it off its default. |
+| `reference_model_name_or_path` | `str \| None` | `None` | The frozen policy whose closed-form KL `kl_coef` above 0 adds, loaded as `model_name_or_path` is; required there and refused otherwise. Flow-SDE policies only. |
+| `expert_learning_rate` | `float \| None` | `None` | Learning rate of a flow policy's `ACTION_EXPERT_MODULES`, a command projection included, in optimizer groups of its own beside the rest at `learning_rate`, `> 0` ([Optimizer construction](trainer-architecture.md#optimizer-construction)); an optimizer built off the stock path raises as training begins. GEM-4's update refuses it; unset = every parameter at `learning_rate`. |
+| `reward_weights` | `dict[str, float]` | `{"task_success": 1.0}` | The episode reward as `term: weight` over `episode_reward`'s terms; YAML only, and at least one term. |
+| `rollout_feedback` | `str` | `"none"` | The corrections `rl_rounds.py` collects each round with: `none`, or `rule`, the rule worker's, shown to a policy that reads them. The update refuses a store holding a correction of another mode ([Matched feedback comparison](../robotics/rl.md#matched-feedback-comparison)). |
+| `rollout_feedback_every` | `int \| None` | `None` | Under `rule`, ask the worker every N decisions, `>= 1`; unset takes `collect_rollouts.py`'s `--feedback-every`. Refused under `none`. |
+| `rollout_feedback_max` | `int \| None` | `None` | Under `rule`, corrections per episode at most, `>= 1`; unset takes `collect_rollouts.py`'s `--feedback-max`. Refused under `none`. |
+| `rollout_feedback_stalled_holding` | `bool` | `false` | Under `rule`, add the [`stalled_holding`](../robotics/feedback.md#rule-detectors) detector. Refused under `none`. |
+
+### RoboCasaChatGRPOScriptArguments
+
+The fields of [CommonScriptArguments](#commonscriptarguments), whose `dataset` keeps its default, the
+[vision fields](#sftscriptarguments) `freeze_vision_tower`, `min_pixels` and `max_pixels`, and the field below
+([Chat policies under environmental GRPO](../robotics/rl.md#chat-policies-under-environmental-grpo)). `min_pixels` and
+`max_pixels` resize the trainer's frames alone, so the id check fails the first step unless the server resizes alike.
+**Source:** `halo/configs/robotics.py`
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `episode_cohort` | `str` | `"/path/to/cohort.json"` | Episode cohort `build_cohort.py` wrote; each episode is one prompt row, a start state `num_generations` episodes play. Its simulator picks the environment: `robocasa_chat` on halo-robocasa, `libero_chat` on halo-libero. |
 
 ### Other script arguments
 

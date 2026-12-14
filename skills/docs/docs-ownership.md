@@ -68,6 +68,7 @@ changes.
 | `halo/trainers/grpo/rollout/push_parity.py` | `agent-docs/infrastructure/rollout-servers.md` |
 | `halo/trainers/grpo/environmental/async_rollouts.py` | `agent-docs/training-methods/async-grpo/setup.md` |
 | `halo/trainers/grpo/packed_forward.py`, `halo/trainers/grpo/rounds/{microbatch_plan,packed_rounds,packed_rules,rank_balance,row_order}.py`, `halo/trainers/grpo/environmental/{packed_rounds,row_order}.py` | `agent-docs/training-methods/async-grpo/performance.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/trainers/grpo/environmental/image_trainer.py`, `scripts/training/grpo/robocasa_chat.py` | `agent-docs/robotics/rl.md`, `agent-docs/reference/{trainer-architecture,configuration-reference}.md` |
 | `halo/trainers/grpo/environmental/{trainer,environmental_rules}.py` | `agent-docs/training-methods/async-grpo/{setup,objective,reasoning}.md`, `agent-docs/reference/trainer-architecture.md` |
 | `halo/trainers/grpo/environmental/step_batch.py`, `halo/trainers/grpo/environmental/loss/{importance_sampling,centered_scoring}.py` | `agent-docs/training-methods/async-grpo/{objective,monitoring}.md` |
 | `halo/trainers/grpo/environmental/loss/loss_forward_weights.py` | `agent-docs/training-methods/async-grpo/{performance,objective,monitoring}.md`, `agent-docs/reference/configuration-reference.md` |
@@ -171,6 +172,7 @@ changes.
 |---|---|
 | `halo/model_loading/liger/` | `agent-docs/optimization/liger-kernels.md` |
 | `halo/optimizers/` | `agent-docs/optimization/{bf16-optimizer,muon-optimizer,flash-adamw}.md` |
+| `halo/optimizers/prefix_learning_rates.py` | `agent-docs/reference/trainer-architecture.md` |
 | `halo/optimizers/step_skip.py` | `agent-docs/reference/trainer-architecture.md`, `agent-docs/optimization/bf16-optimizer.md`, `agent-docs/optimization/muon-optimizer.md` |
 | `halo/kernels/lowp/block_fp8.py`, `halo/models/fp8_rollout.py`, `halo/checkpoint/tools/block_fp8_export.py` | `agent-docs/infrastructure/rollout-servers.md`, `agent-docs/reference/scripts-reference.md` |
 | `halo/kernels/lowp/` | `agent-docs/optimization/low-precision-moe-kernels.md`, `agent-docs/reference/configuration-reference.md` |
@@ -212,6 +214,24 @@ changes.
 
 | `halo/` area | Owning doc page(s) |
 |---|---|
+| `halo/robotics/` | `agent-docs/robotics/README.md` |
+| `halo/robotics/simulation/`, `packages/halo-robocasa/`, `packages/halo-simulator-server/` | `agent-docs/robotics/robocasa-simulator.md` |
+| `halo/robotics/libero.py`, `halo/robotics/frames.py`, `halo/robotics/policies/libero_policy.py`, `packages/halo-libero/` | `agent-docs/robotics/libero-simulator.md` |
+| `halo/robotics/policies/{policy_base,chat_policy,chat_training_rows,action_tokens,robot_tools,libero_chat_policy}.py` | `agent-docs/robotics/chat-policies.md` |
+| `halo/robotics/update_receipts.py` | `agent-docs/robotics/robocasa-sft.md` |
+| `halo/robotics/policies/distributions/` | `agent-docs/robotics/flow-sde.md` |
+| `halo/robotics/policies/smolvla/` | `agent-docs/robotics/smolvla.md` |
+| `halo/robotics/policies/flow_expert/`, `halo/robotics/policies/flow_policy.py`, `halo/robotics/policies/time_embedding.py`, `halo/robotics/policies/value_head.py`, `halo/robotics/policies/libero_flow_family.py`, `halo/robotics/policies/libero_flow_families.py`, `scripts/training/libero_flow_sft.py` | `agent-docs/robotics/flow-expert.md` |
+| `halo/robotics/policies/vlm_conditioning/`, `halo/robotics/policies/libero_tool_commands.py`, `halo/robotics/policies/libero_tool_executor.py`, `halo/robotics/policies/libero_tool_policy.py`, `halo/robotics/policies/libero_command_features.py` | `agent-docs/robotics/vlm-conditioning.md` |
+| `halo/robotics/policies/normalization.py` | `agent-docs/robotics/README.md` |
+| `halo/robotics/policies/fingerprints.py` | `agent-docs/robotics/rl.md` |
+| `halo/robotics/policies/demonstrated_decisions.py`, `halo/robotics/policies/gem4/demonstration_chunks.py`, `halo/robotics/policies/gem4/checkpoints.py`, `halo/configs/robotics.py`, `scripts/training/robocasa_gem4_sft.py` | `agent-docs/robotics/robocasa-sft.md` |
+| `halo/robotics/rollouts/`, `halo/robotics/policies/gem4/robot_policy.py`, `halo/robotics/policies/inference_numerics.py` | `agent-docs/robotics/rollouts.md` |
+| `halo/robotics/feedback/` | `agent-docs/robotics/feedback.md` |
+| `halo/robotics/evaluation/`, `scripts/robocasa/check_command_following.py` | `agent-docs/robotics/evaluation.md` |
+| `halo/robotics/rl/` | `agent-docs/robotics/rl.md` |
+| `halo/trainers/continuous_policy/`, `halo/configs/continuous_policy.py`, `scripts/training/robot_policy_rl.py`, `scripts/robocasa/rl_rounds.py`, `scripts/robocasa/check_joint_gradients.py`, `scripts/robocasa/compare_feedback_arms.py` | `agent-docs/robotics/rl.md`, `agent-docs/reference/configuration-reference.md` |
+| `halo/robotics/datasets/`, `halo/robotics/robocasa.py`, `packages/halo-robocasa/src/halo_robocasa/demonstrations.py`, `scripts/before_training/check_libero_subgoals.py`, `scripts/before_training/audit_libero_command_labels.py`, `scripts/before_training/build_libero_primitives.py` | `agent-docs/robotics/demonstrations.md` |
 | `halo/environments/{environment_base,registry}.py`, `halo/environments/episodes/{messages,episode_keys,turn_recovery,reasoning_effort}.py`, `halo/environments/tools/accounting.py`, `halo/environments/rollouts/episode_loop.py` | `agent-docs/training-methods/async-grpo/environments/{README,custom}.md`, `agent-docs/training-methods/async-grpo/{episodes,reasoning}.md` |
 | `halo/environments/episodes/episode_scoring.py` | `agent-docs/training-methods/grpo/rewards/README.md`, `agent-docs/training-methods/async-grpo/environments/custom.md` |
 | `halo/environments/protocols/` | `agent-docs/training-methods/async-grpo/environments/protocols/{native-tool-use,react,mcp}.md` |

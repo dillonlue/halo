@@ -92,6 +92,17 @@ def fake_process_group_mesh(rank: int, world_size: int):
         yield init_device_mesh("cpu", (world_size,))
 
 
+@contextlib.contextmanager
+def one_rank_gloo_mesh(scratch: Path):
+    """A real one-rank gloo default group, rendezvousing through a file under ``scratch``, and its 1-D CPU device
+    mesh: a wrap over it runs its collectives on data, as FSDP2's all-gathers need."""
+    dist.init_process_group("gloo", rank=0, world_size=1, init_method=f"file://{scratch / 'pg'}")
+    try:
+        yield init_device_mesh("cpu", (1,))
+    finally:
+        dist.destroy_process_group()
+
+
 def apply_hf_tensor_parallelism(model, tp_mesh, tp_plan: dict[str, str] | None = None):
     """transformers' own TP sharding of ``model`` over ``tp_mesh``. ``tp_plan`` holds wildcard rules as a model
     declares them, expanded to the concrete names transformers shards; by default the plan ``from_pretrained``

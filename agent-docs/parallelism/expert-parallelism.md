@@ -613,7 +613,8 @@ and replicas from rank 0. All ranks must enter the collectives even though only 
 
 ## Limitations
 
-**Trainers.** No trainer refuses EP or the `ep_size == 1` grouped-GEMM EP layers.
+**Trainers.** No trainer refuses the `ep_size == 1` grouped-GEMM EP layers, and none refuses EP (`ep_size > 1`) but
+the image environmental trainer, which trains under plain data parallelism.
 The families whose spec declares a
 `weight_sync_refusal` narrow this: online and async GRPO raise at construction for
 each of them ([Per-family EP restrictions](#per-family-ep-restrictions)). Matrix:

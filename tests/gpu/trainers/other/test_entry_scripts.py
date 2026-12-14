@@ -1,12 +1,17 @@
 #!/usr/bin/env python
 """A training entry script end to end, launched as a user launches it: ``halo launch <method> <recipe> -n N``
 on a local dataset, two steps saving each, then a resume to step three. A method generating through a live vLLM
-server trains the dense tier's served checkpoint against it; every other one a tiny local model.
+server trains the checkpoint its case names (the dense tier's, unless it names another) against it, on the server pass
+that serves that checkpoint; every other one trains a tiny local model. A method playing RoboCasa episodes plays them on
+the fake halo-robocasa server, which runs for both launches.
 
 The first launch must save both steps complete. The resume must pick ``checkpoint-2``, leave the checkpoints
 before it untouched (a restart from step 0 would rewrite them) and log steps one to three. The run must have had
 a gradient, and the last checkpoint must load as the method's export (``from_pretrained``, or a
-``SentenceTransformer``) with every weight it should hold, moved off the base model. One manifest row per
+``SentenceTransformer``) with every weight it should hold, moved off the base model, and pass the method's own resume
+checks: GEM-4 RL must restore its behavior snapshot, so its resumed step's approx KL is not 0. LIBERO flow SFT's
+checkpoint holds its frozen backbone as loaded and an expert moved since step one, which the expert it saved at the end
+matches. One manifest row per
 method; the row runs this file as one process (``launcher="python"``), and it starts the ranks. ``--family gpt_oss``
 trains a tiny MoE instead of the dense model, which the scripts' defaults put on the grouped-GEMM EP layers.
 
@@ -26,6 +31,7 @@ too and the script picks the kernel.
     HALO_TEST_NPROC=2 python tests/gpu/trainers/other/test_entry_scripts.py --method sft --cp-size 2
 """
 
+import contextlib
 from pathlib import Path
 
 from halo.env import env_int
@@ -36,7 +42,6 @@ from tests.common.entry_scripts import (
     FIRST_STEPS,
     RESUME_LOG,
     RESUMED_STEPS,
-    SERVED_MODEL,
     build_tiny_model,
     checkpoint_dir,
     export_checks,
@@ -53,6 +58,7 @@ from tests.common.entry_scripts import (
 from tests.common.harness import gpu_test_main, skip_unless_blackwell
 from tests.common.ports import free_port
 from tests.common.rank_log import log
+from tests.common.simulator_servers import ROBOCASA_FAKE
 from tests.common.weight_sync import VLLM_DENSE_SERVER_URL, weight_transfer_port
 
 PARSER = row_parser(__doc__)
@@ -84,24 +90,8 @@ def _launch(config: Path, overrides: list[str], launch: int):
     return run_launch(launch_command(ARGS.method, config, nproc=NPROC, port=port, overrides=overrides))
 
 
-@gpu_test_main(prefix="entry_scripts", partial_state=False, process_group=False)
-def run(ctx):
-    case = CASES[ARGS.method]
-    scratch = Path(ctx.output_dir)
-    served = case.server_fields is not None
-    model = SERVED_MODEL if served else str(build_tiny_model(scratch / "model", ARGS.family))
-    dataset_dir = scratch / "data"
-    case.rows().save_to_disk(str(dataset_dir))
-    config = write_run_config(
-        ARGS.method,
-        scratch,
-        model=model,
-        dataset_dir=str(dataset_dir),
-        server_url=VLLM_DENSE_SERVER_URL,
-        attention_unset=ATTENTION_UNSET or ARGS.cp_size > 1,
-    )
-    output = scratch / "output"
-
+def _launch_twice(case, config: Path, output: Path, model: str) -> dict:
+    """The first launch, then the resume, and the checks on both."""
     log(f"{ARGS.method}: {FIRST_STEPS} steps on {NPROC} ranks")
     saved = range(1, FIRST_STEPS + 1)
     first = _launch(config, first_launch_overrides(cp_size=ARGS.cp_size), 0)
@@ -129,8 +119,42 @@ def run(ctx):
     if checks["resume_logs_every_step_once"]:
         learned = had_a_learning_signal(last)
         checks["run_had_a_learning_signal"] = learned
-        checks.update(export_checks(case.export, last, model, learned=learned))
+        if case.check_export is not None:
+            checks.update(case.check_export(last, model, learned=learned))
+        else:
+            checks.update(export_checks(case.export, last, model, learned=learned, base_class=case.base))
+        if case.resume_checks is not None:
+            checks |= case.resume_checks(output, resumed.stdout)
     return {"checks": checks}
+
+
+@gpu_test_main(prefix="entry_scripts", partial_state=False, process_group=False)
+def run(ctx):
+    case = CASES[ARGS.method]
+    scratch = Path(ctx.output_dir)
+    served = case.server_fields is not None
+    if served:
+        model = case.served_model
+    elif case.build_model is not None:
+        model = str(case.build_model(scratch / "model"))
+    else:
+        model = str(build_tiny_model(scratch / "model", ARGS.family))
+    dataset_dir = scratch / "data"
+    case.save_data(dataset_dir, model)
+    simulating = (
+        contextlib.nullcontext() if case.simulator_flags is None else ROBOCASA_FAKE.running(*case.simulator_flags)
+    )
+    with simulating as simulator:
+        config = write_run_config(
+            ARGS.method,
+            scratch,
+            model=model,
+            dataset_dir=str(dataset_dir),
+            server_url=VLLM_DENSE_SERVER_URL,
+            simulator_url=simulator,
+            attention_unset=ATTENTION_UNSET or ARGS.cp_size > 1,
+        )
+        return _launch_twice(case, config, scratch / "output", model)
 
 
 if __name__ == "__main__":

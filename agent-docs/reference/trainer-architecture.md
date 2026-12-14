@@ -112,11 +112,15 @@ them ([Reference model](../training-methods/grpo/offline.md#reference-model)).
 | `DistributedOnlineGRPOTrainer` | `GRPOTrainer` | No | No |
 | `DistributedSDPGTrainer` | `DistributedOnlineGRPOTrainer` | No | No |
 | `DistributedAsyncEnvironmentalGRPOTrainer` | `GRPOTrainer` | No | No |
+| `ImageEnvironmentalGRPOTrainer` | `DistributedAsyncEnvironmentalGRPOTrainer` | No | No |
 | `DistributedTeacherDistillationTrainer` | `Trainer` | No | No |
 | `DistributedSelfDistillationTrainer` | `DistributedSFTTrainer` | No | No |
 | `EmbeddingTrainer` | `SentenceTransformerTrainer` | No | No |
+| `ContinuousPolicyTrainer` | `Trainer` | No | No |
 
-No trainer refuses EP, TP or ETP. GPU rows run all three under SFT, DPO, offline, online and async GRPO,
+No trainer refuses EP, TP or ETP but `ImageEnvironmentalGRPOTrainer`, which trains image turns under plain data
+parallelism ([Chat policies under environmental GRPO](../robotics/rl.md#chat-policies-under-environmental-grpo)). GPU
+rows run all three under SFT, DPO, offline, online and async GRPO,
 SDPG, reward, classification, SMPO and teacher and self distillation; KTO and embedding are verified under EP
 and TP. A **No** PP trainer is refused at config time; see
 [Pipeline Parallelism](../parallelism/pipeline-parallelism.md).
@@ -378,6 +382,16 @@ takes the model, args and decay parameters and returns an optimizer without touc
 | `fp32_non_ep_params` (or `optim: sgd` on a model with EP layers) | Param groups split by `(weight_decay, dtype, is_dtensor)`, each fused under `optim: adamw_torch_fused` and single-tensor otherwise, `foreach` off (one foreach/fused update cannot mix DTensor and plain-tensor params, and torch refuses foreach beside fused) |
 | else | The base Trainer optimizer |
 
+The base Trainer's build honours `optimizer_cls_and_kwargs`. `PrefixLearningRates`
+(`halo/optimizers/prefix_learning_rates.py`) hands it a factory that builds `args`' stock optimizer over HF's
+weight-decay split, then moves the trainable parameters under each of its name prefixes into sibling groups at that
+prefix's rate (`split_param_groups`), before the schedule is built, so a schedule and its floor scale each group from
+its own rate. It refuses a prefix no trainable parameter is named under and parameters on more than one device mesh.
+The other rows never call it, so the object, also a callback, raises at `on_train_begin` when a parameter under a
+prefix steps at another rate. LIBERO flow SFT and the robot-policy RL update build it from `expert_learning_rate`
+through `build_expert_learning_rates` (`halo/robotics/rl/trainable_scope.py`), over the policy's
+`ACTION_EXPERT_MODULES`.
+
 `build_optimizer` (`halo/trainers/construction/optimizer_selection.py`) returns `None` for that last row, and the
 stock build is gated, not a fallthrough: `reject_stock_adamw_on_mixed_params` raises on a
 stock fused/foreach AdamW whenever `ep_group_size > 1`, or the EP layers hold the experts and
@@ -559,6 +573,7 @@ these declares `RECORDS_LOSS_METRICS = False` and skips the flush (self-distilla
 | `DistributedDPOTrainer` | The frozen reference copy is never parallelized: under EP or TP it is a whole dense replica per rank, which precompute or PEFT avoids ([DPO → Reference model](../training-methods/preference/dpo.md#reference-model)) |
 | `DistributedTeacherDistillationTrainer` | The teacher forward runs under `torch.no_grad()` in `eval()` mode ([Teacher distillation](../training-methods/distillation/teacher-distillation.md)) |
 | `DistributedAsyncEnvironmentalGRPOTrainer` | Ray rollout actors against vLLM or SGLang servers (`rollout_backend`), generation overlapping training; `environment_type` resolves the environment through `halo/environments/registry.py` ([Async GRPO](../training-methods/async-grpo/README.md)) |
+| `ImageEnvironmentalGRPOTrainer` | Carries each turn's frames, expanded by the checkpoint's processor and checked against the engine's prompt ids, beside its row ([Chat policies under environmental GRPO](../robotics/rl.md#chat-policies-under-environmental-grpo)) |
 
 The `halo/trainers/grpo/` package keeps the online trainer (`online.py`), the `offline/` and `environmental/`
 packages, and these shared leaves at the top level: `on_policy.py`, the constructor spine

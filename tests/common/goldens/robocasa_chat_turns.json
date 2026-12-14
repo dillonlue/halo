@@ -1,0 +1,596 @@
+{
+ "action_tokens": {
+  "decisions": [
+   {
+    "action_chunk": [
+     [
+      0.39607843137254894,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      1.0,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      -1.0
+     ],
+     [
+      0.39607843137254894,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      1.0,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      -1.0
+     ]
+    ],
+    "conditioning_digest": "6976ab0aabd40fe1020aa095bdbe63d05948104f26ed69634871c61936a975a8",
+    "error": null,
+    "executed_steps": 2,
+    "step_index": 0,
+    "valid": true
+   },
+   {
+    "action_chunk": [
+     [
+      0.39607843137254894,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      1.0,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      -1.0
+     ],
+     [
+      0.39607843137254894,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      1.0,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      0.0039215686274509665,
+      -1.0
+     ]
+    ],
+    "conditioning_digest": "00174a32ebcfbb9fe4ffaf7c8a4e082490e72edb440ccfe2dee078fa3c81c470",
+    "error": null,
+    "executed_steps": 2,
+    "step_index": 2,
+    "valid": true
+   },
+   {
+    "action_chunk": [],
+    "conditioning_digest": "e232efc7b514b8b47e6d524368b456a3c4ea738a56ddcc03735505e87cc9ec50",
+    "error": "expected one <actions> block, found 0",
+    "executed_steps": 0,
+    "step_index": 4,
+    "valid": false
+   }
+  ],
+  "executed_actions": [
+   [
+    0.39607843137254894,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    1.0,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    -1.0
+   ],
+   [
+    0.39607843137254894,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    1.0,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    -1.0
+   ],
+   [
+    0.39607843137254894,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    1.0,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    -1.0
+   ],
+   [
+    0.39607843137254894,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    1.0,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    0.0039215686274509665,
+    -1.0
+   ]
+  ],
+  "provenance": {
+   "embodiment_adapter": {
+    "prompt_version": 2
+   },
+   "policy_id": "robocasa_chat",
+   "scene": {
+    "layout_id": 11
+   },
+   "settings": {
+    "executed_steps": 2,
+    "history": 0
+   }
+  },
+  "success": false,
+  "termination": "invalid_action",
+  "total_reward": 0.3333333333333333,
+  "turns": [
+   [
+    {
+     "content": "You control a mobile manipulator in a kitchen at 20 Hz. Answer with the next actions only: <actions>, then one line per action with 12 integers from 0 to 255 (end-effector position x y z, rotation x y z, gripper, base forward left yaw, torso, mode), then </actions>. Gripper above the middle closes; mode above the middle drives the base.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Task: close the fridge\nrobot0_agentview_left at step 0:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "ff1e7fc6b4958960478518d86329fa138f993e9f1f03e1166041b283b43a28ba",
+       "type": "image_url"
+      },
+      {
+       "text": "\nrobot0_eye_in_hand at step 0:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "563b26bbcfbee4a94a2088f1ffdf4c2c5fc91b0e6052e609097a8a51470ee452",
+       "type": "image_url"
+      },
+      {
+       "text": "\nState at step 0: robot0_base_pos=[-2.3250, -0.2188, -1.2459]; robot0_base_quat=[-0.7323, -0.5443, -0.3163, 0.4116]; robot0_base_to_eef_pos=[1.0425, -0.1285, 1.3665]; robot0_base_to_eef_quat=[-0.6652, 0.3515, 0.9035, 0.0940]; robot0_gripper_qpos=[-0.7435, -0.9217]",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   [
+    {
+     "content": "You control a mobile manipulator in a kitchen at 20 Hz. Answer with the next actions only: <actions>, then one line per action with 12 integers from 0 to 255 (end-effector position x y z, rotation x y z, gripper, base forward left yaw, torso, mode), then </actions>. Gripper above the middle closes; mode above the middle drives the base.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Task: close the fridge\nrobot0_agentview_left at step 2:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "fbf2252bb11bcb5c394aac57306091699f09c958c65e1da5bf5ef1c84c7cf3c3",
+       "type": "image_url"
+      },
+      {
+       "text": "\nrobot0_eye_in_hand at step 2:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "445c10954224fc40be40f893e24f3482742ad85c4cbb6db3761f6dca864c4e46",
+       "type": "image_url"
+      },
+      {
+       "text": "\nState at step 2: robot0_base_pos=[-0.3288, -0.7921, 0.4550]; robot0_base_quat=[-0.0992, 0.5453, -0.6072, 0.1268]; robot0_base_to_eef_pos=[-0.8923, 0.8415, 0.1880]; robot0_base_to_eef_quat=[0.3306, 0.4105, -1.0108, 0.7832]; robot0_gripper_qpos=[2.0567, -1.6384]",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   [
+    {
+     "content": "You control a mobile manipulator in a kitchen at 20 Hz. Answer with the next actions only: <actions>, then one line per action with 12 integers from 0 to 255 (end-effector position x y z, rotation x y z, gripper, base forward left yaw, torso, mode), then </actions>. Gripper above the middle closes; mode above the middle drives the base.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Task: close the fridge\nrobot0_agentview_left at step 4:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "8ad8f957a1ee773fa3a287f60a29c1f69745124340c69f3f2f94453dd44eb80a",
+       "type": "image_url"
+      },
+      {
+       "text": "\nrobot0_eye_in_hand at step 4:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "864692de618113c696f36c7d39cdad95e5ecfb6a9732b30d904a3006f44356fa",
+       "type": "image_url"
+      },
+      {
+       "text": "\nState at step 4: robot0_base_pos=[0.3166, 0.5105, -1.4931]; robot0_base_quat=[2.2527, -1.9156, 1.1018, -0.3299]; robot0_base_to_eef_pos=[-0.8806, -0.6563, -0.6720]; robot0_base_to_eef_quat=[0.3802, -0.1101, 1.4826, -1.8296]; robot0_gripper_qpos=[-0.0031, -0.8921]",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ]
+  ]
+ },
+ "robot_tools": {
+  "decisions": [
+   {
+    "action_chunk": [
+     [
+      0.39999999999999997,
+      -0.19999999999999998,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ]
+    ],
+    "conditioning_digest": "cd86e3441a5b5d044c862594301beb5f6e13a92bab590c2aef05491da0c98e3a",
+    "error": null,
+    "executed_steps": 1,
+    "step_index": 0,
+    "valid": true
+   },
+   {
+    "action_chunk": [
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0
+     ]
+    ],
+    "conditioning_digest": "8d6e0e478ea38e3e267010d516f1b74e357bd71a6b0aaf1c023765d1a681a495",
+    "error": null,
+    "executed_steps": 2,
+    "step_index": 1,
+    "valid": true
+   },
+   {
+    "action_chunk": [],
+    "conditioning_digest": "6c103a379bb91a05256605cd0f29a2867fd76e0969e127c44f0d0ee10fee41e5",
+    "error": "no tool call",
+    "executed_steps": 0,
+    "step_index": 3,
+    "valid": false
+   }
+  ],
+  "executed_actions": [
+   [
+    0.39999999999999997,
+    -0.19999999999999998,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -1.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -1.0
+   ],
+   [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -1.0
+   ]
+  ],
+  "provenance": {
+   "embodiment_adapter": {
+    "prompt_version": 2
+   },
+   "policy_id": "robocasa_chat",
+   "scene": {
+    "layout_id": 11
+   },
+   "settings": {
+    "executed_steps": 2,
+    "history": 0
+   }
+  },
+  "success": false,
+  "termination": "invalid_action",
+  "total_reward": 0.3333333333333333,
+  "turns": [
+   [
+    {
+     "content": "You control a mobile manipulator in a kitchen. Use the robot tools to complete the task. Distances are metres and degrees in the robot base frame: +x forward, +y left, +z up.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Task: close the fridge\nrobot0_agentview_left at step 0:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "ff1e7fc6b4958960478518d86329fa138f993e9f1f03e1166041b283b43a28ba",
+       "type": "image_url"
+      },
+      {
+       "text": "\nrobot0_eye_in_hand at step 0:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "563b26bbcfbee4a94a2088f1ffdf4c2c5fc91b0e6052e609097a8a51470ee452",
+       "type": "image_url"
+      },
+      {
+       "text": "\nState at step 0: robot0_base_pos=[-2.3250, -0.2188, -1.2459]; robot0_base_quat=[-0.7323, -0.5443, -0.3163, 0.4116]; robot0_base_to_eef_pos=[1.0425, -0.1285, 1.3665]; robot0_base_to_eef_quat=[-0.6652, 0.3515, 0.9035, 0.0940]; robot0_gripper_qpos=[-0.7435, -0.9217]",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   [
+    {
+     "content": "You control a mobile manipulator in a kitchen. Use the robot tools to complete the task. Distances are metres and degrees in the robot base frame: +x forward, +y left, +z up.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Task: close the fridge\nrobot0_agentview_left at step 1:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "69951f057094565d892c7ca9441a166d7646005fc4ac57177763b8b6b249e8da",
+       "type": "image_url"
+      },
+      {
+       "text": "\nrobot0_eye_in_hand at step 1:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "3a9d4a21a0f7f7cd3804193e6b1093b16751ca6099cc10361d0af25ecfdf4e8b",
+       "type": "image_url"
+      },
+      {
+       "text": "\nState at step 1: robot0_base_pos=[-0.7365, -0.1629, -0.4821]; robot0_base_quat=[0.5988, 0.0397, -0.2925, -0.7819]; robot0_base_to_eef_pos=[-0.2572, 0.0081, -0.2756]; robot0_base_to_eef_quat=[1.2941, 1.0067, -2.7112, -1.8890]; robot0_gripper_qpos=[-0.1748, -0.4222]",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   [
+    {
+     "content": "You control a mobile manipulator in a kitchen. Use the robot tools to complete the task. Distances are metres and degrees in the robot base frame: +x forward, +y left, +z up.",
+     "role": "system"
+    },
+    {
+     "content": [
+      {
+       "text": "Task: close the fridge\nrobot0_agentview_left at step 3:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "cc535af75ff0e048955127e159d5bed43b4652f637c1c392227c849ec3cbb6df",
+       "type": "image_url"
+      },
+      {
+       "text": "\nrobot0_eye_in_hand at step 3:",
+       "type": "text"
+      },
+      {
+       "pixels_sha256": "52afa8df56d18ec1b20495bece8a2d455b32b8084e3e217cab9668557c58aa9f",
+       "type": "image_url"
+      },
+      {
+       "text": "\nState at step 3: robot0_base_pos=[-0.2813, -0.6680, -1.0552]; robot0_base_quat=[-0.3908, 0.4819, -0.2386, 0.9578]; robot0_base_to_eef_pos=[-0.1998, 0.0243, 1.5458]; robot0_base_to_eef_quat=[0.5451, -0.5052, -0.1828, 0.5405]; robot0_gripper_qpos=[1.9351, -0.2696]",
+       "type": "text"
+      }
+     ],
+     "role": "user"
+    }
+   ]
+  ]
+ }
+}

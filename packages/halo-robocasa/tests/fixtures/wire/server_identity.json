@@ -1,0 +1,20 @@
+{
+ "identity": {
+  "halo-robocasa": {
+   "source_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "mujoco": {
+   "version": "3.3.1"
+  },
+  "robocasa": {
+   "commit": "0000000000000000000000000000000000000000",
+   "version": "1.0.1"
+  }
+ },
+ "name": "halo-robocasa",
+ "native_horizons": {
+  "CloseFridge": 6,
+  "OpenDrawer": 750
+ },
+ "protocol_version": "1.1"
+}

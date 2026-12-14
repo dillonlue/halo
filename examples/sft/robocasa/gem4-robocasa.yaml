@@ -1,0 +1,37 @@
+# GEM-4-VLA on RoboCasa365 demonstrations: the LIBERO-object release grown by RoboCasa's domain row, trained to
+# regress the next 8 actions (12-D PandaOmron, normalized with the train split's q01/q99 bounds) from the scene and
+# wrist frames, the 8-D proprio and the task. Ingest the demonstrations first (ingest_robocasa_demonstrations.py), then
+# set `model_name_or_path` to the release directory and the store and manifest paths below, and launch:
+#   halo launch robocasa-gem4-sft <this config>
+# Agent page: agent-docs/robotics/robocasa-sft.md
+
+# --- Model: the release directory holding meta.json and model.pt ---
+model_name_or_path: /path/to/GEM-4-FT-libero-object
+
+# --- Demonstrations ---
+dataset: /path/to/robocasa/manifests/train.json
+demonstration_store: /path/to/robocasa/store
+eval_manifest: /path/to/robocasa/manifests/validation.json
+
+# --- Training ---
+per_device_train_batch_size: 8
+gradient_accumulation_steps: 2
+learning_rate: 5.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+
+# --- Evaluation ---
+eval_strategy: steps
+eval_steps: 100
+
+# --- Output ---
+output_dir: checkpoints/gem4-robocasa
+save_steps: 200
+save_total_limit: 2
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+
+# --- Data ---
+dataloader_num_workers: 2

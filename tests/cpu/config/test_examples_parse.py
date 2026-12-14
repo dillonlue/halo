@@ -24,6 +24,15 @@ TRAINING_ROOT = REPO_ROOT / "scripts" / "training"
 # a config outside every rule.
 _SCRIPT_RULES = (
     ("examples/sft", "", "sft.py"),
+    ("examples/sft/robocasa", "gem4-", "robocasa_gem4_sft.py"),
+    ("examples/sft/libero", "", "libero_flow_sft.py"),
+    ("examples/rl/robocasa", "gem4-", "robot_policy_rl.py"),
+    ("examples/rl/libero", "smolvla-", "robot_policy_rl.py"),
+    ("examples/rl/libero", "gem4-", "robot_policy_rl.py"),
+    ("examples/rl/libero", "ministral3-", "robot_policy_rl.py"),
+    ("examples/rl/libero", "neso-", "robot_policy_rl.py"),
+    ("examples/rl/robocasa", "chat-grpo-", "grpo/robocasa_chat.py"),
+    ("examples/rl/libero", "chat-grpo-", "grpo/robocasa_chat.py"),
     ("examples/classification", "", "classification.py"),
     ("examples/embedding", "", "embedding.py"),
     ("examples/reward", "", "reward/reward_model.py"),
@@ -46,6 +55,9 @@ _INTENT_KEYS = frozenset(
     {
         "environment_type",
         "rewards",
+        "reward_weights",
+        "advantage_estimator",
+        "logprob_level",
         "use_peft",
         "expert_parallel_size",
         "fsdp_reshard_after_forward",

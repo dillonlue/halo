@@ -658,6 +658,12 @@ MANIFEST: dict[str, TestSpec] = {
     "kernels/test_cudnn_sdpa_hopper_guard.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
     "models/test_inkling2_relative_flex.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=900),
     "models/test_inkling2_block_residual.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
+    # Skips without HALO_TEST_GEM4_REFERENCE (an .npz from gem4_upstream_reference.py, run in upstream's environment)
+    # or the release in the local Hub cache; loads the 5.85B-parameter release once.
+    "models/test_gem4_upstream_parity.py": TestSpec(nproc=1, markers=("gpu", "full", "1gpu"), timeout=1200),
+    # Skips without HALO_TEST_SMOLVLA_REFERENCE (a directory smolvla_upstream_reference.py completes in lerobot v0.6.0's
+    # environment) or the release in the local Hub cache; loads the 0.6B-parameter release in bf16 and in fp32.
+    "models/test_smolvla_upstream_parity.py": TestSpec(nproc=1, markers=("gpu", "full", "1gpu"), timeout=1200),
     "kernels/test_weight_sync_param_buffer_cuda.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
     "kernels/test_weight_sync_stage_once.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
     "kernels/test_weight_sync_stream_safety.py": TestSpec(nproc=1, markers=("gpu", "core", "1gpu"), timeout=300),
@@ -2453,15 +2459,24 @@ MANIFEST: dict[str, TestSpec] = {
             "--method embedding",
             Row("--method embedding --family gpt_oss", markers=("gpu", "full", "2gpu", "moe", "gptoss")),
             "--method grpo/offline",
+            "--method libero-flow-sft",
             "--method preference/dpo",
             "--method preference/kto",
             "--method preference/smpo",
             "--method reward/reward-model",
+            Row("--method robocasa-gem4-sft", markers=("gpu", "core", "2gpu", "gemma4")),
+            Row("--method robot-policy-rl", markers=("gpu", "core", "2gpu", "gemma4")),
             "--method sft",
             Row("--method sft --cp-size 2", markers=("gpu", "core", "2gpu", "cp", "qwen3")),
             *_rows(
                 ("--method grpo/environmental", "--method grpo/online"),
                 markers=("gpu", "full", "2gpu", "vllm_server", "qwen3"),
+            ),
+            # Trains Qwen3.5-4B, the checkpoint the vlm server pass serves; the dense pass leaves vlm rows out.
+            Row(
+                "--method grpo/robocasa-chat",
+                markers=("gpu", "full", "2gpu", "vllm_server", "vlm", "qwen3"),
+                timeout=3600,
             ),
             *_rows(
                 tuple(
@@ -2480,6 +2495,18 @@ MANIFEST: dict[str, TestSpec] = {
             ),
         ),
         timeout=1500,
+        launcher="python",
+    ),
+    "trainers/other/test_flow_policy_fsdp2.py": TestSpec(
+        nproc=2,
+        markers=("gpu", "core", "2gpu"),
+        args_matrix=(
+            "--policy smolvla --precision frozen_trunk",
+            "--policy flow_expert --precision frozen_trunk",
+            "--policy smolvla --precision bf16",
+            "--policy flow_expert --precision bf16",
+        ),
+        timeout=900,
         launcher="python",
     ),
     "trainers/other/test_reward.py": TestSpec(

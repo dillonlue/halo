@@ -1025,6 +1025,8 @@ TINY_MUSE_GLIMMER_WRAPPER_CONFIG = {
 }
 
 QWEN3_5_VLM_4B = "Qwen/Qwen3.5-4B"  # Natively multimodal
+# Robot-use Qwen3.5-4B: the same architecture, processor and chat template, other weights.
+NESO_4B = "molinx-ai/Neso-4B"
 PARAPHRASE_MINILM = "sentence-transformers/paraphrase-MiniLM-L3-v2"
 
 # Checkpoints the CPU tests read only a tokenizer, processor or chat template from
@@ -1039,9 +1041,12 @@ QWEN3_VL_2B = "Qwen/Qwen3-VL-2B-Instruct"
 PINNED_REVISIONS = {
     BAILING_MOE_LING_MINI: "a810f6416bc4e1e29c9d7f271dd2fa7e56e71eab",
     GLM5_3_FLASH: "46a050bec13002ad29ee795c16e61cf4fa3c4a9c",
+    MINISTRAL_3_3B: "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
     MUSE_GLIMMER_30B: "1297fd7dfeac4598948a5d15886968435c81c2b7",
     MUSE_SPARK_OPEN: "49cade7b0c6ed297f0434229ac67eea5f9ae1220",
+    NESO_4B: "76f75446e79cadde4990f2fce670cb3d394f69b4",
     QWEN2_5_VL_3B: "66285546d2b821cf421d4f5eb2576359d3770cd3",
+    QWEN3_5_VLM_4B: "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
     QWEN3_VL_2B: "89644892e4d85e24eaac8bacfd4f463576704203",
     STEP3P7_FLASH: "5f6244077ac62e04eec3f320501ff8c2b293373a",
 }

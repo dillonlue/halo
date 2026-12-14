@@ -71,7 +71,8 @@ Per-family details:
 
 ## Training methods
 
-No trainer refuses EP, TP or ETP. KTO and embedding are verified under EP and TP
+No trainer refuses EP, TP or ETP except the image environmental trainer, which
+trains RoboCasa and LIBERO chat policies under plain data parallelism. KTO and embedding are verified under EP and TP
 only, and every other trainer under all three
 ([Trainer Compatibility](../agent-docs/reference/trainer-architecture.md#trainer-compatibility) ↗).
 CP and PP are enabled per trainer; CP on any other loss would silently mis-pool
@@ -88,8 +89,10 @@ export are verified.
 | Offline GRPO | `scripts/training/grpo/offline.py` | Yes | Yes | CP is full fine-tuning only: PEFT, native expert LoRA and an explicit `ref_model` are rejected |
 | Online GRPO (RLVR) | `scripts/training/grpo/online.py` | No | No | needs vLLM; `--use_sdpg=true` runs online SDPG |
 | Async GRPO with environments | `scripts/training/grpo/environmental.py` | No | No | needs Ray and a vLLM or SGLang server |
+| Robot chat GRPO | `scripts/training/grpo/robocasa_chat.py` | No | No | camera frames on every turn; plain data parallelism, a vLLM server and RoboCasa or LIBERO simulator servers |
 | Distillation | `scripts/training/distillation/` | No | No | teacher and self distillation |
 | Embedding | `scripts/training/embedding.py` | No | No | SentenceTransformer trainer |
+| Robot policy RL (GRPO or PPO: Flow-SDE for SmolVLA and the Ministral 3, Neso-4B and GEM-4-VLA flow experts, Gaussian for GEM-4-VLA's regression head) | `scripts/training/robot_policy_rl.py` | No | No | trains on the native LIBERO or RoboCasa rollouts its own checkpoint recorded, in the combinations [Robot-policy RL](robot-rl.md#what-you-choose) lists; `scripts/robocasa/rl_rounds.py` runs the rounds |
 
 ### Rollout engines
 

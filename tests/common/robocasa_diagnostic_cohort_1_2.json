@@ -1,0 +1,276 @@
+{
+ "digest": "b93c6349bb51db9d2b2ec7d72a790550402067e971cef96100c708bb5d0a5437",
+ "cohort": {
+  "schema_version": "1.2",
+  "type": "EvaluationCohort",
+  "data": {
+   "name": "robocasa-1.0.1-selected-diagnostic-10x1",
+   "simulator": {
+    "robocasa": {
+     "version": "1.0.1",
+     "commit": "8471065f52d088a0070d310c0d6ed599d099089e"
+    },
+    "robosuite": {
+     "version": "1.5.2",
+     "commit": "5ce6643f3092639d08f7b0f90ed1c6a84f50552c"
+    },
+    "mujoco": {
+     "version": "3.3.1"
+    },
+    "halo-robocasa": {
+     "source_sha256": "b5647002e6d726afa9a4b7fb92f72fabb786ba02c17f3076ff31e9e771b29607"
+    }
+   },
+   "horizons": {
+    "PickPlaceCounterToCabinet": {
+     "horizon": 750,
+     "source": "native",
+     "native_horizon": 750
+    },
+    "PickPlaceCounterToSink": {
+     "horizon": 600,
+     "source": "native",
+     "native_horizon": 600
+    },
+    "PickPlaceCounterToMicrowave": {
+     "horizon": 1050,
+     "source": "native",
+     "native_horizon": 1050
+    },
+    "OpenCabinet": {
+     "horizon": 1050,
+     "source": "native",
+     "native_horizon": 1050
+    },
+    "CloseCabinet": {
+     "horizon": 750,
+     "source": "native",
+     "native_horizon": 750
+    },
+    "OpenDrawer": {
+     "horizon": 750,
+     "source": "native",
+     "native_horizon": 750
+    },
+    "CloseDrawer": {
+     "horizon": 450,
+     "source": "native",
+     "native_horizon": 450
+    },
+    "TurnOnSinkFaucet": {
+     "horizon": 600,
+     "source": "native",
+     "native_horizon": 600
+    },
+    "TurnOnStove": {
+     "horizon": 450,
+     "source": "native",
+     "native_horizon": 450
+    },
+    "StartCoffeeMachine": {
+     "horizon": 300,
+     "source": "native",
+     "native_horizon": 300
+    }
+   },
+   "settings": {
+    "executed_steps": 8,
+    "sampling": {
+     "temperature": 0.0
+    }
+   },
+   "episodes": [
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-PickPlaceCounterToCabinet-target-seed0",
+     "task": "PickPlaceCounterToCabinet",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 750,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 2,
+      "style_id": 2
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-PickPlaceCounterToSink-target-seed0",
+     "task": "PickPlaceCounterToSink",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 600,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 9,
+      "style_id": 9
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-PickPlaceCounterToMicrowave-target-seed0",
+     "task": "PickPlaceCounterToMicrowave",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 1050,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 8,
+      "style_id": 8
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-OpenCabinet-target-seed0",
+     "task": "OpenCabinet",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 1050,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 9,
+      "style_id": 9
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-CloseCabinet-target-seed0",
+     "task": "CloseCabinet",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 750,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 9,
+      "style_id": 9
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-OpenDrawer-target-seed0",
+     "task": "OpenDrawer",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 750,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 9,
+      "style_id": 9
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-CloseDrawer-target-seed0",
+     "task": "CloseDrawer",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 450,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 9,
+      "style_id": 9
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-TurnOnSinkFaucet-target-seed0",
+     "task": "TurnOnSinkFaucet",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 600,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 9,
+      "style_id": 9
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-TurnOnStove-target-seed0",
+     "task": "TurnOnStove",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 450,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 9,
+      "style_id": 9
+     }
+    },
+    {
+     "episode_id": "robocasa-1.0.1-selected-diagnostic-10x1-StartCoffeeMachine-target-seed0",
+     "task": "StartCoffeeMachine",
+     "scene_split": "target",
+     "seed": 0,
+     "horizon": 300,
+     "cameras": [
+      "robot0_agentview_left",
+      "robot0_agentview_right",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "layout_id": 9,
+      "style_id": 9
+     }
+    }
+   ]
+  }
+ }
+}

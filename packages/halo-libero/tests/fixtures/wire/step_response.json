@@ -1,0 +1,127 @@
+{
+ "done": false,
+ "policy_version": 2,
+ "request_id": "fixture-step-1",
+ "results": [
+  {
+   "executed_action": [
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25
+   ],
+   "native_reward": 0.0,
+   "observation": {
+    "frames": {
+     "agentview": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGOMio5hZmZmZmZm4eTkhLAAFYoBVrT1GrEAAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     },
+     "robot0_eye_in_hand": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGNMTUtnZmZmZmZm4eTkhLAAF9wBd66ij2EAAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     }
+    },
+    "instruction": "pick up the alphabet soup",
+    "sim_time": 0.55,
+    "state": {
+     "robot0_eef_pos": [
+      -0.5973504999444954,
+      -0.3480175280910633,
+      -1.0013958719978984
+     ],
+     "robot0_eef_quat": [
+      0.29306491451634337,
+      -1.561619847012465,
+      -0.959267901718355,
+      -2.3417540545908087
+     ],
+     "robot0_gripper_qpos": [
+      -0.02804141196709097,
+      0.18248569296479186
+     ],
+     "robot0_joint_pos": [
+      -1.2900810454990108,
+      0.7124811921796045,
+      -0.4097383133999958,
+      -0.670973111678319,
+      -0.8469348160315674,
+      0.07588464962525095,
+      -1.0949253101070917
+     ]
+    },
+    "step_index": 1
+   },
+   "step_index": 0,
+   "success": false
+  },
+  {
+   "executed_action": [
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    -0.5,
+    1.0
+   ],
+   "native_reward": 0.0,
+   "observation": {
+    "frames": {
+     "agentview": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGNMSU1jZmZmZmZm4eTkhLAAF6YBdPrRpfUAAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     },
+     "robot0_eye_in_hand": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGPMLyhkZmZmZmZm4eTkhLAAGfgBlRUjB20AAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     }
+    },
+    "instruction": "pick up the alphabet soup",
+    "sim_time": 0.6000000000000001,
+    "state": {
+     "robot0_eef_pos": [
+      -0.6023504999444954,
+      -0.3530175280910633,
+      -1.0063958719978983
+     ],
+     "robot0_eef_quat": [
+      0.28806491451634336,
+      -1.5666198470124648,
+      -0.964267901718355,
+      -2.331754054590809
+     ],
+     "robot0_gripper_qpos": [
+      -0.03304141196709097,
+      0.17748569296479186
+     ],
+     "robot0_joint_pos": [
+      -1.2950810454990107,
+      0.7074811921796045,
+      -0.4147383133999958,
+      -0.675973111678319,
+      -0.8369348160315674,
+      0.07088464962525094,
+      -1.0999253101070916
+     ]
+    },
+    "step_index": 2
+   },
+   "step_index": 1,
+   "success": false
+  }
+ ],
+ "session_id": "fixture-session",
+ "termination": null
+}

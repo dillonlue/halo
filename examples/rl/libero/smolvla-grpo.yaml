@@ -1,0 +1,47 @@
+# GRPO on SmolVLA's native LIBERO rollouts under a Flow-SDE schedule: each rollout's reward against its group's
+# (rollouts from one start state), one clipped ratio per denoising transition. One synchronous round: collect grouped
+# rollouts from model_name_or_path on a frozen Flow-SDE cohort at --policy-version N, then
+#   halo launch robot-policy-rl <this config> --model_name_or_path=<checkpoint> --rollout_store=<store> --policy_version=N
+# scripts/robocasa/rl_rounds.py runs the rounds. Agent page: agent-docs/robotics/rl.md
+
+# --- Model: the checkpoint the rollouts were sampled from, by the same path. Start from the release with its action
+# expert stored in fp32:
+#   halo run robocasa/prepare-flow-rl --policy smolvla --model HuggingFaceVLA/smolvla_libero --out <start>
+policy: smolvla
+model_name_or_path: /path/to/smolvla-libero-rl-start
+
+# --- Rollouts ---
+rollout_store: /path/to/libero/rollouts/round-0
+reward_weights:
+  task_success: 1.0
+
+# --- Objective ---
+advantage_estimator: group
+logprob_level: transition
+clip_epsilon_high: 0.28
+# An update whose approx KL to the rollouts' policy passes this ends there, applying nothing past it.
+target_kl: 0.15
+
+# --- Training: the action expert in fp32 beside the frozen bf16 trunk (trainable_scope: action_expert, unset), under
+# fp32 AdamW, at the dtypes the checkpoint stores, as the worker ran it, on batches of the worker's 8 rows. The rows
+# build their observations on the GPU, where the worker built them, so no memory is pinned. The approx KL to the
+# rollouts' policy grows with every step taken on one round's rollouts, so a step takes 256 decisions: about 15 steps
+# for a round of 4,000 ---
+per_device_train_batch_size: 8
+gradient_accumulation_steps: 32
+num_train_epochs: 1
+learning_rate: 5.0e-07
+bf16: false
+bf16_optimizer: false
+lr_scheduler_type: constant
+dataloader_pin_memory: false
+
+# --- Output: the last epoch's checkpoint is the next round's policy ---
+output_dir: checkpoints/smolvla-libero-grpo
+save_strategy: epoch
+save_only_model: true
+save_total_limit: 1
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true

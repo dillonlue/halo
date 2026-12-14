@@ -1,0 +1,49 @@
+# Qwen3.5-4B as a RoboCasa365 action-token policy: one row per demonstrated decision (three camera frames, the 16-D
+# state, the task), the next 8 actions as 256-bin integers. Build the dataset first:
+#   python scripts/before_training/build_robocasa_chat_sft.py --store <store> --manifest <manifests>/train.json --out <data>
+# Set `dataset` to that directory in a copy of this config (a list field takes no CLI override), then launch:
+#   torchrun --nproc_per_node=<gpus> scripts/training/sft.py <the copy>
+# Agent page: agent-docs/robotics/robocasa-sft.md
+
+# --- Model ---
+model_name_or_path: Qwen/Qwen3.5-4B
+model_revision: 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a
+attn_implementation: flash_attention_2
+
+# --- Dataset (build_robocasa_chat_sft.py output) ---
+dataset: /path/to/robocasa-chat-sft/train
+conversation_field: messages
+images_field: images
+
+# --- Sequence budget: three 256x256 frames and a short prompt stay well under it ---
+max_length: 4096
+
+# --- Training ---
+assistant_message_template: "<|im_start|>assistant\n"
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 4
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+
+# --- Output ---
+output_dir: checkpoints/qwen3.5-4b-robocasa-action-tokens
+save_steps: 200
+save_total_limit: 2
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+
+# --- Data ---
+dataloader_num_workers: 2
+remove_unused_columns: false
+
+# --- Tokens ---
+pad_token: <|endoftext|>
+eos_token: <|im_end|>
+
+# --- PEFT ---
+use_peft: false

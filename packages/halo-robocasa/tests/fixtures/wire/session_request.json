@@ -1,0 +1,19 @@
+{
+ "cameras": [
+  "robot0_agentview_left",
+  "robot0_eye_in_hand"
+ ],
+ "episode_id": "fixture-episode",
+ "horizon": 4,
+ "image_height": 2,
+ "image_width": 3,
+ "scene": null,
+ "scene_split": "pretrain",
+ "seed": 5,
+ "session_id": "fixture-session",
+ "state_keys": [
+  "robot0_base_pos",
+  "robot0_gripper_qpos"
+ ],
+ "task": "CloseFridge"
+}

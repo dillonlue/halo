@@ -8,10 +8,16 @@ import pytest
 from trl import GRPOTrainer
 
 from halo.trainers.distillation.sdpg import DistributedSDPGTrainer
+from halo.trainers.grpo.environmental.image_trainer import ImageEnvironmentalGRPOTrainer
 from halo.trainers.grpo.environmental.trainer import DistributedAsyncEnvironmentalGRPOTrainer
 from halo.trainers.grpo.online import DistributedOnlineGRPOTrainer
 
-TRAINERS = [DistributedOnlineGRPOTrainer, DistributedAsyncEnvironmentalGRPOTrainer, DistributedSDPGTrainer]
+TRAINERS = [
+    DistributedOnlineGRPOTrainer,
+    DistributedAsyncEnvironmentalGRPOTrainer,
+    ImageEnvironmentalGRPOTrainer,
+    DistributedSDPGTrainer,
+]
 
 
 def _trl_call(trl_method) -> tuple[list, dict] | None:

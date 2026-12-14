@@ -26,7 +26,8 @@ An episode ends when the environment reports it done, or at `max_turns`.
 | `codeforces` | `CodeContestsEnvironment` | same, graded by token comparison | 15 |
 | `mcp` | `NativeMCPClientEnvironment` | whatever the server advertises | 10 |
 
-The last column is the class's own turn budget, which `max_turns: null` keeps.
+The last column is the class's own turn budget, which `max_turns: null` keeps. The robot chat entry script registers
+`robocasa_chat` or `libero_chat` for itself, as its episode cohort's simulator names ([Chat policies under environmental GRPO](../../../robotics/rl.md#chat-policies-under-environmental-grpo)).
 
 The ReAct presets parse the action out of the text. Every other environment uses native tool calls, so the server needs the family's `--tool-call-parser` ([Tool calls](../episodes.md#tool-calls)).
 

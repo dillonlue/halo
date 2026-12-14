@@ -625,6 +625,7 @@ server that does not answer is logged as unread.
 | A vLLM server on the other tag: Inkling 2 on `halo:vllm-0.32.0`, any other family on `halo:vllm-0.34.0rc1.dev1133` (`FAMILY_IMAGES` on the client) | The release has no Inkling 2 model, and no other family has run on the Inkling 2 build. The refusal names the tag and the `make` target that serve the family |
 | A server whose image lacks a patch the served family needs (`REQUIRED_PATCHES` on the client against the `halo_patches` names; an image that reports only its identity has none) | A push is acknowledged and part of the model keeps serving launch weights, or, for `mistral3` on SGLang, every push answers `500` |
 | A vLLM server launched without `--config-format mistral` and with a window past the trained tower's llama-4 scale start (`original_max_position_embeddings`: 16,384 on Ministral 3) | On a `config.json` vLLM applies no llama-4 query scale, and `/server_info` does not show which route `auto` took, so every token past the start may be scored off-policy ([Dense mistral3 towers](#dense-mistral3-towers)) |
+| A vLLM server on a Mistral-format release (`params.json` beside `consolidated*.safetensors`, read in the served directory or this host's hub cache) launched without `--config-format hf` and `--load-format safetensors` (or `hf`), or naming `mistral` in either, on a run that pushes its base | vLLM serves the release through its native class, which takes the Pixtral tower's `q_proj` and `k_proj` from a push in another row order and drops the `multi_modal_projector` tensors behind a `200` ([Dense mistral3 towers](#dense-mistral3-towers)) |
 | An SGLang server whose window reaches past a tower's scale start other than 16,384 (Devstral Small 2: 8,192) | SGLang 0.5.22 scales every `ministral3` tower from 16,384, so the trainer and it part from the earlier start ([Dense mistral3 towers](#dense-mistral3-towers)) |
 | A MoE on a backend other than `triton` | The auto backends repack expert weights and a push corrupts them |
 | A quantized server under a bf16 run, or a server not serving `fp8` under `rollout_weight_precision: fp8_block` (SGLang's format read as in [FP8 rollouts](#fp8-rollouts); an unreadable one passes a bf16 run and refuses an fp8 one) | A push lands in tensors of another format, transformed or dropped, behind a `200` |
@@ -748,22 +749,31 @@ Five SGLang 0.5.22 loader facts shape its image and client:
 
 #### Dense mistral3 towers
 
-Ministral 3 (`mistral3` over a dense `ministral3` tower) takes the full-weight sync on both engines, into the class
-each one serves it as. `tests/gpu/trainers/grpo/test_weight_push_exact.py --family mistral3` runs Ministral 3 3B: the unchanged push,
-the scaled control, the push after a real step and, with `--reach`, a push of each forwarded name. Devstral Small 2 is
-the same composite and tower, admitted by type: it ships FP8 weights only, and no row has run on it. The tower scales
-queries by position from `original_max_position_embeddings` in `rope_parameters` (16,384 on Ministral 3, 8,192 on
-Devstral Small 2, beta 0.1), which the engines read differently:
+Ministral 3 (`mistral3` over a dense `ministral3` tower) takes the full-weight sync on both engines, on vLLM through
+its HF config. `tests/gpu/trainers/grpo/test_weight_push_exact.py --family mistral3` runs Ministral 3 3B: the unchanged
+push, the scaled control, the push after a real step and, with `--reach`, a push of each forwarded name, the vision
+tower's and projector's through an image row. Devstral Small 2 is the same composite and tower, admitted by type: it
+ships FP8 weights only, and no row has run on it. The tower scales queries by position from
+`original_max_position_embeddings` in `rope_parameters` (16,384 on Ministral 3, 8,192 on Devstral Small 2, beta 0.1),
+which the engines read differently:
 
-- **vLLM 0.32.0** routes a Hub repo that ships `params.json` to `PixtralForConditionalGeneration` (`--config-format`
-  `auto` resolves to `mistral` there), which applies the scale from `params.json`. On a `config.json` (an HF-format
-  export, or `--config-format hf`) it serves `Mistral3ForConditionalGeneration`, which reads the scale from
-  `config.llama_4_scaling`, a field only the `params.json` path sets, so it applies none. Both routes take the push.
-  `/server_info` names the launch flag and not what `auto` resolved, so the startup preflight takes only an explicit
-  `--config-format mistral` as scaled, and refuses any other launch whose window reaches past the scale's start. Serve
-  a Hub release with `--config-format mistral`, or anything else with `--max-model-len` at the start. The `hf` route is
-  for a Halo export, which ships `config.json` alone: on a Hub release vLLM takes `consolidated.safetensors` whenever
-  the repo ships one, so `--config-format hf` starts there only with `--load-format hf --tokenizer-mode hf`.
+- **vLLM 0.32.0** serves a release that ships `params.json` beside `consolidated*.safetensors` (a Hub release) through
+  `PixtralForConditionalGeneration` whenever `--config-format` or `--load-format` is `auto` or `mistral`. That class
+  applies the scale from `params.json` but does not take the push: it loads the vision tower's `q_proj` and `k_proj`
+  without undoing the HF converter's rotary permutation and drops the four `multi_modal_projector` tensors, behind a
+  `200`. On Ministral 3 3B a push of unchanged weights left the text before the first image bit-identical, moved the
+  text after the images by 0.12 nats per token, and raised the trainer-to-server gap on 280-px frames from 0.031 to
+  0.127 nats. On
+  a `config.json` (a Halo export, which ships neither native file, or a release served with `--config-format hf
+  --load-format safetensors --tokenizer-mode hf`) it serves `Mistral3ForConditionalGeneration`, which takes the
+  push, bit-identical after an unchanged one, and reads the scale from `config.llama_4_scaling`, a field only the
+  `params.json` path sets, so it applies none. The startup preflight refuses the native route on any run that pushes
+  its base; it reads the release in the served directory, else in this host's hub cache, and leaves `auto` unread
+  where neither holds both files. `/server_info` names the launch flags and not what `auto` resolved, so it also takes
+  only an explicit `--config-format mistral` as scaled, and refuses any other launch whose window reaches past the
+  scale's start. Serve a Hub release with `--config-format hf --load-format safetensors --tokenizer-mode hf
+  --max-model-len 16384` (the `hf` route starts there only with all three), and a Halo export with
+  `--max-model-len 16384`.
 - **SGLang 0.5.22** reads `llama_4_scaling_beta` from `rope_parameters` but the start from a top-level
   `original_max_position_embeddings` the tower's config does not carry, so it scales every `ministral3` tower from
   its default, 16,384. That is Ministral 3's start. For any other (Devstral Small 2) the startup preflight refuses a

@@ -1,0 +1,61 @@
+{
+ "done": true,
+ "policy_version": 2,
+ "request_id": "fixture-step-2",
+ "results": [
+  {
+   "executed_action": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "native_reward": 0.0,
+   "observation": {
+    "frames": {
+     "robot0_agentview_left": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGMUFRNnZmZmZmZm4eTkhLAABvwAh0adr3QAAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     },
+     "robot0_eye_in_hand": {
+      "data": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAF0lEQVR4nGMUE5dgZmZmZmZm4eTkhLAABzIAigMsSTkAAAAASUVORK5CYII=",
+      "encoding": "png",
+      "height": 2,
+      "width": 3
+     }
+    },
+    "instruction": "close the fridge",
+    "sim_time": 0.15000000000000002,
+    "state": {
+     "robot0_base_pos": [
+      -0.8044314252534475,
+      -1.326858995628145,
+      -0.25086162209524854
+     ],
+     "robot0_gripper_qpos": [
+      0.4179452380655215,
+      1.1335465324896428
+     ]
+    },
+    "step_index": 3
+   },
+   "step_index": 2,
+   "success": true
+  }
+ ],
+ "session_id": "fixture-session",
+ "termination": {
+  "reason": "success",
+  "step_index": 2
+ }
+}

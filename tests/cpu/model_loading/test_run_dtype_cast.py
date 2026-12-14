@@ -59,6 +59,8 @@ EAGER_LOADERS = frozenset(
         ("halo/model_loading/parallel/frozen_models.py", "load_frozen_auxiliary_model"),
         ("halo/model_loading/parallel/whole_model.py", "load_whole_model"),
         ("halo/model_loading/parallel/whole_model.py", "resolve_trainer_model"),
+        ("halo/robotics/rollouts/policy_loading.py", "load_chat_policy"),
+        ("halo/robotics/policies/vlm_conditioning/checkpoints.py", "load_vlm_backbone"),
     }
 )
 
@@ -72,6 +74,19 @@ UNCAST_LOADERS = frozenset(
 )
 
 ASSEMBLED_FROM_LOADED = frozenset({("scripts/training/embedding.py", "_assemble_preloaded_pipeline")})
+
+# GEM-4 casts its whole policy, buffers included, to the run dtype, as upstream trains and serves it: its weights
+# learned Gemma's RoPE at frequencies rounded to that dtype.
+WHOLE_POLICY_CASTS = frozenset(
+    {
+        ("halo/robotics/policies/gem4/release.py", "load_release"),
+        ("halo/robotics/policies/gem4/release.py", "load_saved_policy"),
+    }
+)
+
+# SmolVLA keeps each tensor at the dtype its release stores it (a bf16 trunk and expert; fp32 state, action and time
+# projections), as lerobot runs it, and casts them all only when a dtype is named.
+STORED_DTYPE_LOADERS = frozenset({("halo/robotics/policies/smolvla/release.py", "_materialize")})
 
 # The PEFT adapter load applies to a conversion tool's base, and the head-transform probe's meta shell holds no
 # weights.
@@ -96,14 +111,21 @@ TOOL_BUILDS = frozenset(
     }
 )
 
-# ``from_config`` builds config-driven objects here, not a model.
+# ``from_config``, and a config class's ``from_pretrained``, build config-driven objects here, not a model. A flow
+# expert's load builds its heads around a backbone its caller loaded, cast and finalized.
 NON_MODEL_BUILDERS = frozenset(
     {
         ("scripts/training/grpo/offline.py", "main"),
         ("scripts/training/sft.py", "main"),
+        ("scripts/training/robocasa_gem4_sft.py", "main"),
+        ("halo/robotics/policies/gem4/checkpoints.py", "resolve_native_libero_release"),
+        ("halo/robotics/policies/vlm_conditioning/checkpoints.py", "load_vlm_flow_expert"),
+        ("halo/robotics/policies/gem4/flow_expert.py", "load_gem4_flow_expert"),
+        ("halo/robotics/policies/vlm_conditioning/command_libero.py", "load_warm_start_expert"),
         ("halo/rewards/terms.py", "from_config"),
         ("halo/rewards/terms.py", "parse_reward_terms"),
         ("halo/entrypoints/data_setup.py", "prepare_script_preference_data"),
+        ("halo/robotics/policies/smolvla/release.py", "load_saved_policy"),
     }
 )
 
@@ -563,7 +585,14 @@ def _eager_loaders() -> dict[tuple[str, str], frozenset[str]]:
 
 def test_the_eager_load_surface_is_pinned():
     pinned = (
-        EAGER_LOADERS | UNCAST_LOADERS | ASSEMBLED_FROM_LOADED | NON_TRAINING_BUILDS | TOOL_BUILDS | NON_MODEL_BUILDERS
+        EAGER_LOADERS
+        | UNCAST_LOADERS
+        | ASSEMBLED_FROM_LOADED
+        | WHOLE_POLICY_CASTS
+        | STORED_DTYPE_LOADERS
+        | NON_TRAINING_BUILDS
+        | TOOL_BUILDS
+        | NON_MODEL_BUILDERS
     )
     discovered = set(_eager_loaders())
     assert discovered == pinned, f"the model-build surface changed: {sorted(discovered ^ pinned)}; classify each"
@@ -577,6 +606,20 @@ def test_every_eager_loader_casts_and_finalizes(subtests):
             calls = loaders[loader]
             assert calls & CASTS, f"{loader} builds a model without calling any of {sorted(CASTS)}"
             assert FINALIZE in calls, f"{loader} builds a model without calling {FINALIZE}"
+
+
+def test_every_stored_dtype_load_finalizes(subtests):
+    loaders = _eager_loaders()
+    for loader in sorted(STORED_DTYPE_LOADERS):
+        with subtests.test(loader[1]):
+            assert FINALIZE in loaders[loader], f"{loader} builds a policy without finalizing it"
+
+
+def test_every_whole_policy_load_finalizes_and_casts(subtests):
+    loaders = _eager_loaders()
+    for loader in sorted(WHOLE_POLICY_CASTS):
+        with subtests.test(loader[1]):
+            assert {FINALIZE, "to"} <= loaders[loader], f"{loader} builds a policy without finalizing and casting it"
 
 
 if __name__ == "__main__":

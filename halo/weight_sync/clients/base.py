@@ -96,6 +96,9 @@ class ServerFlags(NamedTuple):
     disaggregation_mode: str | None = None
     # Whether the engine applies a text tower's llama-4 query scale (``llama_4_scaling_beta``), as the trainer does.
     scales_llama_4_queries: bool | None = None
+    # Whether the engine serves its checkpoint through the class a push's hub names and layout land in; ``False`` for
+    # a Mistral-format release served through its native class.
+    serves_hub_layout: bool | None = None
     # The engine's own launch facts (parallel sizes, batch caps, attention and graph modes), logged and never compared.
     extras: Mapping[str, object] = MappingProxyType({})
 
@@ -220,6 +223,9 @@ class WeightSyncClientBase(UpdateStream, ABC):
     REASONING_PARSER_FLAG: str
     TOOL_PARSER_FLAG: str
     CHAT_TEMPLATE_FLAG: str
+    # The flags that serve a Mistral-format release through the class a push lands in; ``None`` where the engine
+    # serves it through no other.
+    HUB_LAYOUT_FLAGS: str | None = None
     # The launch flags behind the loaded-adapter and per-batch limits, and how a launch sets the adapter flags.
     ADAPTER_LOADED_LIMIT_FLAG: str
     ADAPTER_BATCH_LIMIT_FLAG: str

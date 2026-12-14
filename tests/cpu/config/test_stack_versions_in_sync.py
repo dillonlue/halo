@@ -106,6 +106,9 @@ ALLOWED_EXCEPTIONS: dict[tuple[str, str], str] = {
     ("trl", "1.19.0"): "the TRL release whose GOLD ULDLoss values the uld parity test stores",
     ("liger", "0.8.2"): "the Liger release the TRL arm of the framework comparison ran",
     ("transformers", "5.18.0"): "the transformers release NeMo AutoModel ran in the framework comparison",
+    ("torch", "2.7.1"): "the torch release GEM-4-VLA's upstream environment pins, which its reference script runs in",
+    ("transformers", "5.8.1"): "the transformers release GEM-4-VLA's upstream environment pins, as for its torch",
+    ("torch", "2.5.1"): "the CPU torch halo-libero's lock pins, whose default load still reads LIBERO's init states",
 }
 
 

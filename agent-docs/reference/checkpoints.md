@@ -149,7 +149,9 @@ immutable file (a copy where links are unavailable), and write failures rendezvo
 rotation can remove the previous complete checkpoint. Offline GRPO's ragged payload and its recovery:
 [reference contract](../training-methods/grpo/offline.md#reference-model).
 
-Staging and durable publication live in `halo/checkpoint/atomic.py` (`staged_file` for one file). Every
+Staging and durable publication live in `halo/checkpoint/atomic.py` (`staged_file` for one file).
+`publish_staged_file_once` links a stage into place instead of renaming it, so it never replaces a file: of two
+writers racing on one path, exactly one publishes. Every
 file Halo's writers create gets `0o666` under the process umask; a file copied from a source keeps that
 file's mode. `link_or_copy_file`, which carries an unchanged file into another directory, hard-links it
 where the filesystem allows and otherwise copies it with its mode and mtime; it replaces an existing

@@ -334,7 +334,8 @@ def test_a_server_that_skips_the_scale_is_held_to_its_window(scaled, window, ref
     )
     assert (found is not None) is refused, found
     if refused:
-        assert f"--max-model-len {_WINDOW}" in found and "--config-format mistral" in found, found
+        # The scaled route serves the release's native class, which a weight push does not land in.
+        assert f"Serve with --max-model-len {_WINDOW}:" in found and "or with --config-format" not in found, found
     assert _llama_4_scale_refusal(client_cls, flags, ServerRequirements(is_moe=False), window) is None
 
 
