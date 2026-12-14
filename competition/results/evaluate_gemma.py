@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--sim-workers", type=int, default=6)
     parser.add_argument("--sim-gpus", default="0")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--original-flow-noise", action="store_true", help="Use the historical flow-decision/1 seeds")
     args = parser.parse_args()
     sim = ensure_original_simulator(args.sim_env)
     arm = "sft" if args.model == PARENT else "grpo"
@@ -46,6 +47,8 @@ def main():
             "--out",
             args.out,
         ]
+        if args.original_flow_noise:
+            flags.append("--original-flow-noise")
         return evaluate_libero.main(list(map(str, flags)))
 
 

@@ -29,7 +29,7 @@ The original evaluation paired four starts per task over ten policy seeds, 96510
 
 ## How to reproduce
 
-Run one original Spatial seed on an H100 with NVIDIA EGL, uv and access to both checkpoints.
+Check one Spatial seed using current Halo draws on an H100 with NVIDIA EGL, uv and access to both checkpoints.
 
 ```bash
 python -m competition.results.evaluate_gemma \
@@ -37,7 +37,7 @@ python -m competition.results.evaluate_gemma \
   --sim-env /tmp/halo-gem4-original --out /tmp/halo-gem4-grpo-96510
 ```
 
-For SFT, use `--model princeton-halo/libero-flow-expert-sft-checkpoints` and a fresh output directory. The [guide](REPRODUCE.md) covers both protocols, the original drawer reset sequence and the [offline recount](results/recount_gemma.py).
+On Argo, this check gave 6/40 for SFT and 7/40 for GRPO. The original seed mapping and settled simulator hashes differed. For SFT, use `--model princeton-halo/libero-flow-expert-sft-checkpoints` and a fresh output directory. The [guide](REPRODUCE.md) covers both protocols, the [320 training episode specifications](https://huggingface.co/datasets/princeton-halo/gem4-libero-training-index), the original drawer reset sequence and the [offline recount](results/recount_gemma.py).
 
 ## What it builds on
 

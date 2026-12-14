@@ -52,6 +52,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="simulator servers per cohort (default: one per episode, so every episode starts on a fresh server)",
     )
+    parser.add_argument("--original-flow-noise", action="store_true", help="Replay Gemma flow-decision/1 draws")
     parser.add_argument("--reset-sequences", type=Path, help="Unscored cohort resets before specific starts")
     parser.add_argument("--sim-gpus", default="", help="CUDA device ids the servers render on, one per worker in turn")
     parser.add_argument("--device", default="cuda", help="device of the policy (default cuda)")
@@ -155,6 +156,8 @@ def _score_cohort(args: argparse.Namespace, model: str, sim_python: Path, path: 
     flags = ["--policy", args.policy, "--model", model, "--cohort", path, "--seed", args.seed, "--group-size", 1]
     flags += ["--feedback", "none", "--sim-python", sim_python, "--sim-workers", workers, "--sim-gpus", args.sim_gpus]
     flags += ["--device", args.device, "--store", store]
+    if args.original_flow_noise:
+        flags.append("--original-flow-noise")
     if args.reset_sequences is not None:
         flags += ["--reset-sequences", args.reset_sequences]
     if collect_rollouts.main([str(flag) for flag in flags]) != 0:

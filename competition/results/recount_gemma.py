@@ -57,6 +57,38 @@ def check_original() -> None:
     check_pairs("64 tokens / Spatial", pairs, (67, 73))
 
 
+def check_argo() -> None:
+    """Check that the two Argo evaluations match at the initial observation of each episode."""
+    episodes = read_json("cohort-libero_spatial-02.json")["cohort"]["data"]["episodes"]
+    digests = {(e["task"], e["seed"]): e["expected_initial_state_digest"] for e in episodes}
+    saved = {
+        (r["task"], int(r["initial_state"]), r["checkpoint"]): r
+        for r in read_rows("spatial-rollouts.csv")
+        if r["policy_seed"] == "96510"
+    }
+    runs = {}
+    for row in read_rows("replay-96510.csv"):
+        start = row["task"], int(row["initial_state"])
+        key = (*start, row["checkpoint"])
+        if key in runs or row["policy_seed"] != "96510" or digests[start] != row["expected_initial_state_digest"]:
+            raise ValueError(f"Duplicate or unmatched Argo start {key}")
+        if row["original_success"] != saved[key]["success"]:
+            raise ValueError(f"Incorrect historical reference for {key}")
+        same = row["settled_state_digest"] == saved[key]["initial_state_sha256"]
+        if int(row["same_settled"]) != int(same) or not row["first_frame"]:
+            raise ValueError(f"Invalid comparison for {key}")
+        runs[key] = row
+    if set(runs) != set(saved) or len(runs) != 80:
+        raise ValueError("Incomplete Argo check")
+    pairs = []
+    for start in digests:
+        a, b = (runs[(*start, stage)] for stage in ("sft", "selected"))
+        if a["first_frame"] != b["first_frame"] or a["settled_state_digest"] != b["settled_state_digest"]:
+            raise ValueError(f"Different Argo starts at {start}")
+        pairs.append((int(a["success"]), int(b["success"])))
+    check_pairs("Argo / seed 96510 / current decision seeds", pairs, (6, 7))
+
+
 def check_shared() -> None:
     """Compare the step-8000 expert and selected expert on the common ten-seed protocol."""
     rows = {}
@@ -84,3 +116,4 @@ def check_shared() -> None:
 if __name__ == "__main__":
     check_original()
     check_shared()
+    check_argo()

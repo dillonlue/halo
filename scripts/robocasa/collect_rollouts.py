@@ -161,6 +161,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     simulators.add_argument(
         "--sim-endpoints", default="", help="comma-separated URLs of running servers, instead of launching"
     )
+    parser.add_argument("--original-flow-noise", action="store_true", help="Replay Gemma flow-decision/1 draws")
     parser.add_argument("--reset-sequences", type=Path, help="Unscored cohort resets before specific starts")
     parser.add_argument("--sim-workers", type=int, default=1, help="simulator servers to launch (default 1)")
     parser.add_argument(
@@ -871,7 +872,11 @@ def main(argv: list[str] | None = None) -> int:
             f"{manifest_dir}/train.json already pins a teacher collection; give this collection its own --store"
         )
     args.store.mkdir(parents=True, exist_ok=True)
+    if args.original_flow_noise and args.policy != "flow_expert":
+        raise SystemExit("--original-flow-noise requires --policy flow_expert")
     policy, worker = _policy(args, policy_class, store, settings.sampling)
+    if args.original_flow_noise:
+        worker.original_flow_noise = True
     trajectories, elapsed = asyncio.run(_collect(args, store, policy, worker, cohort, specs, settings))
     if teacher:
         successes = [trajectory.trajectory_id for trajectory in trajectories if trajectory.success]

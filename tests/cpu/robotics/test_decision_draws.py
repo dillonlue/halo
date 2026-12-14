@@ -13,7 +13,12 @@ from halo.robotics.artifacts import TrajectoryStore, trajectory_identity
 from halo.robotics.policies.distributions.flow_sde_schedule import FlowSdeSchedule
 from halo.robotics.rl.rollout_groups import group_rollouts
 from halo.robotics.rollouts import policy_loading
-from halo.robotics.rollouts.decision_draws import DECISION_DRAWS_VERSION, DecisionKey, build_decision_generators
+from halo.robotics.rollouts.decision_draws import (
+    DECISION_DRAWS_VERSION,
+    DecisionKey,
+    build_decision_generators,
+    original_flow_generators,
+)
 from halo.robotics.rollouts.episode_runner import RolloutSettings, collect_rollouts
 from halo.robotics.rollouts.policy_loading import load_libero_command_flow_expert, load_smolvla_libero_policy
 from halo.robotics.rollouts.policy_workers import build_command_flow_sampling, build_flow_sampling
@@ -205,3 +210,15 @@ def test_the_derivation_is_pinned_and_every_part_of_a_key_moves_it():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_original_flow_noise_is_pinned_and_independent_of_batch_order():
+    first = DecisionKey("episode-1", 0, 0)
+    second = DecisionKey("episode-1", 1, 0)
+    for keys, seeds in (
+        ([first, second], [16680222001428987349, 5849511489605077061]),
+        ([second, first], [5849511489605077061, 16680222001428987349]),
+    ):
+        assert [g.initial_seed() for g in original_flow_generators(96510, keys, "cpu")] == seeds
+    modern = build_decision_generators(96510, [first], "flow_noise", "cpu")[0]
+    assert modern.initial_seed() != 16680222001428987349

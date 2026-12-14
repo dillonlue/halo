@@ -59,7 +59,7 @@ run:
   config: "competition/results/evidence/gem4/cohort-libero_spatial-02.json"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H100"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  minutes: 15       # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -91,12 +91,13 @@ result:
     - {label: "Policy seed 96517", baseline: 12.5, value: 12.5}
     - {label: "Policy seed 96518", baseline: 15, value: 20}
     - {label: "Policy seed 96519", baseline: 20, value: 17.5}
+    - {label: "Argo 64-token Spatial, seed 96510 with current Halo draws, 40 episodes per arm", baseline: 15, value: 17.5}
+    - {label: "Stock 20-token Object, percent", baseline: 83.0, value: 80.0}
+    - {label: "Stock 20-token Spatial, percent", baseline: 26.5, value: 23.0}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
 # ------------------------------------------------------------------------------------------------------------
-    - {label: "Stock 20-token Spatial, percent", baseline: 26.5, value: 23.0}
-    - {label: "Stock 20-token Object, percent", baseline: 83.0, value: 80.0}
 optimization:
   # One of: data-processing | tokenization | sft-step-time | async-rl | weight-sync | other
   # A reference row gives it (README, "Measuring an optimization").
@@ -119,7 +120,7 @@ finetune:
                         # make it public for your final submission.
   recipe: "competition/results/evidence/gem4/selected-recipe.yaml"            # path of the Halo config you trained with
   command: "torchrun --standalone --nproc_per_node=1 scripts/training/robot_policy_rl.py competition/results/evidence/gem4/selected-recipe.yaml --model_name_or_path=/tmp/gem4-round2/parent --rollout_store=/tmp/gem4-round2/rollouts --policy_version=2 --output_dir=/tmp/gem4-round2/policy"           # the training command you ran. Its seed goes in result.seed.
-  dataset: "https://huggingface.co/datasets/lerobot/libero_spatial_image, https://huggingface.co/datasets/lerobot/libero_object_image, https://huggingface.co/datasets/princeton-halo/libero-object-spatial-splits-halo"           # where your FULL training dataset is, on HuggingFace
+  dataset: "https://huggingface.co/datasets/lerobot/libero_spatial_image, https://huggingface.co/datasets/lerobot/libero_object_image, https://huggingface.co/datasets/princeton-halo/libero-object-spatial-splits-halo, https://huggingface.co/datasets/princeton-halo/gem4-libero-training-index"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "scripts/before_training/ingest_libero_demonstrations.py, scripts/robocasa/build_cohort.py, scripts/robocasa/collect_rollouts.py"      # path of the code that generated it
   generated_with: ["local: GEM-4-VLA Spatial round 1 action expert (parent SHA-256 e5d9fc0aba977f64e64bef7ac35f2a9806df67c0f483ac9da423d62d04419d49)"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "python -m competition.results.evaluate_gemma --model princeton-halo/gem4-vla-libero-spatial-grpo --seed 96510 --sim-env /tmp/halo-gem4-original --out /tmp/halo-gem4-grpo-96510"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
@@ -170,8 +171,8 @@ writeup: "https://huggingface.co/spaces/princeton-halo/halo-robotics-writeup"   
                     # a "Platforms used" section.
 artifacts: ["competition/results/"]       # paths with logs, traces or profiles
 agents: [{"name": "Claude Code", "model": "claude-opus-5-5"}, {"name": "Codex", "model": "gpt-6.2-astra, gpt-6.3-astra"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "67/400 SFT and 73/400 GRPO. Evaluation evidence is under competition/results/evidence/gem4. The evaluator prepares the original simulator in a separate environment, checks its source hashes, and loads the same 64-token metadata with both experts. For SFT pass --model princeton-halo/libero-flow-expert-sft-checkpoints and a fresh output path. Selected round 2 used 14 optimizer updates. Recount all saved scores with python competition/results/recount_gemma.py. A separate 20-token evaluation uses the stock cohorts (starts 0 and 1, seeds 11, 23, 31, 41, 53, 61, 71, 83, 97, 109, 200 episodes per checkpoint per suite). Spatial 53/200 to 46/200 and Object 166/200 to 160/200. See competition/REPRODUCE.md. These are separate protocols. Training data links cover supervised demonstrations. Round 2 used 80 online rollouts from collection seed 93102. The exact intermediate parent and its training store are unavailable. See competition/REPRODUCE.md for the recorded settings and the unscored simulator resets used to recover the original start digests."           # free form: anything else the judges should know
-limitations: "Observed difference +1.5 pp (95% policy-seed bootstrap interval -2.5 to +5.25 pp), conditional on the 40 evaluated simulator states. One trained checkpoint; generalization beyond the evaluated Spatial tasks was outside the scope of this result. Fresh evaluation uses an isolated Python 3.11 simulator and the supervised checkpoint. The training data links cover SFT. Round 2 used online rollouts. The exact intermediate parent and those training rollouts were not recovered. The training command documents the recorded launch with portable paths. The stock simulator cannot serve those frozen starts. The separate 20-token check also changed the sampler, seeds and starts."     # free form: where it does not help, what it costs, what you did not test
+notes: "67/400 SFT and 73/400 GRPO. Evaluation evidence is under competition/results/evidence/gem4. The evaluator prepares the original simulator in a separate environment, checks its source hashes, and loads the same 64-token metadata with both experts. For SFT pass --model princeton-halo/libero-flow-expert-sft-checkpoints and a fresh output path. Selected round 2 used 14 optimizer updates. Recount all saved scores with python competition/results/recount_gemma.py. A separate 20-token evaluation uses the stock cohorts (starts 0 and 1, seeds 11, 23, 31, 41, 53, 61, 71, 83, 97, 109, 200 episodes per checkpoint per suite). Spatial 53/200 to 46/200 and Object 166/200 to 160/200. See competition/REPRODUCE.md. These are separate protocols. Training links cover demonstrations and the 320 episode specifications across the four GRPO rounds. The one-seed command with current Halo draws gave 6/40 SFT and 7/40 GRPO on Argo in about 15 minutes per checkpoint with a prepared environment. Settled state hashes differed from the original cluster. For the historical seed mapping use --original-flow-noise, tested on CPU only. Round 2 used 80 online rollouts from collection seed 93102. The exact intermediate parent and its training store are unavailable. See competition/REPRODUCE.md for the recorded settings and the unscored simulator resets used to recover the original start digests."           # free form: anything else the judges should know
+limitations: "Observed difference +1.5 pp (95% policy-seed bootstrap interval -2.5 to +5.25 pp), conditional on the 40 evaluated simulator states. One trained checkpoint; generalization beyond the evaluated Spatial tasks was outside the scope of this result. Fresh evaluation uses an isolated Python 3.11 simulator and the supervised checkpoint. The collection schedule records inputs and round totals. Round 2 used online rollouts. The exact intermediate parent and those training rollouts were not recovered. The training command documents the recorded launch with portable paths. The stock simulator cannot serve those frozen starts. The separate 20-token check also changed the sampler, seeds and starts."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

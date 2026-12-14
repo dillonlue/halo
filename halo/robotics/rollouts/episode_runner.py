@@ -85,7 +85,8 @@ def _draws_record(worker: PolicyWorkerBase, sampling: dict[str, Any], rollout_in
     seed = worker.resolve_draw_seed(sampling)
     if seed is None:
         return {}
-    return {"draws": {"version": DECISION_DRAWS_VERSION, "seed": seed, "rollout_index": rollout_index}}
+    version = "flow-decision/1" if getattr(worker, "original_flow_noise", False) else DECISION_DRAWS_VERSION
+    return {"draws": {"version": version, "seed": seed, "rollout_index": rollout_index}}
 
 
 def reject_unread_feedback(policy_class: type[RobotPolicyBase]) -> None:

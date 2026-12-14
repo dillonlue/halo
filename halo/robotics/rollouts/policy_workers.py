@@ -28,6 +28,7 @@ from halo.robotics.rollouts.decision_draws import (
     DecisionKey,
     DrawStream,
     build_decision_generators,
+    original_flow_generators,
     require_decision_keys,
 )
 
@@ -413,6 +414,7 @@ class FlowModelWorker(PolicyWorkerBase):
         self.latent_shape = tuple(latent_shape)
         self.describe_numerics = describe_numerics
         self.seed = seed
+        self.original_flow_noise = False
 
     @property
     def numerics(self) -> dict[str, Any]:
@@ -435,7 +437,9 @@ class FlowModelWorker(PolicyWorkerBase):
             self.model,
             conditioning,
             schedule,
-            build_decision_generators(self.seed, _padded(keys, self.max_batch), "flow_noise", self.model.device),
+            original_flow_generators(self.seed, _padded(keys, self.max_batch), self.model.device)
+            if self.original_flow_noise
+            else build_decision_generators(self.seed, _padded(keys, self.max_batch), "flow_noise", self.model.device),
             latent_shape=self.latent_shape,
             answered=len(payloads),
         )

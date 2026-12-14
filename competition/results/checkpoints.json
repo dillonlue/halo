@@ -227,6 +227,15 @@
    "visibility": "public",
    "used_for": "Ministral on-policy distillation, tool_use",
    "source_file": "data.json"
+  },
+  {
+   "repo": "princeton-halo/gem4-libero-training-index",
+   "revision": "29bd2288b89e9dc9290e0bbdc9d788422744c8a7",
+   "visibility": "public",
+   "used_for": "Reconstructed Gemma collection schedule for 320 online episodes across the four rounds leading to the selected expert. No generated actions or images in this index.",
+   "source_file": "train.csv",
+   "must_be_public_for_submission": true,
+   "competition_card": true
   }
  ]
 }

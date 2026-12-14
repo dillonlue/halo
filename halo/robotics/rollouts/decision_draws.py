@@ -41,6 +41,18 @@ def _decision_seed(seed: int, key: DecisionKey, stream: DrawStream) -> int:
     return int.from_bytes(hashlib.sha256(canonical_json(named)).digest()[:8], "big") >> 1
 
 
+def original_flow_generators(
+    seed: int, keys: Sequence[DecisionKey], device: torch.device | str
+) -> list[torch.Generator]:
+    """Reproduce the flow-decision/1 draws of the original Gemma Spatial run."""
+    generators = []
+    for key in keys:
+        data = canonical_json(["flow-decision/1", seed, key.episode_id, key.rollout_index, key.decision_index])
+        value = int.from_bytes(hashlib.sha256(data).digest()[:8], "big")
+        generators.append(torch.Generator(device=device).manual_seed(value))
+    return generators
+
+
 def build_decision_generators(
     seed: int, keys: Sequence[DecisionKey], stream: DrawStream, device: torch.device | str
 ) -> list[torch.Generator]:

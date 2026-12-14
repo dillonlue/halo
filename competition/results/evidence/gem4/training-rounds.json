@@ -1,0 +1,115 @@
+{
+  "description": "Reconstructed collection schedule and recorded round totals for the selected GEM-4-VLA expert. The action traces are separate.",
+  "suite": "libero_spatial",
+  "max_steps": 220,
+  "cameras": [
+    "agentview",
+    "robot0_eye_in_hand"
+  ],
+  "image_size": 256,
+  "actions_per_decision": 8,
+  "prompt_max_len": 64,
+  "flow_schedule": {
+    "kind": "sqrt_tau",
+    "scale": 0.4,
+    "num_steps": 10
+  },
+  "feedback": "none",
+  "draws": "flow-decision/1",
+  "group_size": 4,
+  "rounds": [
+    {
+      "stage": "warmup",
+      "round": 1,
+      "cohort": "train-round-1",
+      "policy_version": 0,
+      "starts": [
+        34,
+        35
+      ],
+      "collection_seed": 83101,
+      "config": {
+        "learning_rate": 5e-07,
+        "num_train_epochs": 1,
+        "gradient_accumulation_steps": 32,
+        "target_kl": 0.15
+      },
+      "rollouts": 80,
+      "successes": 18,
+      "retained_rollouts": 52,
+      "optimizer_steps": 5,
+      "parent_sha256": "1426241e0bafbb26b1bb0660d2ef2056ca8bfa756e4305a417af110cafb66568",
+      "checkpoint_sha256": null
+    },
+    {
+      "stage": "warmup",
+      "round": 2,
+      "cohort": "train-round-2",
+      "policy_version": 1,
+      "starts": [
+        36,
+        37
+      ],
+      "collection_seed": 83102,
+      "config": {
+        "learning_rate": 5e-07,
+        "num_train_epochs": 1,
+        "gradient_accumulation_steps": 32,
+        "target_kl": 0.15
+      },
+      "rollouts": 80,
+      "successes": 18,
+      "retained_rollouts": 44,
+      "optimizer_steps": 4,
+      "parent_sha256": null,
+      "checkpoint_sha256": "a3316daa408dd28636522f8bd0af49359ea3948b69d9d5b773889a2e14c0ba08"
+    },
+    {
+      "stage": "search",
+      "round": 1,
+      "cohort": "cohort",
+      "policy_version": 1,
+      "starts": [
+        24,
+        25
+      ],
+      "collection_seed": 93101,
+      "config": {
+        "learning_rate": 1.5e-06,
+        "num_train_epochs": 1,
+        "gradient_accumulation_steps": 16,
+        "target_kl": 0.05
+      },
+      "rollouts": 80,
+      "successes": 8,
+      "retained_rollouts": 28,
+      "optimizer_steps": 6,
+      "parent_sha256": "a3316daa408dd28636522f8bd0af49359ea3948b69d9d5b773889a2e14c0ba08",
+      "checkpoint_sha256": "e5d9fc0aba977f64e64bef7ac35f2a9806df67c0f483ac9da423d62d04419d49"
+    },
+    {
+      "stage": "search",
+      "round": 2,
+      "cohort": "cohort",
+      "policy_version": 2,
+      "starts": [
+        26,
+        27
+      ],
+      "collection_seed": 93102,
+      "config": {
+        "learning_rate": 8e-07,
+        "num_train_epochs": 2,
+        "gradient_accumulation_steps": 16,
+        "target_kl": 0.05
+      },
+      "rollouts": 80,
+      "successes": 12,
+      "retained_rollouts": 36,
+      "optimizer_steps": 14,
+      "parent_sha256": "e5d9fc0aba977f64e64bef7ac35f2a9806df67c0f483ac9da423d62d04419d49",
+      "checkpoint_sha256": "1996c32aff121c5eec22862dbc2f2b98f7b03109bc6975e2bf236dc2dfc7641e"
+    }
+  ],
+  "train_csv_sha256": "f4c4336bd990b643ed942089ab79222e21b62a61f7af4785b25641e0bec271ca"
+}
