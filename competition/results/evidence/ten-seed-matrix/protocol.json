@@ -1,0 +1,198 @@
+{
+  "halo_commit": "276d106b420404e586656a0302cd817066ceca4e",
+  "initial_states": [
+    0,
+    1
+  ],
+  "tasks_per_suite": 10,
+  "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+  ],
+  "new_seeds": [
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+  ],
+  "slurm_array": "19540177",
+  "checkpoints": {
+    "ministral_baseline": {
+      "repo": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+      "ref": "main",
+      "commit": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
+      "private": true,
+      "sha256": {
+        "config.json": "1b1847a986a00d41d8cf4c82d42ad9d23960ab22267158b44bc11bb0252b2a9f",
+        "conditioning.json": "cbf2ec0a4aa3917850457623e2c58b34d8ef55d1f678b38165e2b2bdf8cd67ba",
+        "flow_heads.safetensors": "3839dab5a764725efcf15c46ac341e0fdb9b4ad776267076af6149d57024c640",
+        "backbone/model.safetensors": "733ce800322fde378c476d27cb267474269c7a106785ef6e040160c87f2cf2df",
+        "backbone/config.json": "72350a5b47f032f72221bdc952d18752068edd3ac55898efbc947d3fa8b908bf",
+        "backbone/generation_config.json": "d8f64d1c8a80c19e740e3f13b5acaf8f279364e3836858c3cad76f795cdfcac1",
+        "backbone/processor_config.json": "a05f93a41b7e42ccc18461b540fb54490c3ffa13aef79c800bbe7942e02e360f",
+        "backbone/tokenizer.json": "d5f6046775b112f0e2d456ee9dba450684ab964fe5c4e231599bdc6773028135",
+        "backbone/tokenizer_config.json": "6712882767d66ced36317c03d180a131bc5bc96fe189242a63e17ab99b81f4f7",
+        "backbone/chat_template.jinja": "fac11a73ce0654f20613718aac9657c581ab2c7d7dd5e1dbf4d0a0969dbda9ba",
+        "backbone/LICENSE": "87a3f091ec773f0f8bae6652cfe07cbc3c2167a774c955b4275de01eaeafeaaa",
+        "README.md": "4f7c16107064d18764ab13f04b2a951c1079adf42bbb202ae7ac8455c6b93868"
+      },
+      "sampling": {
+        "flow_schedule": {
+          "kind": "sqrt_tau",
+          "scale": 0.4,
+          "num_steps": 10
+        },
+        "command": {
+          "temperature": 1.0,
+          "max_tokens": 112
+        }
+      },
+      "executed_steps": 8,
+      "feedback": "none",
+      "fingerprints": [
+        {
+          "checkpoint": "0ca4f136b290faa90ba2c455bfc1f6ef1969831cf8b68e6fc9ac15f400fb7afe",
+          "processor": "2c1e94513aad5eb12a95c0ab6d8dbf92740a8fd6cfeb9e5b904d0d4ad54d5300",
+          "normalization": "a02b352a77fb9a6f5496cf05c4963bb2c98cc66b7520f0228d271d79ce499cd1"
+        }
+      ]
+    },
+    "ministral_grpo": {
+      "repo": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+      "ref": "grpo-5e-7",
+      "commit": "3b37705defff817145ff71ef191c564554f64d2c",
+      "private": true,
+      "sha256": {
+        "config.json": "1b1847a986a00d41d8cf4c82d42ad9d23960ab22267158b44bc11bb0252b2a9f",
+        "conditioning.json": "3737d6cbd63c3218cbd1faed1945122bea1d8921abee08977891e968259119e7",
+        "flow_heads.safetensors": "38d0062b20e1e11cb1a5655f342185c4e71c0602e116fc10516726bc92cff049",
+        "backbone/model.safetensors": "733ce800322fde378c476d27cb267474269c7a106785ef6e040160c87f2cf2df",
+        "backbone/config.json": "72350a5b47f032f72221bdc952d18752068edd3ac55898efbc947d3fa8b908bf",
+        "backbone/generation_config.json": "d8f64d1c8a80c19e740e3f13b5acaf8f279364e3836858c3cad76f795cdfcac1",
+        "backbone/processor_config.json": "a05f93a41b7e42ccc18461b540fb54490c3ffa13aef79c800bbe7942e02e360f",
+        "backbone/tokenizer.json": "d5f6046775b112f0e2d456ee9dba450684ab964fe5c4e231599bdc6773028135",
+        "backbone/tokenizer_config.json": "6712882767d66ced36317c03d180a131bc5bc96fe189242a63e17ab99b81f4f7",
+        "backbone/chat_template.jinja": "fac11a73ce0654f20613718aac9657c581ab2c7d7dd5e1dbf4d0a0969dbda9ba",
+        "backbone/LICENSE": "87a3f091ec773f0f8bae6652cfe07cbc3c2167a774c955b4275de01eaeafeaaa",
+        "README.md": "ccc400d753e66b76886744cdd5472bee6a1bc21da8fd352cbcb37dbc4763f581"
+      },
+      "sampling": {
+        "flow_schedule": {
+          "kind": "sqrt_tau",
+          "scale": 0.4,
+          "num_steps": 10
+        },
+        "command": {
+          "temperature": 1.0,
+          "max_tokens": 112
+        }
+      },
+      "executed_steps": 8,
+      "feedback": "none",
+      "fingerprints": [
+        {
+          "checkpoint": "267608f1489b524d2513eaf9e4578a07f35e1f236d2991248f2da1789f3e3b9b",
+          "processor": "2c1e94513aad5eb12a95c0ab6d8dbf92740a8fd6cfeb9e5b904d0d4ad54d5300",
+          "normalization": "a02b352a77fb9a6f5496cf05c4963bb2c98cc66b7520f0228d271d79ce499cd1"
+        }
+      ],
+      "embodiment_adapter": {
+        "adapter": "native_libero",
+        "cameras": [
+          [
+            "Scene camera",
+            "agentview"
+          ],
+          [
+            "Wrist camera",
+            "robot0_eye_in_hand"
+          ]
+        ],
+        "frame_orientation": "mirror",
+        "state": [
+          "robot0_eef_pos",
+          "robot0_eef_axis_angle",
+          "robot0_gripper_qpos"
+        ]
+      }
+    },
+    "smol_baseline": {
+      "repo": "HuggingFaceVLA/smolvla_libero",
+      "commit": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+      "preparation": "prepare_flow_rl",
+      "sampling": {
+        "flow_schedule": {
+          "kind": "sqrt_tau",
+          "scale": 0.4,
+          "num_steps": 10
+        }
+      },
+      "executed_steps": 8,
+      "feedback": "none",
+      "fingerprints": [
+        {
+          "checkpoint": "a7acd63407ee9d88ff54b2711a797417348f4f1712031e4f35f2aea2af5c24f8",
+          "processor": "5619a78b5b9d66392f4a1e520d8406b3b23fce643b767637a4c73d8052cb28bd",
+          "normalization": "3e288c9615ac65efa49eb910ed9071a72a952d129a2ece06b49f3f691571906d"
+        }
+      ]
+    },
+    "smol_grpo": {
+      "repo": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+      "ref": "main",
+      "commit": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+      "private": true,
+      "sha256": {
+        "config.json": "47b8d08f79ef577e675e0bc0aeded62d92029c63bedfc2e67bdd5cbca180c274",
+        "model.safetensors": "d868ca57514ebdeebf34aac8aa4d4bb81227e5f7535d43a9a378b9651c4a7ac2"
+      },
+      "sampling": {
+        "flow_schedule": {
+          "kind": "sqrt_tau",
+          "scale": 0.4,
+          "num_steps": 10
+        }
+      },
+      "executed_steps": 8,
+      "feedback": "none",
+      "fingerprints": [
+        {
+          "checkpoint": "193da9259673d901094b2e3d2008a5338b1a48d0373ff0e32d6b30b5e8f1571d",
+          "processor": "5619a78b5b9d66392f4a1e520d8406b3b23fce643b767637a4c73d8052cb28bd",
+          "normalization": "3e288c9615ac65efa49eb910ed9071a72a952d129a2ece06b49f3f691571906d"
+        }
+      ],
+      "embodiment_adapter": {
+        "adapter": "native_libero",
+        "cameras": [
+          [
+            "image",
+            "agentview"
+          ],
+          [
+            "image2",
+            "robot0_eye_in_hand"
+          ]
+        ],
+        "frame_orientation": "mirror",
+        "state": [
+          "robot0_eef_pos",
+          "robot0_eef_axis_angle",
+          "robot0_gripper_qpos"
+        ]
+      }
+    }
+  }
+}

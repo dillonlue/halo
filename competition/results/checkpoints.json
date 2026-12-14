@@ -1,0 +1,130 @@
+{
+ "schema": 1,
+ "checked": "2026-12-13, read-only Hub API with a princeton-halo member token",
+ "checkpoints": [
+  {
+   "role": "Ministral base model",
+   "repo": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+   "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "visibility": "public",
+   "license": "apache-2.0",
+   "contents": "weights, config, tokenizer and processor",
+   "competition_card": false,
+   "must_be_public_for_submission": false
+  },
+  {
+   "role": "Ministral robotics SFT, 250 Neso-18K updates",
+   "repo": "princeton-halo/ministral_3b_checkpoint_250",
+   "revision": "3ff19f9c8fccbabf9443dbf6805eca19eb6a8553",
+   "visibility": "private",
+   "license": "apache-2.0",
+   "contents": "4 safetensors shards (15,396,420,744 B), config, tokenizer and processor",
+   "competition_card": false,
+   "must_be_public_for_submission": true
+  },
+  {
+   "role": "Ministral mixed general + robotics SFT, 75 more updates (recovery-75)",
+   "repo": "princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75",
+   "revision": "27222d0cd7ae7aece552d91ec1099fbf71f7fe10",
+   "visibility": "private",
+   "license": "apache-2.0",
+   "contents": "model.safetensors (15,396,421,344 B), config, tokenizer and processor",
+   "competition_card": false,
+   "must_be_public_for_submission": true
+  },
+  {
+   "role": "Ministral command-flow VLA SFT (job 19451763), GRPO baseline",
+   "repo": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "branch": "main",
+   "visibility": "private",
+   "license": null,
+   "contents": "backbone/model.safetensors, flow_heads.safetensors, config.json, conditioning.json (action and proprio bounds), backbone tokenizer and processor",
+   "loadable_by": "Halo's command_flow_expert loader",
+   "competition_card": false,
+   "must_be_public_for_submission": true
+  },
+  {
+   "role": "Ministral Flow-SDE GRPO, update 7 (job 19465473), final Ministral checkpoint",
+   "repo": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "3b37705defff817145ff71ef191c564554f64d2c",
+   "branch": "grpo-5e-7",
+   "visibility": "private",
+   "license": null,
+   "contents": "same backbone blob as main, new flow_heads.safetensors, conditioning.json",
+   "loadable_by": "Halo's command_flow_expert loader",
+   "competition_card": false,
+   "must_be_public_for_submission": true,
+   "note": "conditioning.json records derived_from.backbone.revision null"
+  },
+  {
+   "role": "SmolVLA base release",
+   "repo": "HuggingFaceVLA/smolvla_libero",
+   "revision": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "visibility": "public",
+   "license": "apache-2.0",
+   "contents": "model.safetensors, config, LeRobot pre/post-processor and normalizer files",
+   "competition_card": false,
+   "must_be_public_for_submission": false,
+   "note": "evaluated as the prepare_flow_rl derivative (expert cast to FP32); that prepared copy is not on the Hub"
+  },
+  {
+   "role": "SmolVLA Flow-SDE GRPO, round 0 update 4 (job 19451945), final SmolVLA checkpoint",
+   "repo": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+   "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "visibility": "private",
+   "license": null,
+   "contents": "model.safetensors (1,310,242,696 B, equal to the evaluated file), config.json with state and action statistics",
+   "loadable_by": "Halo's smolvla loader; no LeRobot pre/post-processor files",
+   "competition_card": false,
+   "must_be_public_for_submission": true
+  },
+  {
+   "role": "GEM-4-VLA upstream release",
+   "repo": "takaki99/GEM-4-FT-libero-object",
+   "revision": "2514a287",
+   "visibility": "public",
+   "license": null,
+   "contents": "model.pt (11.70 GB, LoRA unmerged), meta.json naming google/gemma-4-E2B and SigLIP",
+   "competition_card": false,
+   "must_be_public_for_submission": false,
+   "note": "no model card or license; upstream code takaki-maeda-99/GEM-4-VLA is Apache-2.0"
+  },
+  {
+   "role": "GEM-4 flow-expert SFT",
+   "repo": "princeton-halo/gem4-vla-libero-flow-expert",
+   "revision": "0780b94b",
+   "visibility": "private",
+   "license": null,
+   "competition_card": false,
+   "must_be_public_for_submission": "only if ft-gemma is submitted"
+  },
+  {
+   "role": "GEM-4 flow-expert SFT snapshots (expert-8000 is the GRPO start)",
+   "repo": "princeton-halo/libero-flow-expert-sft-checkpoints",
+   "revision": "19f57dd9",
+   "visibility": "private",
+   "license": null,
+   "competition_card": false,
+   "must_be_public_for_submission": "only if ft-gemma is submitted"
+  },
+  {
+   "role": "GEM-4 flow-expert Flow-SDE GRPO (reported, not verified)",
+   "repo": "princeton-halo/gem4-vla-libero-spatial-grpo",
+   "revision": "9729a83a68325392e475779e4bff672dd421e0a1",
+   "visibility": "private",
+   "license": null,
+   "competition_card": false,
+   "must_be_public_for_submission": "only if ft-gemma is submitted",
+   "note": "ships halo-gem4-prompt-max-len.patch, which is in no branch"
+  }
+ ],
+ "datasets": [
+  {"repo": "molinx-ai/Neso-18K", "revision": "68c36781", "visibility": "public", "license": "mit", "used_for": "Ministral robotics SFT (250 updates)"},
+  {"repo": "lerobot/libero_object_image", "revision": "e1e080d7df1d0a359dff5c86c222e047549f447f", "visibility": "public", "license": "apache-2.0", "used_for": "flow-expert and command-flow SFT (411 train / 43 validation trajectories)"},
+  {"repo": "lerobot/libero_spatial_image", "revision": "d86c0b94922572b3b657e1d1a3d01f0952ddeb46", "visibility": "public", "license": "apache-2.0", "used_for": "flow-expert and command-flow SFT (390 train / 42 validation trajectories)"},
+  {"repo": "princeton-halo/libero-object-spatial-splits-halo", "visibility": "private", "used_for": "derived LIBERO splits", "must_be_public_for_submission": true},
+  {"repo": "princeton-halo/halo-recovery-sft-ministral3b", "visibility": "private", "used_for": "recovery-75 mixed SFT data (unconfirmed link)", "must_be_public_for_submission": true},
+  {"repo": "princeton-halo/halo-flow-sde-trajectories", "visibility": "private", "used_for": "agent session trajectories (one session so far)", "must_be_public_for_submission": true}
+ ]
+}
