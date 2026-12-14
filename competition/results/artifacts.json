@@ -1,0 +1,246 @@
+{
+ "schema": 1,
+ "evidence_dataset": "princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba",
+ "artifacts": [
+  {
+   "name": "ten-seed-matrix/results.zip",
+   "description": "Paired ten-seed evaluation: cohorts, per-seed scores, paired outcomes, per-episode records, policy revisions",
+   "experiments": "ten-seed/*",
+   "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/ten-seed-matrix/results.zip",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "baseline-grpo-matrix/results.zip",
+   "description": "First two seeds (11, 23) of the paired evaluation",
+   "experiments": "ten-seed/*",
+   "sha256": "07d75f0d11e7454a9c2db79c3f4be905639dcae81695cb1831d3264c0456ed5f",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/baseline-grpo-matrix/results.zip",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "ministral-recipe-19451763.zip",
+   "description": "Recipe record of the Ministral command-flow SFT: config, command.patch, data counts, resolved settings",
+   "experiments": "ministral-sft/stage2-command-flow",
+   "sha256": "856fe59d348ac7caf63e66318f09a080648ee9c426dda630b8bce484d25beee0",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/ministral-recipe-19451763.zip",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "ministral-sft-grpo-setup.tar.gz",
+   "description": "Ministral GRPO setup record",
+   "experiments": "ministral/grpo-training/grpo-5e-7",
+   "sha256": "c774551c967a91e1fa8f94fecb57a15d6128bc77c6a21f31a2a72e1275a50dfc",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/ministral-sft-grpo-setup.tar.gz",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "ministral-spatial-audit.zip",
+   "description": "Ministral Spatial evaluation audit",
+   "experiments": "ten-seed/ministral/*",
+   "sha256": "2f52e685b1adeeb4bbce4b89321db64736766d24f78b264f659ace38c9f6dc33",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/ministral-spatial-audit.zip",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "ministral-spatial-grpo-19479448.tar.gz",
+   "description": "Alternative Ministral GRPO run at 2e-6 (job 19479448)",
+   "experiments": "ministral/grpo-2e-6/seed11/spatial",
+   "sha256": "7cdd7ddd96f5d007743ebdfefdd73c97bd531cd0516cefcbd6c9017c00d7b7fb",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/ministral-spatial-grpo-19479448.tar.gz",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "grpo-both-suites/grpo-libero-seed23.zip",
+   "description": "Seed-23 evaluation of both suites, including extra states 2-4",
+   "experiments": "extra-seed23-states2-4/*",
+   "sha256": "a50a868834a07a13701de5244b7a9d99773f08aa9a0ebece609e2862d0922673",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/grpo-both-suites/grpo-libero-seed23.zip",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "min-flow/run-19465473/baseline-trajectories.tar.gz",
+   "description": "Ministral seed-11 Spatial trajectories before GRPO",
+   "experiments": "ten-seed/ministral/spatial/baseline",
+   "sha256": "555866d915e325e0941d02dbb277d5799279602442be775236bef23bcaf66f76",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/min-flow/run-19465473/baseline-trajectories.tar.gz",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "min-flow/run-19465473/after-trajectories.tar.gz",
+   "description": "Ministral seed-11 Spatial trajectories after GRPO",
+   "experiments": "ten-seed/ministral/spatial/grpo",
+   "sha256": "5ebd110ed375982535ee30b1d0fdc25e51cedae38eddcb3411338fcc8877bb58",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/min-flow/run-19465473/after-trajectories.tar.gz",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "min-flow/run-19465473/rollouts-episodes.json",
+   "description": "Ministral GRPO training rollouts",
+   "experiments": "ministral/grpo-training/grpo-5e-7",
+   "sha256": "e1288ef737237061db7f906feaeeee27fde2653cea621359f7b42e20e601615f",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/min-flow/run-19465473/rollouts-episodes.json",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "min-flow/run-19465473/update.log",
+   "description": "Ministral GRPO update log (7 updates)",
+   "experiments": "ministral/grpo-training/grpo-5e-7",
+   "sha256": "92ad9456674275e985e7c57a647942696c32163f8af981913c711035debf68c3",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/min-flow/run-19465473/update.log",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "min-flow/result.json",
+   "description": "Ministral GRPO run summary",
+   "experiments": "ministral/grpo-training/grpo-5e-7",
+   "sha256": "8a2f4cbfb973b0adb64b3030669a9e2f3e9645b367a0222acaaaa8d18eaf91ff",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/min-flow/result.json",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "min-flow/job-19465473.log",
+   "description": "Ministral GRPO job log",
+   "experiments": "ministral/grpo-training/grpo-5e-7",
+   "sha256": "f17d044c1de6ef3ec6aecad83264c55f4367043e28eab06964a10289aae6c4e5",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/min-flow/job-19465473.log",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "min-spatial-2e-6/run-19479448/after-trajectories.tar.gz",
+   "description": "Trajectories of the 2e-6 run",
+   "experiments": "ministral/grpo-2e-6/seed11/spatial",
+   "sha256": "c7dc32b0fe7d61b536c544f0398ae344750b554a6733d516cee8b07e084fe529",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/min-spatial-2e-6/run-19479448/after-trajectories.tar.gz",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "min-spatial-2e-6/result.json",
+   "description": "Summary of the 2e-6 run",
+   "experiments": "ministral/grpo-2e-6/seed11/spatial",
+   "sha256": "9e5916f03b0b288f4b6bf0dda9fcf6ac8a95bc351233e00e8b18491893285041",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/min-spatial-2e-6/result.json",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "watch/smol-spatial.csv",
+   "description": "SmolVLA selection and confirmation per-episode outcomes",
+   "experiments": "smol/selection/*, smol/confirmation/*",
+   "sha256": "5f577944d0240bd81821d5f253f5e128472d59fbad3d53691d93a0eab6c77d44",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/watch/smol-spatial.csv",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "watch/confirmation-19452645-baseline.json",
+   "description": "SmolVLA held-out confirmation, baseline outcomes",
+   "experiments": "smol/confirmation/seed11/states2-4/before",
+   "sha256": "e47efde345b9ee8ca86ad65e52421ab2040c2f0ad0bbb478d75ff4102d7fd1a3",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/watch/confirmation-19452645-baseline.json",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "watch/confirmation-19452645-selected.json",
+   "description": "SmolVLA held-out confirmation, selected checkpoint outcomes",
+   "experiments": "smol/confirmation/seed11/states2-4/round-0-checkpoint-4",
+   "sha256": "0dfc038abe3b04dbdae72c70b48d2e00b7233c40f21f236fc3749a77629ce0f8",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/watch/confirmation-19452645-selected.json",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "confirm/run-19452645/report.json",
+   "description": "SmolVLA held-out confirmation report",
+   "experiments": "smol/confirmation/*",
+   "sha256": "0ee21eb1fad5eda40d16ca193ce78010580a2dc7096edc6613c60de1003af58e",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/confirm/run-19452645/report.json",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "smol/job-19451945.log",
+   "description": "SmolVLA GRPO training job log",
+   "experiments": "smol/grpo-training/*",
+   "sha256": "757374746f6f27bca0e48cf5041916222004a0a54e14bf5a71e00c836edfef34",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/smol/job-19451945.log",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "cluster/rl-experiments/smol-spatial-19451945/rounds/rounds.jsonl",
+   "description": "SmolVLA round records",
+   "experiments": "smol/grpo-training/*",
+   "sha256": "77c6b10ef64675a43d2decfd7db7ad4b632f7cffe3bbd14256cebfa61a101280",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/cluster/rl-experiments/smol-spatial-19451945/rounds/rounds.jsonl",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "cluster/rl-experiments/smol-spatial-19451945/round-0.log",
+   "description": "SmolVLA round 0 log",
+   "experiments": "smol/grpo-training/round-0",
+   "sha256": "9024054f45b0274f00bd3f2b6297900e06a1814c9c845b416762f06a9eb7cd38",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/cluster/rl-experiments/smol-spatial-19451945/round-0.log",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "cluster/rl-experiments/smol-spatial-19451945/round-1.log",
+   "description": "SmolVLA round 1 log",
+   "experiments": "smol/grpo-training/round-1",
+   "sha256": "325cf447fc15ffe52a881697fa85cd2ca87306bbba1c4227c9eeb5e21a9a389e",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/cluster/rl-experiments/smol-spatial-19451945/round-1.log",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "cluster/rl-experiments/smol-spatial-19451945/rounds/round-0/policy/log/run.log",
+   "description": "SmolVLA round 0 trainer log",
+   "experiments": "smol/grpo-training/round-0",
+   "sha256": "bef89194faa09db5dd173b79bdb2839a41814f50297ea2720aef80a2f495abfb",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/cluster/rl-experiments/smol-spatial-19451945/rounds/round-0/policy/log/run.log",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "cluster/logs/ministral-r75-sft-19311855.log",
+   "description": "Ministral stage-1 flow-expert SFT log (job 19311855)",
+   "experiments": "ministral-sft/stage1-flow-expert",
+   "sha256": "3bf6af6909c482a6e5fa7132371a506f4e1c7accc4976d4084766c5ce89af082",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/cluster/logs/ministral-r75-sft-19311855.log",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "cluster/rl-experiments/command-p0-19451763/train.log",
+   "description": "Ministral command-flow SFT log (job 19451763)",
+   "experiments": "ministral-sft/stage2-command-flow",
+   "sha256": "6667b376a1e9a3e5d9e735dccb41e9b10fd973808831e36343758151427ed5d4",
+   "storage": "hf://datasets/princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba/cluster/rl-experiments/command-p0-19451763/train.log",
+   "access": "private until the team makes the dataset public"
+  },
+  {
+   "name": "evidence/ten-seed-matrix/episodes.csv",
+   "description": "Per-episode records of the 1,600 paired evaluation episodes",
+   "experiments": "ten-seed/*",
+   "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+   "storage": "competition/results/evidence/ten-seed-matrix/episodes.csv (this repository)",
+   "access": "in the repository"
+  },
+  {
+   "name": "evidence/ten-seed-matrix/extra-seed23.csv",
+   "description": "Per-episode records of the 240 extra seed-23 episodes on states 2-4",
+   "experiments": "extra-seed23-states2-4/*",
+   "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+   "storage": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv (this repository)",
+   "access": "in the repository"
+  },
+  {
+   "name": "evidence/ten-seed-matrix/protocol.json",
+   "description": "Evaluation protocol: Halo commit, starts, seeds, checkpoint file hashes",
+   "experiments": "ten-seed/*",
+   "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+   "storage": "competition/results/evidence/ten-seed-matrix/protocol.json (this repository)",
+   "access": "in the repository"
+  },
+  {
+   "name": "princeton-halo/gem4-vla-libero-spatial-grpo/evaluation.json",
+   "description": "GEM-4 Spatial GRPO evaluation summary (reported)",
+   "experiments": "gem4/spatial-grpo-hub/*",
+   "sha256": null,
+   "storage": "hf://princeton-halo/gem4-vla-libero-spatial-grpo@9729a83a68325392e475779e4bff672dd421e0a1/evaluation.json",
+   "access": "private"
+  }
+ ]
+}

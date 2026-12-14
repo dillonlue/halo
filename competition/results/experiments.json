@@ -1,0 +1,2349 @@
+{
+ "schema": 1,
+ "statuses": [
+  "VERIFIED",
+  "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+  "PENDING",
+  "FAILED",
+  "NOT_APPLICABLE"
+ ],
+ "notes": [
+  "training_seed = rollout collection seed for GRPO entries; null for baselines",
+  "success_rate = successes/attempts unrounded",
+  "n_starts counts distinct (task, init state) pairs",
+  "null means not measured or not recorded; it never stands for zero",
+  "VERIFIED entries were recounted from raw per-episode records or raw training logs"
+ ],
+ "pending": [
+  {
+   "id": "gem4/handoff",
+   "verification_status": "PENDING",
+   "needed": "training record, evaluation at the trained prompt length, raw episode stores and cohort manifests for the GEM-4 Spatial GRPO result (requested on #153)"
+  }
+ ],
+ "experiments": [
+  {
+   "id": "ten-seed/smol/spatial/baseline",
+   "model_family": "SmolVLA",
+   "model_id": "HuggingFaceVLA/smolvla_libero",
+   "revision": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "method": "HF LIBERO release prepared for RL (prepare_flow_rl, expert cast to FP32), no RL",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "HuggingFaceVLA/smolvla_libero@6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of each of 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": null,
+   "successes": 132,
+   "attempts": 200,
+   "success_rate": 0.66,
+   "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/results.zip",
+     "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ten-seed-matrix/results.zip"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    },
+    {
+     "artifact": "ten-seed-matrix/protocol.json",
+     "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+     "location": "competition/results/evidence/ten-seed-matrix/protocol.json"
+    },
+    {
+     "artifact": "ten-seed-matrix/spatial-<seed>-smol-baseline-<job>/trajectories.tar.gz (64 array runs) and inherited seed 11/23 sources",
+     "sha256": null,
+     "location": "inside princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba ten-seed-matrix/results.zip"
+    }
+   ],
+   "job_ids": [
+    "19451945",
+    "19538151",
+    "19540177_0",
+    "19540177_10",
+    "19540177_12",
+    "19540177_14",
+    "19540177_2",
+    "19540177_4",
+    "19540177_6",
+    "19540177_8"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "ten sampling seeds reuse the same 20 starts; seeds are not independent samples of scenes",
+    "single training run per policy; no training-seed variation",
+    "seed-11 Spatial was used for checkpoint selection"
+   ],
+   "verification_status": "VERIFIED",
+   "checkpoint_fingerprint": "a7acd63407ee9d88ff54b2711a797417348f4f1712031e4f35f2aea2af5c24f8",
+   "per_seed_successes_of_20": {
+    "11": 10,
+    "23": 15,
+    "31": 15,
+    "41": 12,
+    "53": 12,
+    "61": 13,
+    "71": 12,
+    "83": 15,
+    "97": 15,
+    "109": 13
+   },
+   "eight_new_seeds": {
+    "seeds": [
+     31,
+     41,
+     53,
+     61,
+     71,
+     83,
+     97,
+     109
+    ],
+    "successes": 107,
+    "attempts": 160
+   },
+   "terminations": {
+    "success": 132,
+    "horizon": 68
+   }
+  },
+  {
+   "id": "ten-seed/smol/spatial/grpo",
+   "model_family": "SmolVLA",
+   "model_id": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+   "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "method": "Flow-SDE GRPO round-0 checkpoint-4 (4 updates, lr 5e-7 const), LIBERO-Spatial",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo@8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of each of 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": 11,
+   "successes": 141,
+   "attempts": 200,
+   "success_rate": 0.705,
+   "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
+   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/results.zip",
+     "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ten-seed-matrix/results.zip"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    },
+    {
+     "artifact": "ten-seed-matrix/protocol.json",
+     "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+     "location": "competition/results/evidence/ten-seed-matrix/protocol.json"
+    },
+    {
+     "artifact": "ten-seed-matrix/spatial-<seed>-smol-grpo-<job>/trajectories.tar.gz (64 array runs) and inherited seed 11/23 sources",
+     "sha256": null,
+     "location": "inside princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba ten-seed-matrix/results.zip"
+    }
+   ],
+   "job_ids": [
+    "19451945",
+    "19536970",
+    "19540177_0",
+    "19540177_10",
+    "19540177_12",
+    "19540177_14",
+    "19540177_2",
+    "19540177_4",
+    "19540177_6",
+    "19540177_8"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "ten sampling seeds reuse the same 20 starts; seeds are not independent samples of scenes",
+    "single training run per policy; no training-seed variation",
+    "seed-11 Spatial was used for checkpoint selection"
+   ],
+   "verification_status": "VERIFIED",
+   "checkpoint_fingerprint": "193da9259673d901094b2e3d2008a5338b1a48d0373ff0e32d6b30b5e8f1571d",
+   "per_seed_successes_of_20": {
+    "11": 14,
+    "23": 16,
+    "31": 13,
+    "41": 12,
+    "53": 16,
+    "61": 12,
+    "71": 13,
+    "83": 15,
+    "97": 15,
+    "109": 15
+   },
+   "eight_new_seeds": {
+    "seeds": [
+     31,
+     41,
+     53,
+     61,
+     71,
+     83,
+     97,
+     109
+    ],
+    "successes": 111,
+    "attempts": 160
+   },
+   "terminations": {
+    "success": 141,
+    "horizon": 59
+   },
+   "paired_vs_baseline": {
+    "gains": 21,
+    "losses": 12,
+    "delta_pp": 4.5,
+    "eight_new_gains": 14,
+    "eight_new_losses": 10
+   }
+  },
+  {
+   "id": "ten-seed/smol/object/baseline",
+   "model_family": "SmolVLA",
+   "model_id": "HuggingFaceVLA/smolvla_libero",
+   "revision": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "method": "HF LIBERO release prepared for RL (prepare_flow_rl, expert cast to FP32), no RL",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "HuggingFaceVLA/smolvla_libero@6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of each of 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": null,
+   "successes": 179,
+   "attempts": 200,
+   "success_rate": 0.895,
+   "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/results.zip",
+     "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ten-seed-matrix/results.zip"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    },
+    {
+     "artifact": "ten-seed-matrix/protocol.json",
+     "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+     "location": "competition/results/evidence/ten-seed-matrix/protocol.json"
+    },
+    {
+     "artifact": "ten-seed-matrix/object-<seed>-smol-baseline-<job>/trajectories.tar.gz (64 array runs) and inherited seed 11/23 sources",
+     "sha256": null,
+     "location": "inside princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba ten-seed-matrix/results.zip"
+    }
+   ],
+   "job_ids": [
+    "19538152",
+    "19538155",
+    "19540177_1",
+    "19540177_11",
+    "19540177_13",
+    "19540177_15",
+    "19540177_3",
+    "19540177_5",
+    "19540177_7",
+    "19540177_9"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "ten sampling seeds reuse the same 20 starts; seeds are not independent samples of scenes",
+    "single training run per policy; no training-seed variation",
+    "Object is outside the RL suite"
+   ],
+   "verification_status": "VERIFIED",
+   "checkpoint_fingerprint": "a7acd63407ee9d88ff54b2711a797417348f4f1712031e4f35f2aea2af5c24f8",
+   "per_seed_successes_of_20": {
+    "11": 17,
+    "23": 19,
+    "31": 20,
+    "41": 17,
+    "53": 18,
+    "61": 18,
+    "71": 19,
+    "83": 17,
+    "97": 17,
+    "109": 17
+   },
+   "eight_new_seeds": {
+    "seeds": [
+     31,
+     41,
+     53,
+     61,
+     71,
+     83,
+     97,
+     109
+    ],
+    "successes": 143,
+    "attempts": 160
+   },
+   "terminations": {
+    "success": 179,
+    "horizon": 21
+   }
+  },
+  {
+   "id": "ten-seed/smol/object/grpo",
+   "model_family": "SmolVLA",
+   "model_id": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+   "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "method": "Flow-SDE GRPO round-0 checkpoint-4 (4 updates, lr 5e-7 const), LIBERO-Spatial",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo@8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of each of 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": 11,
+   "successes": 180,
+   "attempts": 200,
+   "success_rate": 0.9,
+   "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
+   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/results.zip",
+     "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ten-seed-matrix/results.zip"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    },
+    {
+     "artifact": "ten-seed-matrix/protocol.json",
+     "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+     "location": "competition/results/evidence/ten-seed-matrix/protocol.json"
+    },
+    {
+     "artifact": "ten-seed-matrix/object-<seed>-smol-grpo-<job>/trajectories.tar.gz (64 array runs) and inherited seed 11/23 sources",
+     "sha256": null,
+     "location": "inside princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba ten-seed-matrix/results.zip"
+    }
+   ],
+   "job_ids": [
+    "19537021",
+    "19538156",
+    "19540177_1",
+    "19540177_11",
+    "19540177_13",
+    "19540177_15",
+    "19540177_3",
+    "19540177_5",
+    "19540177_7",
+    "19540177_9"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "ten sampling seeds reuse the same 20 starts; seeds are not independent samples of scenes",
+    "single training run per policy; no training-seed variation",
+    "Object is outside the RL suite"
+   ],
+   "verification_status": "VERIFIED",
+   "checkpoint_fingerprint": "193da9259673d901094b2e3d2008a5338b1a48d0373ff0e32d6b30b5e8f1571d",
+   "per_seed_successes_of_20": {
+    "11": 18,
+    "23": 18,
+    "31": 20,
+    "41": 17,
+    "53": 17,
+    "61": 19,
+    "71": 19,
+    "83": 16,
+    "97": 18,
+    "109": 18
+   },
+   "eight_new_seeds": {
+    "seeds": [
+     31,
+     41,
+     53,
+     61,
+     71,
+     83,
+     97,
+     109
+    ],
+    "successes": 144,
+    "attempts": 160
+   },
+   "terminations": {
+    "success": 180,
+    "horizon": 20
+   },
+   "paired_vs_baseline": {
+    "gains": 9,
+    "losses": 8,
+    "delta_pp": 0.5,
+    "eight_new_gains": 7,
+    "eight_new_losses": 6
+   }
+  },
+  {
+   "id": "ten-seed/ministral/spatial/baseline",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "method": "Command+flow SFT (recovery-75 start), no RL",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of each of 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": null,
+   "successes": 75,
+   "attempts": 200,
+   "success_rate": 0.375,
+   "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/results.zip",
+     "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ten-seed-matrix/results.zip"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    },
+    {
+     "artifact": "ten-seed-matrix/protocol.json",
+     "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+     "location": "competition/results/evidence/ten-seed-matrix/protocol.json"
+    },
+    {
+     "artifact": "ten-seed-matrix/spatial-<seed>-ministral-baseline-<job>/trajectories.tar.gz (64 array runs) and inherited seed 11/23 sources",
+     "sha256": null,
+     "location": "inside princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba ten-seed-matrix/results.zip"
+    }
+   ],
+   "job_ids": [
+    "19465473",
+    "19538149",
+    "19540177_0",
+    "19540177_10",
+    "19540177_12",
+    "19540177_14",
+    "19540177_2",
+    "19540177_4",
+    "19540177_6",
+    "19540177_8"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "ten sampling seeds reuse the same 20 starts; seeds are not independent samples of scenes",
+    "single training run per policy; no training-seed variation",
+    "seed-11 Spatial was used for checkpoint selection"
+   ],
+   "verification_status": "VERIFIED",
+   "checkpoint_fingerprint": "0ca4f136b290faa90ba2c455bfc1f6ef1969831cf8b68e6fc9ac15f400fb7afe",
+   "per_seed_successes_of_20": {
+    "11": 8,
+    "23": 6,
+    "31": 10,
+    "41": 12,
+    "53": 8,
+    "61": 5,
+    "71": 8,
+    "83": 8,
+    "97": 7,
+    "109": 3
+   },
+   "eight_new_seeds": {
+    "seeds": [
+     31,
+     41,
+     53,
+     61,
+     71,
+     83,
+     97,
+     109
+    ],
+    "successes": 61,
+    "attempts": 160
+   },
+   "terminations": {
+    "horizon": 121,
+    "success": 75,
+    "invalid_action": 4
+   }
+  },
+  {
+   "id": "ten-seed/ministral/spatial/grpo",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "3b37705defff817145ff71ef191c564554f64d2c",
+   "method": "Flow-SDE GRPO on action expert only, LIBERO-Spatial, 7 updates, lr 5e-7 cosine (grpo-5e-7)",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@3b37705defff817145ff71ef191c564554f64d2c",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of each of 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": 11,
+   "successes": 74,
+   "attempts": 200,
+   "success_rate": 0.37,
+   "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/results.zip",
+     "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ten-seed-matrix/results.zip"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    },
+    {
+     "artifact": "ten-seed-matrix/protocol.json",
+     "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+     "location": "competition/results/evidence/ten-seed-matrix/protocol.json"
+    },
+    {
+     "artifact": "ten-seed-matrix/spatial-<seed>-ministral-grpo-<job>/trajectories.tar.gz (64 array runs) and inherited seed 11/23 sources",
+     "sha256": null,
+     "location": "inside princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba ten-seed-matrix/results.zip"
+    }
+   ],
+   "job_ids": [
+    "19465473",
+    "19536970",
+    "19540177_0",
+    "19540177_10",
+    "19540177_12",
+    "19540177_14",
+    "19540177_2",
+    "19540177_4",
+    "19540177_6",
+    "19540177_8"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "ten sampling seeds reuse the same 20 starts; seeds are not independent samples of scenes",
+    "single training run per policy; no training-seed variation",
+    "seed-11 Spatial was used for checkpoint selection"
+   ],
+   "verification_status": "VERIFIED",
+   "checkpoint_fingerprint": "267608f1489b524d2513eaf9e4578a07f35e1f236d2991248f2da1789f3e3b9b",
+   "per_seed_successes_of_20": {
+    "11": 9,
+    "23": 6,
+    "31": 8,
+    "41": 12,
+    "53": 7,
+    "61": 6,
+    "71": 7,
+    "83": 8,
+    "97": 7,
+    "109": 4
+   },
+   "eight_new_seeds": {
+    "seeds": [
+     31,
+     41,
+     53,
+     61,
+     71,
+     83,
+     97,
+     109
+    ],
+    "successes": 59,
+    "attempts": 160
+   },
+   "terminations": {
+    "horizon": 122,
+    "success": 74,
+    "invalid_action": 4
+   },
+   "paired_vs_baseline": {
+    "gains": 8,
+    "losses": 9,
+    "delta_pp": -0.5,
+    "eight_new_gains": 6,
+    "eight_new_losses": 8
+   }
+  },
+  {
+   "id": "ten-seed/ministral/object/baseline",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "method": "Command+flow SFT (recovery-75 start), no RL",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of each of 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": null,
+   "successes": 116,
+   "attempts": 200,
+   "success_rate": 0.58,
+   "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/results.zip",
+     "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ten-seed-matrix/results.zip"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    },
+    {
+     "artifact": "ten-seed-matrix/protocol.json",
+     "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+     "location": "competition/results/evidence/ten-seed-matrix/protocol.json"
+    },
+    {
+     "artifact": "ten-seed-matrix/object-<seed>-ministral-baseline-<job>/trajectories.tar.gz (64 array runs) and inherited seed 11/23 sources",
+     "sha256": null,
+     "location": "inside princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba ten-seed-matrix/results.zip"
+    }
+   ],
+   "job_ids": [
+    "19538150",
+    "19538153",
+    "19540177_1",
+    "19540177_11",
+    "19540177_13",
+    "19540177_15",
+    "19540177_3",
+    "19540177_5",
+    "19540177_7",
+    "19540177_9"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "ten sampling seeds reuse the same 20 starts; seeds are not independent samples of scenes",
+    "single training run per policy; no training-seed variation",
+    "Object is outside the RL suite"
+   ],
+   "verification_status": "VERIFIED",
+   "checkpoint_fingerprint": "0ca4f136b290faa90ba2c455bfc1f6ef1969831cf8b68e6fc9ac15f400fb7afe",
+   "per_seed_successes_of_20": {
+    "11": 12,
+    "23": 15,
+    "31": 12,
+    "41": 9,
+    "53": 14,
+    "61": 11,
+    "71": 12,
+    "83": 12,
+    "97": 11,
+    "109": 8
+   },
+   "eight_new_seeds": {
+    "seeds": [
+     31,
+     41,
+     53,
+     61,
+     71,
+     83,
+     97,
+     109
+    ],
+    "successes": 89,
+    "attempts": 160
+   },
+   "terminations": {
+    "success": 116,
+    "horizon": 71,
+    "invalid_action": 13
+   }
+  },
+  {
+   "id": "ten-seed/ministral/object/grpo",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "3b37705defff817145ff71ef191c564554f64d2c",
+   "method": "Flow-SDE GRPO on action expert only, LIBERO-Spatial, 7 updates, lr 5e-7 cosine (grpo-5e-7)",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@3b37705defff817145ff71ef191c564554f64d2c",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of each of 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": 11,
+   "successes": 116,
+   "attempts": 200,
+   "success_rate": 0.58,
+   "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/results.zip",
+     "sha256": "65bb55319c06a26e571a37619ff8cc718c8cc56afd451d3877c2e8605748f441",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ten-seed-matrix/results.zip"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    },
+    {
+     "artifact": "ten-seed-matrix/protocol.json",
+     "sha256": "5f3d1cea63681ac36659b4e09ad460a409ae93a28b55197a2f421405a0a0aa5c",
+     "location": "competition/results/evidence/ten-seed-matrix/protocol.json"
+    },
+    {
+     "artifact": "ten-seed-matrix/object-<seed>-ministral-grpo-<job>/trajectories.tar.gz (64 array runs) and inherited seed 11/23 sources",
+     "sha256": null,
+     "location": "inside princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba ten-seed-matrix/results.zip"
+    }
+   ],
+   "job_ids": [
+    "19537021",
+    "19538154",
+    "19540177_1",
+    "19540177_11",
+    "19540177_13",
+    "19540177_15",
+    "19540177_3",
+    "19540177_5",
+    "19540177_7",
+    "19540177_9"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "ten sampling seeds reuse the same 20 starts; seeds are not independent samples of scenes",
+    "single training run per policy; no training-seed variation",
+    "Object is outside the RL suite"
+   ],
+   "verification_status": "VERIFIED",
+   "checkpoint_fingerprint": "267608f1489b524d2513eaf9e4578a07f35e1f236d2991248f2da1789f3e3b9b",
+   "per_seed_successes_of_20": {
+    "11": 13,
+    "23": 15,
+    "31": 11,
+    "41": 9,
+    "53": 14,
+    "61": 11,
+    "71": 12,
+    "83": 11,
+    "97": 10,
+    "109": 10
+   },
+   "eight_new_seeds": {
+    "seeds": [
+     31,
+     41,
+     53,
+     61,
+     71,
+     83,
+     97,
+     109
+    ],
+    "successes": 88,
+    "attempts": 160
+   },
+   "terminations": {
+    "success": 116,
+    "horizon": 71,
+    "invalid_action": 13
+   },
+   "paired_vs_baseline": {
+    "gains": 4,
+    "losses": 4,
+    "delta_pp": 0.0,
+    "eight_new_gains": 3,
+    "eight_new_losses": 4
+   }
+  },
+  {
+   "id": "extra-seed23-states2-4/smol/spatial/baseline",
+   "model_family": "SmolVLA",
+   "model_id": "HuggingFaceVLA/smolvla_libero",
+   "revision": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "method": "same checkpoints as ten-seed matrix",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "HuggingFaceVLA/smolvla_libero@6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": "init states 2,3,4",
+   "sampling_seeds": [
+    23
+   ],
+   "training_seed": null,
+   "successes": 22,
+   "attempts": 30,
+   "success_rate": 0.7333333333333333,
+   "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/extra-seed23.csv",
+     "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+     "location": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv"
+    }
+   ],
+   "job_ids": [
+    "19538151"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "collected but excluded from #153's primary scores; #153 does not report these counts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "extra-seed23-states2-4/smol/spatial/grpo",
+   "model_family": "SmolVLA",
+   "model_id": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+   "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "method": "same checkpoints as ten-seed matrix",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo@8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": "init states 2,3,4",
+   "sampling_seeds": [
+    23
+   ],
+   "training_seed": 11,
+   "successes": 22,
+   "attempts": 30,
+   "success_rate": 0.7333333333333333,
+   "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
+   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/extra-seed23.csv",
+     "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+     "location": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv"
+    }
+   ],
+   "job_ids": [
+    "19536970"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "collected but excluded from #153's primary scores; #153 does not report these counts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "extra-seed23-states2-4/smol/object/baseline",
+   "model_family": "SmolVLA",
+   "model_id": "HuggingFaceVLA/smolvla_libero",
+   "revision": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "method": "same checkpoints as ten-seed matrix",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "HuggingFaceVLA/smolvla_libero@6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": "init states 2,3,4",
+   "sampling_seeds": [
+    23
+   ],
+   "training_seed": null,
+   "successes": 29,
+   "attempts": 30,
+   "success_rate": 0.9666666666666667,
+   "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/extra-seed23.csv",
+     "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+     "location": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv"
+    }
+   ],
+   "job_ids": [
+    "19538152"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "collected but excluded from #153's primary scores; #153 does not report these counts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "extra-seed23-states2-4/smol/object/grpo",
+   "model_family": "SmolVLA",
+   "model_id": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+   "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "method": "same checkpoints as ten-seed matrix",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo@8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": "init states 2,3,4",
+   "sampling_seeds": [
+    23
+   ],
+   "training_seed": 11,
+   "successes": 29,
+   "attempts": 30,
+   "success_rate": 0.9666666666666667,
+   "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
+   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/extra-seed23.csv",
+     "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+     "location": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv"
+    }
+   ],
+   "job_ids": [
+    "19537021"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "collected but excluded from #153's primary scores; #153 does not report these counts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "extra-seed23-states2-4/ministral/spatial/baseline",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "method": "same checkpoints as ten-seed matrix",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": "init states 2,3,4",
+   "sampling_seeds": [
+    23
+   ],
+   "training_seed": null,
+   "successes": 11,
+   "attempts": 30,
+   "success_rate": 0.36666666666666664,
+   "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/extra-seed23.csv",
+     "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+     "location": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv"
+    }
+   ],
+   "job_ids": [
+    "19538149"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "collected but excluded from #153's primary scores; #153 does not report these counts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "extra-seed23-states2-4/ministral/spatial/grpo",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "3b37705defff817145ff71ef191c564554f64d2c",
+   "method": "same checkpoints as ten-seed matrix",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@3b37705defff817145ff71ef191c564554f64d2c",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": "init states 2,3,4",
+   "sampling_seeds": [
+    23
+   ],
+   "training_seed": 11,
+   "successes": 11,
+   "attempts": 30,
+   "success_rate": 0.36666666666666664,
+   "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/extra-seed23.csv",
+     "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+     "location": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv"
+    }
+   ],
+   "job_ids": [
+    "19536970"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "collected but excluded from #153's primary scores; #153 does not report these counts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "extra-seed23-states2-4/ministral/object/baseline",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "method": "same checkpoints as ten-seed matrix",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": "init states 2,3,4",
+   "sampling_seeds": [
+    23
+   ],
+   "training_seed": null,
+   "successes": 20,
+   "attempts": 30,
+   "success_rate": 0.6666666666666666,
+   "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/extra-seed23.csv",
+     "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+     "location": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv"
+    }
+   ],
+   "job_ids": [
+    "19538150"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "collected but excluded from #153's primary scores; #153 does not report these counts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "extra-seed23-states2-4/ministral/object/grpo",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "3b37705defff817145ff71ef191c564554f64d2c",
+   "method": "same checkpoints as ten-seed matrix",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@3b37705defff817145ff71ef191c564554f64d2c",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": "init states 2,3,4",
+   "sampling_seeds": [
+    23
+   ],
+   "training_seed": 11,
+   "successes": 20,
+   "attempts": 30,
+   "success_rate": 0.6666666666666666,
+   "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
+   "training_config": null,
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
+   "raw_evidence": [
+    {
+     "artifact": "ten-seed-matrix/extra-seed23.csv",
+     "sha256": "a358e1c2b781248330aef4736d1bb11b74c3a0b24c205da5c4c3b78510bd1ed5",
+     "location": "competition/results/evidence/ten-seed-matrix/extra-seed23.csv"
+    }
+   ],
+   "job_ids": [
+    "19537021"
+   ],
+   "hardware": "1x NVIDIA H200 per evaluation job (della, Princeton); LIBERO 0.1.0, MuJoCo 3.3.1, robosuite 1.4.0",
+   "runtime": null,
+   "known_limitations": [
+    "collected but excluded from #153's primary scores; #153 does not report these counts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "smol/selection/seed11/before",
+   "model_family": "SmolVLA",
+   "model_id": "HuggingFaceVLA/smolvla_libero",
+   "revision": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "method": "prepared HF release, no RL",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "HuggingFaceVLA/smolvla_libero@6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": null,
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": null,
+   "successes": 10,
+   "attempts": 20,
+   "success_rate": 0.5,
+   "protocol": "closed-loop LIBERO, 10 SDE denoising steps (sqrt_tau 0.4), 8 executed actions/decision, horizon 220, no feedback; states 0-1",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "rl-experiments/smol-spatial-19451945/baseline/trajectories/",
+     "sha256": null,
+     "location": "team run directory on the training cluster (not uploaded)"
+    },
+    {
+     "artifact": "ten-seed-matrix/episodes.csv",
+     "sha256": "921c5c980deb79310e56354dd09012cca43726c01221f49e1fa8d27082b2ae38",
+     "location": "competition/results/evidence/ten-seed-matrix/episodes.csv"
+    }
+   ],
+   "job_ids": [
+    "19451945"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "same 20 starts used for selection and for every ten-seed cell"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "smol/selection/seed11/round-0-checkpoint-4",
+   "model_family": "SmolVLA",
+   "model_id": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+   "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "method": "Flow-SDE GRPO round 0, 4 updates",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo@8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": null,
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": 11,
+   "successes": 14,
+   "attempts": 20,
+   "success_rate": 0.7,
+   "protocol": "closed-loop LIBERO, 10 SDE denoising steps (sqrt_tau 0.4), 8 executed actions/decision, horizon 220, no feedback; states 0-1",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "rl-experiments/smol-spatial-19451945/rounds/round-0/eval/trajectories/",
+     "sha256": null,
+     "location": "team run directory on the training cluster (not uploaded)"
+    },
+    {
+     "artifact": "rl-experiments/smol-spatial-19451945/rounds/rounds.jsonl",
+     "sha256": "77c6b10ef64675a43d2decfd7db7ad4b632f7cffe3bbd14256cebfa61a101280",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file cluster/rl-experiments/smol-spatial-19451945/rounds/rounds.jsonl"
+    }
+   ],
+   "job_ids": [
+    "19451945"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "used for checkpoint selection (selection-biased)"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "smol/selection/seed11/round-1-checkpoint-5",
+   "model_family": "SmolVLA",
+   "model_id": null,
+   "revision": null,
+   "method": "Flow-SDE GRPO round 1 (from round-0 ckpt), 5 updates; not published on the Hub",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": null,
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": null,
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": 12,
+   "successes": 13,
+   "attempts": 20,
+   "success_rate": 0.65,
+   "protocol": "closed-loop LIBERO, 10 SDE denoising steps (sqrt_tau 0.4), 8 executed actions/decision, horizon 220, no feedback; states 0-1",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "rl-experiments/smol-spatial-19451945/rounds/round-1/eval/trajectories/",
+     "sha256": null,
+     "location": "team run directory on the training cluster (not uploaded)"
+    }
+   ],
+   "job_ids": [
+    "19451945"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "local checkpoint only: rounds/round-1/policy/checkpoint-5"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "smol/confirmation/seed11/states2-4/before",
+   "model_family": "SmolVLA",
+   "model_id": "HuggingFaceVLA/smolvla_libero",
+   "revision": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "method": "prepared HF release, no RL",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "HuggingFaceVLA/smolvla_libero@6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": null,
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": null,
+   "successes": 22,
+   "attempts": 30,
+   "success_rate": 0.7333333333333333,
+   "protocol": "closed-loop LIBERO, 10 SDE denoising steps (sqrt_tau 0.4), 8 executed actions/decision, horizon 220, no feedback; states 2-4 reserved before selection",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "confirm/run-19452645/report.json",
+     "sha256": "0ee21eb1fad5eda40d16ca193ce78010580a2dc7096edc6613c60de1003af58e",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file confirm/run-19452645/report.json"
+    },
+    {
+     "artifact": "watch/confirmation-19452645-baseline.json",
+     "sha256": "e47efde345b9ee8ca86ad65e52421ab2040c2f0ad0bbb478d75ff4102d7fd1a3",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file watch/confirmation-19452645-baseline.json"
+    },
+    {
+     "artifact": "watch/smol-spatial.csv",
+     "sha256": "5f577944d0240bd81821d5f253f5e128472d59fbad3d53691d93a0eab6c77d44",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file watch/smol-spatial.csv"
+    }
+   ],
+   "job_ids": [
+    "19452645"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "raw trajectories were written to node-local /tmp and not archived; verified from per-episode outcome JSON and summaries"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "smol/confirmation/seed11/states2-4/round-0-checkpoint-4",
+   "model_family": "SmolVLA",
+   "model_id": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+   "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "method": "Flow-SDE GRPO round 0, 4 updates",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo@8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 30,
+   "start_definition": null,
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": 11,
+   "successes": 23,
+   "attempts": 30,
+   "success_rate": 0.7666666666666667,
+   "protocol": "closed-loop LIBERO, 10 SDE denoising steps (sqrt_tau 0.4), 8 executed actions/decision, horizon 220, no feedback; states 2-4",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "confirm/run-19452645/report.json",
+     "sha256": "0ee21eb1fad5eda40d16ca193ce78010580a2dc7096edc6613c60de1003af58e",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file confirm/run-19452645/report.json"
+    },
+    {
+     "artifact": "watch/confirmation-19452645-selected.json",
+     "sha256": "0dfc038abe3b04dbdae72c70b48d2e00b7233c40f21f236fc3749a77629ce0f8",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file watch/confirmation-19452645-selected.json"
+    }
+   ],
+   "job_ids": [
+    "19452645"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "gains 3 / losses 2; both losses on top-drawer task 4",
+    "raw trajectories not archived"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "smol/grpo-training/round-0",
+   "model_family": "SmolVLA",
+   "model_id": "HuggingFaceVLA/smolvla_libero",
+   "revision": "6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "method": "Flow-SDE GRPO rollout collection (behavior = prepared start)",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "HuggingFaceVLA/smolvla_libero@6721902bc4d61e50a3bfdb11dfb4cb626f05d102",
+   "eval_suite": "LIBERO-Spatial (9 tasks, top-drawer excluded)",
+   "n_tasks": 9,
+   "n_starts": 9,
+   "start_definition": null,
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": 11,
+   "successes": 55,
+   "attempts": 72,
+   "success_rate": 0.7638888888888888,
+   "protocol": "init state 5, 8 rollouts per task, binary reward; 7/9 mixed groups; 981 of 1,202 decisions used; 4 optimizer steps; 97,451,872 trainable FP32 params, 460,172,544 frozen BF16; peak approx KL 0.045558503712527454",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "rl-experiments/smol-spatial-19451945/round-0.log",
+     "sha256": "9024054f45b0274f00bd3f2b6297900e06a1814c9c845b416762f06a9eb7cd38",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file cluster/rl-experiments/smol-spatial-19451945/round-0.log"
+    },
+    {
+     "artifact": "rl-experiments/smol-spatial-19451945/rounds/round-0/policy/log/run.log",
+     "sha256": "bef89194faa09db5dd173b79bdb2839a41814f50297ea2720aef80a2f495abfb",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file cluster/rl-experiments/smol-spatial-19451945/rounds/round-0/policy/log/run.log"
+    },
+    {
+     "artifact": "smol/job-19451945.log",
+     "sha256": "757374746f6f27bca0e48cf5041916222004a0a54e14bf5a71e00c836edfef34",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file smol/job-19451945.log"
+    }
+   ],
+   "job_ids": [
+    "19451945"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "training rollouts, not an evaluation"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "smol/grpo-training/round-1",
+   "model_family": "SmolVLA",
+   "model_id": null,
+   "revision": null,
+   "method": "Flow-SDE GRPO rollout collection (behavior = round-0 checkpoint-4)",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": null,
+   "eval_suite": "LIBERO-Spatial (9 tasks)",
+   "n_tasks": 9,
+   "n_starts": 9,
+   "start_definition": null,
+   "sampling_seeds": [
+    12
+   ],
+   "training_seed": 12,
+   "successes": 51,
+   "attempts": 72,
+   "success_rate": 0.7083333333333334,
+   "protocol": "init state 5, 8 rollouts per task; 7/9 mixed; 1,057 of 1,261 decisions used; 5 optimizer steps; peak approx KL 0.03692328237229958",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "rl-experiments/smol-spatial-19451945/round-1.log",
+     "sha256": null,
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file cluster/rl-experiments/smol-spatial-19451945/round-1.log"
+    },
+    {
+     "artifact": "rl-experiments/smol-spatial-19451945/rounds/rounds.jsonl",
+     "sha256": "77c6b10ef64675a43d2decfd7db7ad4b632f7cffe3bbd14256cebfa61a101280",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file cluster/rl-experiments/smol-spatial-19451945/rounds/rounds.jsonl"
+    }
+   ],
+   "job_ids": [
+    "19451945"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "training rollouts"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "ministral/grpo-training/grpo-5e-7",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "method": "Flow-SDE GRPO rollout collection (behavior = command+flow SFT), flow branch only scored",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "eval_suite": "LIBERO-Spatial (9 tasks)",
+   "n_tasks": 9,
+   "n_starts": 9,
+   "start_definition": null,
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": 11,
+   "successes": 26,
+   "attempts": 72,
+   "success_rate": 0.3611111111111111,
+   "protocol": "init state 5, 8 rollouts per task; 9/9 mixed; 1,556 decisions, 6 invalid commands, 1,550 used; 7 updates; 27,849,735 trainable of 3,876,939,783; peak approx KL 0.0002196 (summary)",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "min-flow/run-19465473/rollouts-episodes.json",
+     "sha256": "e1288ef737237061db7f906feaeeee27fde2653cea621359f7b42e20e601615f",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file min-flow/run-19465473/rollouts-episodes.json"
+    },
+    {
+     "artifact": "min-flow/run-19465473/update.log",
+     "sha256": null,
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file min-flow/run-19465473/update.log"
+    },
+    {
+     "artifact": "min-flow/result.json",
+     "sha256": "8a2f4cbfb973b0adb64b3030669a9e2f3e9645b367a0222acaaaa8d18eaf91ff",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file min-flow/result.json"
+    },
+    {
+     "artifact": "min-flow/job-19465473.log",
+     "sha256": "f17d044c1de6ef3ec6aecad83264c55f4367043e28eab06964a10289aae6c4e5",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file min-flow/job-19465473.log"
+    }
+   ],
+   "job_ids": [
+    "19465473"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "training rollouts",
+    "peak KL read from result.json summary, not recomputed from per-step logs"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "ministral/grpo-2e-6/seed11/spatial",
+   "model_family": "Ministral 3B (command planner + flow expert)",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "c1dcb4aeb3a058f0ecdebfc2bc101780514a547d (branch grpo-2e-6; evaluated file identity with this commit not checked)",
+   "method": "Flow-SDE GRPO, constant 2e-6, 2 epochs, 14 updates",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@c1dcb4aeb3a058f0ecdebfc2bc101780514a547d (branch grpo-2e-6; evaluated file identity with this commit not checked)",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": null,
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": 11,
+   "successes": 8,
+   "attempts": 20,
+   "success_rate": 0.4,
+   "protocol": "closed-loop LIBERO, 10 SDE denoising steps (sqrt_tau 0.4), 8 executed actions/decision, horizon 220, no feedback; states 0-1",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "min-spatial-2e-6/run-19479448/after-trajectories.tar.gz",
+     "sha256": "c7dc32b0fe7d61b536c544f0398ae344750b554a6733d516cee8b07e084fe529",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file min-spatial-2e-6/run-19479448/after-trajectories.tar.gz"
+    },
+    {
+     "artifact": "min-spatial-2e-6/result.json",
+     "sha256": null,
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file min-spatial-2e-6/result.json"
+    }
+   ],
+   "job_ids": [
+    "19479448"
+   ],
+   "hardware": "1x NVIDIA H200 (della)",
+   "runtime": null,
+   "known_limitations": [
+    "outside the ten-seed table",
+    "one seed only"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "ministral-early-toolcall/base/spatial",
+   "model_family": "Ministral 3B (VLM, tool-call interface)",
+   "model_id": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+   "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "method": "no fine-tuning",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "eval_suite": "LIBERO-Spatial (tool-call control)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 0,
+   "attempts": 10,
+   "success_rate": 0.0,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "denominator differs: base /10, fine-tuned /20",
+    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-early-toolcall/base/object",
+   "model_family": "Ministral 3B (VLM, tool-call interface)",
+   "model_id": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+   "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "method": "no fine-tuning",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "eval_suite": "LIBERO-Object (tool-call control)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 0,
+   "attempts": 10,
+   "success_rate": 0.0,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "denominator differs: base /10, fine-tuned /20",
+    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-early-toolcall/checkpoint-250/spatial",
+   "model_family": "Ministral 3B (VLM, tool-call interface)",
+   "model_id": "princeton-halo/ministral_3b_checkpoint_250",
+   "revision": "3ff19f9c8fccbabf9443dbf6805eca19eb6a8553 (current main; revision evaluated unknown)",
+   "method": "250 Neso-18K SFT updates",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral_3b_checkpoint_250@3ff19f9c8fccbabf9443dbf6805eca19eb6a8553 (current main; revision evaluated unknown)",
+   "eval_suite": "LIBERO-Spatial (tool-call control)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 6,
+   "attempts": 20,
+   "success_rate": 0.3,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "denominator differs: base /10, fine-tuned /20",
+    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-early-toolcall/checkpoint-250/object",
+   "model_family": "Ministral 3B (VLM, tool-call interface)",
+   "model_id": "princeton-halo/ministral_3b_checkpoint_250",
+   "revision": "3ff19f9c8fccbabf9443dbf6805eca19eb6a8553 (current main; revision evaluated unknown)",
+   "method": "250 Neso-18K SFT updates",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral_3b_checkpoint_250@3ff19f9c8fccbabf9443dbf6805eca19eb6a8553 (current main; revision evaluated unknown)",
+   "eval_suite": "LIBERO-Object (tool-call control)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 0,
+   "attempts": 20,
+   "success_rate": 0.0,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "denominator differs: base /10, fine-tuned /20",
+    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-early-toolcall/recovery-75/spatial",
+   "model_family": "Ministral 3B (VLM, tool-call interface)",
+   "model_id": "princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75",
+   "revision": "27222d0cd7ae7aece552d91ec1099fbf71f7fe10",
+   "method": "checkpoint-250 + 75 mixed OPD+SFT updates",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75@27222d0cd7ae7aece552d91ec1099fbf71f7fe10",
+   "eval_suite": "LIBERO-Spatial (tool-call control)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 1,
+   "attempts": 20,
+   "success_rate": 0.05,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "denominator differs: base /10, fine-tuned /20",
+    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-early-toolcall/recovery-75/object",
+   "model_family": "Ministral 3B (VLM, tool-call interface)",
+   "model_id": "princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75",
+   "revision": "27222d0cd7ae7aece552d91ec1099fbf71f7fe10",
+   "method": "checkpoint-250 + 75 mixed OPD+SFT updates",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75@27222d0cd7ae7aece552d91ec1099fbf71f7fe10",
+   "eval_suite": "LIBERO-Object (tool-call control)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 0,
+   "attempts": 20,
+   "success_rate": 0.0,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "denominator differs: base /10, fine-tuned /20",
+    "the only tool-call LIBERO records found are LIBERO-Goal (checkpoint-250 card: 4/10; recovery-75 card: 2/10)",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-general-capability/base",
+   "model_family": "Ministral 3B",
+   "model_id": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+   "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "method": "general-capability holdout",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "eval_suite": "fixed general holdout (composition unknown)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 159,
+   "attempts": 360,
+   "success_rate": 0.44166666666666665,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "composition of the 360-item 'fixed general holdout' is not documented anywhere found; no per-item records",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-general-capability/checkpoint-250",
+   "model_family": "Ministral 3B",
+   "model_id": "princeton-halo/ministral_3b_checkpoint_250",
+   "revision": "3ff19f9c8fccbabf9443dbf6805eca19eb6a8553",
+   "method": "general-capability holdout",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral_3b_checkpoint_250@3ff19f9c8fccbabf9443dbf6805eca19eb6a8553",
+   "eval_suite": "fixed general holdout (composition unknown)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 152,
+   "attempts": 360,
+   "success_rate": 0.4222222222222222,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "composition of the 360-item 'fixed general holdout' is not documented anywhere found; no per-item records",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-general-capability/recovery-75",
+   "model_family": "Ministral 3B",
+   "model_id": "princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75",
+   "revision": "27222d0cd7ae7aece552d91ec1099fbf71f7fe10",
+   "method": "general-capability holdout",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75@27222d0cd7ae7aece552d91ec1099fbf71f7fe10",
+   "eval_suite": "fixed general holdout (composition unknown)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 166,
+   "attempts": 360,
+   "success_rate": 0.46111111111111114,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "hf://princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75@27222d0c/README.md line 13 ('166/360 on the fixed general holdout')",
+     "sha256": "1d3eee182c9b7b2cefebf48c382af891f87c3733041488d2629625a7c831da47",
+     "location": "hub"
+    }
+   ],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "composition of the 360-item 'fixed general holdout' is not documented anywhere found; no per-item records",
+    "matches the model card's own statement; the card is the authors' summary, not a raw per-item record"
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-general-capability/joint-vla-sft",
+   "model_family": "Ministral 3B",
+   "model_id": null,
+   "revision": null,
+   "method": "general-capability holdout",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": null,
+   "eval_suite": "fixed general holdout (composition unknown)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": 7,
+   "attempts": 360,
+   "success_rate": 0.019444444444444445,
+   "protocol": null,
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [],
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "claim comes from the task brief, not from issue #153",
+    "composition of the 360-item 'fixed general holdout' is not documented anywhere found; no per-item records",
+    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found.",
+    "which checkpoint 'Joint VLA SFT' denotes is not identified"
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
+   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+  },
+  {
+   "id": "ministral-sft/stage1-flow-expert",
+   "model_family": "Ministral 3B + flow expert",
+   "model_id": null,
+   "revision": null,
+   "method": "flow-matching SFT of a 27,570,183-param expert over frozen recovery-75 backbone; 108,137 windows x 3 epochs, batch 32, 10,140 updates, LR 3e-4 warmup 100 cosine to 3e-5",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": null,
+   "eval_suite": "training on LIBERO-Object+Spatial train splits (801 demos: 411+390; val 85: 43+42)",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": null,
+   "successes": null,
+   "attempts": null,
+   "success_rate": null,
+   "protocol": "training record, no success metric",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "logs/ministral-r75-sft-19311855.log",
+     "sha256": "3bf6af6909c482a6e5fa7132371a506f4e1c7accc4976d4084766c5ce89af082",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file cluster/logs/ministral-r75-sft-19311855.log"
+    },
+    {
+     "artifact": "ministral-recipe-19451763/datasets.json",
+     "sha256": "41f6196d7b878373cc0b72b4276686b97622daeed27147e19784a577f6156eff",
+     "location": "team run directory on the training cluster (not uploaded)"
+    }
+   ],
+   "job_ids": [
+    "19311855"
+   ],
+   "hardware": "1x H200 (assumed from cluster; not checked in this log)",
+   "runtime": null,
+   "known_limitations": [
+    "expert snapshot is local (runs/sft-snapshots/ministral3-3b-r75-19311855); separate Hub repo ministral-3-3b-libero-flow-expert not compared"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "ministral-sft/stage2-command-flow",
+   "model_family": "Ministral 3B command planner + flow expert",
+   "model_id": "princeton-halo/ministral-3-3b-libero-command-flow-sft",
+   "revision": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "method": "full-weight FP32 SFT, 3,876,939,783 params, 914 updates, seed 42, 29,222 windows (25,938 demo + 533 retry + 2,751 primitive), 892 val windows from 76 demos",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/ministral-3-3b-libero-command-flow-sft@7b41c0e866176d0df245a91318ef44ebb39aa79a",
+   "eval_suite": "training on LIBERO-Object+Spatial",
+   "n_tasks": null,
+   "n_starts": null,
+   "start_definition": null,
+   "sampling_seeds": null,
+   "training_seed": 42,
+   "successes": null,
+   "attempts": null,
+   "success_rate": null,
+   "protocol": "training record, no success metric",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "rl-experiments/command-p0-19451763/train.log",
+     "sha256": "6667b376a1e9a3e5d9e735dccb41e9b10fd973808831e36343758151427ed5d4",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file cluster/rl-experiments/command-p0-19451763/train.log"
+    },
+    {
+     "artifact": "ministral-recipe-19451763.zip",
+     "sha256": "856fe59d348ac7caf63e66318f09a080648ee9c426dda630b8bce484d25beee0",
+     "location": "hub dataset princeton-halo/halo-robotics-evidence@33aabfb85e390f48f793aee36dd903fb169072ba, file ministral-recipe-19451763.zip"
+    }
+   ],
+   "job_ids": [
+    "19451763"
+   ],
+   "hardware": "1x NVIDIA H200 (per #153)",
+   "runtime": null,
+   "known_limitations": [
+    "seed 42 only in trainer-settings.json (derived), not in the raw log",
+    "the issue's SHA-256 prefix 439153ddf61c is command.patch's, not the zip's"
+   ],
+   "verification_status": "VERIFIED"
+  },
+  {
+   "id": "gem4/spatial-grpo-hub/sft-expert-8000",
+   "model_id": "princeton-halo/libero-flow-expert-sft-checkpoints",
+   "revision": "19f57dd9 (gemma-4-sft/expert-8000)",
+   "method": "flow-expert SFT over the frozen GEM-4-FT-libero-object release",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/libero-flow-expert-sft-checkpoints@19f57dd9:gemma-4-sft/expert-8000",
+   "successes": 67,
+   "success_rate": 0.1675,
+   "raw_evidence": [
+    {
+     "artifact": "princeton-halo/gem4-vla-libero-spatial-grpo@9729a83a/evaluation.json",
+     "sha256": null,
+     "location": "hub (private)"
+    }
+   ],
+   "model_family": "GEM-4-VLA (Gemma 4 E2B backbone)",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 40,
+   "start_definition": "init states 2, 7, 12 and 17 of each of 10 tasks",
+   "sampling_seeds": [
+    96510,
+    96511,
+    96512,
+    96513,
+    96514,
+    96515,
+    96516,
+    96517,
+    96518,
+    96519
+   ],
+   "training_seed": null,
+   "attempts": 400,
+   "protocol": "closed-loop LIBERO-Spatial, 8 executed actions per decision, prompt cap 64 tokens through halo-gem4-prompt-max-len.patch (in no branch); differs from the #153 protocol",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "only the Hub card's evaluation.json; no training record, job ids, code commit or episode stores",
+    "evaluated at prompt length 64 while the release and its SFT expert were trained at 20",
+    "baseline 16.75% vs 35/50 on Spatial for the earlier flow expert under another protocol: unexplained",
+    "both 95% bootstrap intervals on the gain include zero",
+    "every Gemma weight frozen; only the ~26.8M-parameter added flow expert trained"
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+  },
+  {
+   "id": "gem4/spatial-grpo-hub/grpo-selected",
+   "model_id": "princeton-halo/gem4-vla-libero-spatial-grpo",
+   "revision": "9729a83a68325392e475779e4bff672dd421e0a1",
+   "method": "Flow-SDE GRPO of the added flow expert on LIBERO-Spatial (recipe not recorded)",
+   "training_checkpoint": "princeton-halo/libero-flow-expert-sft-checkpoints@19f57dd9:gemma-4-sft/expert-8000",
+   "evaluation_checkpoint": "princeton-halo/gem4-vla-libero-spatial-grpo@9729a83a",
+   "successes": 73,
+   "success_rate": 0.1825,
+   "paired_vs_baseline": {
+    "gains": 27,
+    "losses": 21
+   },
+   "raw_evidence": [
+    {
+     "artifact": "princeton-halo/gem4-vla-libero-spatial-grpo@9729a83a/evaluation.json",
+     "sha256": null,
+     "location": "hub (private)"
+    }
+   ],
+   "model_family": "GEM-4-VLA (Gemma 4 E2B backbone)",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 40,
+   "start_definition": "init states 2, 7, 12 and 17 of each of 10 tasks",
+   "sampling_seeds": [
+    96510,
+    96511,
+    96512,
+    96513,
+    96514,
+    96515,
+    96516,
+    96517,
+    96518,
+    96519
+   ],
+   "training_seed": null,
+   "attempts": 400,
+   "protocol": "closed-loop LIBERO-Spatial, 8 executed actions per decision, prompt cap 64 tokens through halo-gem4-prompt-max-len.patch (in no branch); differs from the #153 protocol",
+   "training_config": null,
+   "evaluation_command": null,
+   "source_commit": null,
+   "job_ids": [],
+   "hardware": null,
+   "runtime": null,
+   "known_limitations": [
+    "only the Hub card's evaluation.json; no training record, job ids, code commit or episode stores",
+    "evaluated at prompt length 64 while the release and its SFT expert were trained at 20",
+    "baseline 16.75% vs 35/50 on Spatial for the earlier flow expert under another protocol: unexplained",
+    "both 95% bootstrap intervals on the gain include zero",
+    "every Gemma weight frozen; only the ~26.8M-parameter added flow expert trained"
+   ],
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+  },
+  {
+   "id": "gem4/release/native-libero/object",
+   "model_id": "takaki99/GEM-4-FT-libero-object",
+   "revision": "2514a287",
+   "method": "upstream release, regression head, no Halo training",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "takaki99/GEM-4-FT-libero-object@2514a287",
+   "successes": 47,
+   "success_rate": 0.94,
+   "protocol": "closed-loop native LIBERO, deterministic regression head, native horizons",
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "PR #81 / job 19227081",
+     "sha256": null,
+     "location": "team repo PR"
+    }
+   ],
+   "job_ids": [
+    "19227081"
+   ],
+   "known_limitations": [
+    "release trained on LIBERO-Object; Spatial is out of its training suite"
+   ],
+   "model_family": "GEM-4-VLA (Gemma 4 E2B backbone)",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 50,
+   "start_definition": "init states 0-4 of each of 10 tasks",
+   "sampling_seeds": [
+    0
+   ],
+   "training_seed": null,
+   "attempts": 50,
+   "training_config": null,
+   "evaluation_command": null,
+   "hardware": "1x NVIDIA H200 (della, Princeton)",
+   "runtime": null,
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+  },
+  {
+   "id": "gem4/flow-expert-sft/object",
+   "model_id": "princeton-halo/gem4-vla-libero-flow-expert",
+   "revision": "0780b94b",
+   "method": "flow-matching SFT of an added 26,783,751-parameter expert over the frozen release (job 19233644)",
+   "training_checkpoint": "takaki99/GEM-4-FT-libero-object@2514a287",
+   "evaluation_checkpoint": "princeton-halo/gem4-vla-libero-flow-expert@0780b94b",
+   "successes": 39,
+   "success_rate": 0.78,
+   "protocol": "closed-loop LIBERO 0.1.0, deterministic zero schedule, 10 Euler steps, 1 executed action per decision, seed 0",
+   "source_commit": "fcd1a0ff",
+   "raw_evidence": [
+    {
+     "artifact": "eval job 19237485; model card",
+     "sha256": null,
+     "location": "team archive / hub (private)"
+    }
+   ],
+   "job_ids": [
+    "19233644",
+    "19237485"
+   ],
+   "known_limitations": [
+    "in-distribution: training tasks",
+    "one deterministic seed"
+   ],
+   "model_family": "GEM-4-VLA (Gemma 4 E2B backbone)",
+   "eval_suite": "LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 50,
+   "start_definition": "init states 0-4 of each of 10 tasks",
+   "sampling_seeds": [
+    0
+   ],
+   "training_seed": null,
+   "attempts": 50,
+   "training_config": null,
+   "evaluation_command": null,
+   "hardware": "1x NVIDIA H200 (della, Princeton)",
+   "runtime": null,
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+  },
+  {
+   "id": "gem4/release/native-libero/spatial",
+   "model_id": "takaki99/GEM-4-FT-libero-object",
+   "revision": "2514a287",
+   "method": "upstream release, regression head, no Halo training",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "takaki99/GEM-4-FT-libero-object@2514a287",
+   "successes": 0,
+   "success_rate": 0.0,
+   "protocol": "closed-loop native LIBERO, deterministic regression head, native horizons",
+   "source_commit": null,
+   "raw_evidence": [
+    {
+     "artifact": "PR #81 / job 19227081",
+     "sha256": null,
+     "location": "team repo PR"
+    }
+   ],
+   "job_ids": [
+    "19227081"
+   ],
+   "known_limitations": [
+    "release trained on LIBERO-Object; Spatial is out of its training suite"
+   ],
+   "model_family": "GEM-4-VLA (Gemma 4 E2B backbone)",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 50,
+   "start_definition": "init states 0-4 of each of 10 tasks",
+   "sampling_seeds": [
+    0
+   ],
+   "training_seed": null,
+   "attempts": 50,
+   "training_config": null,
+   "evaluation_command": null,
+   "hardware": "1x NVIDIA H200 (della, Princeton)",
+   "runtime": null,
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+  },
+  {
+   "id": "gem4/flow-expert-sft/spatial",
+   "model_id": "princeton-halo/gem4-vla-libero-flow-expert",
+   "revision": "0780b94b",
+   "method": "flow-matching SFT of an added 26,783,751-parameter expert over the frozen release (job 19233644)",
+   "training_checkpoint": "takaki99/GEM-4-FT-libero-object@2514a287",
+   "evaluation_checkpoint": "princeton-halo/gem4-vla-libero-flow-expert@0780b94b",
+   "successes": 35,
+   "success_rate": 0.7,
+   "protocol": "closed-loop LIBERO 0.1.0, deterministic zero schedule, 10 Euler steps, 1 executed action per decision, seed 0",
+   "source_commit": "fcd1a0ff",
+   "raw_evidence": [
+    {
+     "artifact": "eval job 19237485; model card",
+     "sha256": null,
+     "location": "team archive / hub (private)"
+    }
+   ],
+   "job_ids": [
+    "19233644",
+    "19237485"
+   ],
+   "known_limitations": [
+    "in-distribution: training tasks",
+    "one deterministic seed"
+   ],
+   "model_family": "GEM-4-VLA (Gemma 4 E2B backbone)",
+   "eval_suite": "LIBERO-Spatial",
+   "n_tasks": 10,
+   "n_starts": 50,
+   "start_definition": "init states 0-4 of each of 10 tasks",
+   "sampling_seeds": [
+    0
+   ],
+   "training_seed": null,
+   "attempts": 50,
+   "training_config": null,
+   "evaluation_command": null,
+   "hardware": "1x NVIDIA H200 (della, Princeton)",
+   "runtime": null,
+   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+  }
+ ]
+}
