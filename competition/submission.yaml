@@ -7,7 +7,7 @@
 # are. Section 7 also says which submission is judged.
 #
 # You submit by pushing your final code, with this file filled in, to your public fork before the cutoff,
-# Dec 10, 11:59 PM CET. Pull requests are not submissions, and nothing replies when you push. The judges
+# Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC). Pull requests are not submissions, and nothing replies when you push. The judges
 # rerun and measure your submission after the cutoff.
 #
 # Nothing checks this file before then. Keep to the fields below and to the type of each value: a key this
@@ -23,7 +23,7 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "ft-mistral"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
@@ -31,20 +31,21 @@ track: ""
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Training Ministral 3B for robot manipulation"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "We trained Ministral on Neso demonstrations and then mixed robotics supervision with on-policy distillation from the original instruction model. Recovery-75 initializes the downstream robot policy."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
 # and the submitted commit is your submission.
-base_commit: ""
+base_commit: "12fac07e14228bdd873c2dd06283f4f0325bb36f"
 
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
 # ------------------------------------------------------------------------------------------------------------
-# We run this from a clean checkout on the public Halo image, on a single node, and compare with what you
+# We run this from a clean checkout on the public Halo image of the release base_commit is on (1.3.0 before the
+# branch moved to 1.3.1, 1.3.1 after), on a single node, and compare with what you
 # report in section 3. Apart from retraining and evaluating a model, the whole rerun has 30 minutes. In that
 # time your command runs at least twice on the base commit and twice on yours, so keep it to a few minutes.
 # The same command runs on the base commit, so use only scripts and config keys that exist there: Halo refuses
@@ -56,8 +57,8 @@ base_commit: ""
 run:
   command: ""       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
-  gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  gpus: 2           # GPUs it needs, 1 to 8, on one node
+  hardware: "H100"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
   minutes: null     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
@@ -73,7 +74,7 @@ result:
   baseline: null    # headline number WITHOUT your change (base commit, or the base model)
   value: null       # the same WITH it
   repeats: null     # how many times you measured each side. At least 3.
-  seed: null
+  seed: 42
   conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
@@ -104,11 +105,13 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "competition/neso/neso_opd_recipe.yaml"            # path of the Halo config you trained with
+  command: 'bash competition/neso/run_neso_recovery.sh "${HALO_DATA_ROOT:?}/neso-recovery"'
   dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
+  dataset_code: "competition/neso/run_neso_recovery.sh"      # path of the code that generated it
+  generated_with:
+    - "local: princeton-halo/ministral_3b_checkpoint_250 (student at the start of on-policy sampling)"
+    - "local: mistralai/Ministral-3-3B-Instruct-2512-BF16 (frozen teacher)"
   eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
@@ -149,17 +152,25 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+builds_on:
+  - "https://arxiv.org/html/2612.02557v1#A3.SS4"
+  - "https://huggingface.co/datasets/molinx-ai/Neso-18K"
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: ["competition/neso/retention.json"]
+agents: [{name: "Codex", model: "GPT-6"}]
+notes: "Draft for the two stages that initialize the VLA. SFT used one H100 to update 50 and two through update 250. Each of the next 75 updates mixed 12 general prompts with four unused trajectories. The loss weights were 0.75 for reverse KL and 0.25 for SFT. The original mixed run was configured for 500 updates. The replay stops at 75."
+limitations: "The general evaluation scored 159/360 for the base model, 152/360 after SFT and 166/360 at Recovery-75. We compared checkpoints on this same sample, so the recovery score is descriptive. The downstream robotics evaluation is pending integration."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra:
+  model: "mistralai/Ministral-3-3B-Instruct-2512-BF16"
+  model_revision: "ef287ce8b4b5f858eaf679e9d6402265beb8624f"
+  neso_sft_recipe: "competition/neso/neso_sft_recipe.yaml"
+  neso_data_revision: "68c367810eb45a50b61722440dd9f293f9b1e8f2"
+  neso_sft_checkpoint: "https://huggingface.co/princeton-halo/ministral_3b_checkpoint_250/tree/3ff19f9c8fccbabf9443dbf6805eca19eb6a8553"
+  recovery_checkpoint: "https://huggingface.co/princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75/tree/27222d0cd7ae7aece552d91ec1099fbf71f7fe10"

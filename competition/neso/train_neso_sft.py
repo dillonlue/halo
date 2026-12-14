@@ -110,6 +110,22 @@ def latest_complete_checkpoint(output, world):
     return None
 
 
+class StopAtUpdate(TrainerCallback):
+    """Save a selected checkpoint without shortening the scheduler or the training dataset."""
+
+    def __init__(self, step):
+        self.step = step
+
+    def on_train_begin(self, args, state, control, **kwargs):
+        if not state.global_step < self.step <= state.max_steps:
+            raise ValueError(f"Stop update must be after {state.global_step} and at most {state.max_steps}")
+
+    def on_step_end(self, args, state, control, **kwargs):
+        if state.global_step == self.step:
+            control.should_save = True
+            control.should_training_stop = True
+
+
 class UpdateReceipt(TrainerCallback):
     def __init__(self, output, model, deadline=None):
         self.output = output
@@ -175,7 +191,7 @@ class UpdateReceipt(TrainerCallback):
         )
 
 
-def train(dataset_path, output, smoke, runtime_max_wall_seconds=None, migrate_checkpoint=None):
+def train(dataset_path, output, smoke, runtime_max_wall_seconds=None, migrate_checkpoint=None, stop_at=None):
     deadline = None if runtime_max_wall_seconds is None else time.monotonic() + runtime_max_wall_seconds
     world = int(os.environ.get("WORLD_SIZE", "1"))
     if GLOBAL_BATCH % world:
@@ -216,6 +232,9 @@ def train(dataset_path, output, smoke, runtime_max_wall_seconds=None, migrate_ch
         **recipe["sft"],
     )
     updates = UpdateReceipt(output, model, deadline)
+    callbacks = [updates]
+    if stop_at is not None:
+        callbacks.append(StopAtUpdate(stop_at))
     trainer = trainer_class(
         model=model,
         args=args,
@@ -223,7 +242,7 @@ def train(dataset_path, output, smoke, runtime_max_wall_seconds=None, migrate_ch
         data_collator=collator,
         processing_class=processor,
         parallelism_config=ParallelismConfig(**recipe["parallelism"]),
-        callbacks=[updates],
+        callbacks=callbacks,
         **migration_kwargs,
     )
     if not trainer.model_accepts_loss_kwargs:
@@ -234,7 +253,7 @@ def train(dataset_path, output, smoke, runtime_max_wall_seconds=None, migrate_ch
             raise FileNotFoundError(f"Missing single-GPU optimizer state in {migrate_checkpoint}")
         resume = str(migrate_checkpoint)
     result = trainer.train(resume_from_checkpoint=resume)
-    complete = result.global_step == trainer.state.max_steps
+    complete = result.global_step == (stop_at if stop_at is not None else trainer.state.max_steps)
     if not complete and not updates.stopped_at_deadline:
         raise RuntimeError("Training exited before its configured final step")
     if trainer.is_world_process_zero():
@@ -261,8 +280,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("dataset", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--smoke", action="store_true")
+    stop = parser.add_mutually_exclusive_group()
+    stop.add_argument("--smoke", action="store_true")
+    stop.add_argument("--stop-at", type=int, help="Save and stop at this absolute optimizer update")
     parser.add_argument("--runtime-max-wall-seconds", type=int)
     parser.add_argument("--migrate-checkpoint", type=Path)
     args = parser.parse_args()
-    train(args.dataset, args.output, args.smoke, args.runtime_max_wall_seconds, args.migrate_checkpoint)
+    train(args.dataset, args.output, args.smoke, args.runtime_max_wall_seconds, args.migrate_checkpoint, args.stop_at)

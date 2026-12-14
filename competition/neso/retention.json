@@ -1,0 +1,216 @@
+{
+  "examples_per_benchmark": 30,
+  "total_examples": 360,
+  "cohort_sha256": "570ec217580c15685f773cea64c077c95d6a2c4965b1d2bb9d6e3bea928e02af",
+  "evaluator_sha256": "18ec8c8ddb638293b8fd148e6df026f347b86c22ff1955cb02f31752f4462c09",
+  "generation": {
+    "temperature": 0.0,
+    "seed": 42,
+    "max_tokens": 1024
+  },
+  "runtime_versions": {
+    "vllm": "0.32.0",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.19.0",
+    "ifbench": "0.2.0",
+    "math-verify": "0.8.0",
+    "pythainlp": "5.1.2"
+  },
+  "image_digest": "sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db",
+  "metrics": {
+    "ifeval": "strict prompt-level IFEval verifier",
+    "ifbench": "loose prompt-level IFBench verifier",
+    "multi_if": "strict official Multi-IF verifiers with all available turns passing",
+    "mmlu_redux_2": "greedy option letter using corrected label when supplied",
+    "mmlu_pro": "greedy option letter",
+    "triviaqa_unfiltered_validation": "normalized short-answer exact match against aliases",
+    "simpleqa": "normalized short-answer exact match proxy",
+    "math_500": "final answer symbolic equivalence",
+    "gsm8k_main": "final answer numerical equivalence",
+    "svamp": "final answer numerical equivalence",
+    "aime_2026": "final answer numerical equivalence",
+    "bfcl_v4_non_live": "native tool names and arguments with BFCL answer alternatives, local proxy"
+  },
+  "checkpoints": {
+    "base": {
+      "correct": 159,
+      "by_benchmark": {
+        "ifeval": 14,
+        "ifbench": 11,
+        "multi_if": 5,
+        "mmlu_redux_2": 15,
+        "mmlu_pro": 10,
+        "triviaqa_unfiltered_validation": 13,
+        "simpleqa": 0,
+        "math_500": 17,
+        "gsm8k_main": 23,
+        "svamp": 28,
+        "aime_2026": 0,
+        "bfcl_v4_non_live": 23
+      },
+      "report_sha256": "64a92bdb4e1b7e871c18ab8921b3a60a071dc05656b63e1cd1278a2fb900a3c7"
+    },
+    "sft-250": {
+      "correct": 152,
+      "by_benchmark": {
+        "ifeval": 19,
+        "ifbench": 10,
+        "multi_if": 7,
+        "mmlu_redux_2": 12,
+        "mmlu_pro": 13,
+        "triviaqa_unfiltered_validation": 11,
+        "simpleqa": 0,
+        "math_500": 12,
+        "gsm8k_main": 25,
+        "svamp": 27,
+        "aime_2026": 0,
+        "bfcl_v4_non_live": 16
+      },
+      "report_sha256": "e3a743e6e848579e81a539f6f60cc16d71bb4c54038c537d33c6d220b9135ce0"
+    },
+    "mixed-25": {
+      "correct": 154,
+      "by_benchmark": {
+        "ifeval": 15,
+        "ifbench": 8,
+        "multi_if": 4,
+        "mmlu_redux_2": 13,
+        "mmlu_pro": 11,
+        "triviaqa_unfiltered_validation": 13,
+        "simpleqa": 0,
+        "math_500": 16,
+        "gsm8k_main": 26,
+        "svamp": 28,
+        "aime_2026": 0,
+        "bfcl_v4_non_live": 20
+      },
+      "report_sha256": "9982f61f74c2f15d296c51b944901b91d9c02ed7c28a694bd0a6928433ee9e32"
+    },
+    "mixed-50": {
+      "correct": 158,
+      "by_benchmark": {
+        "ifeval": 15,
+        "ifbench": 8,
+        "multi_if": 6,
+        "mmlu_redux_2": 14,
+        "mmlu_pro": 11,
+        "triviaqa_unfiltered_validation": 13,
+        "simpleqa": 0,
+        "math_500": 16,
+        "gsm8k_main": 25,
+        "svamp": 28,
+        "aime_2026": 0,
+        "bfcl_v4_non_live": 22
+      },
+      "report_sha256": "2e247c8b86bb022e3e6f46ebe882c7a3446d30b07cd08cd2cb0e2b7ec507459d"
+    },
+    "mixed-75": {
+      "correct": 166,
+      "by_benchmark": {
+        "ifeval": 18,
+        "ifbench": 8,
+        "multi_if": 7,
+        "mmlu_redux_2": 14,
+        "mmlu_pro": 12,
+        "triviaqa_unfiltered_validation": 15,
+        "simpleqa": 0,
+        "math_500": 14,
+        "gsm8k_main": 26,
+        "svamp": 28,
+        "aime_2026": 1,
+        "bfcl_v4_non_live": 23
+      },
+      "report_sha256": "e04a56089b77b2d91b6428bc545c41f06d4940f8ea0f1d27158b78ea84a695e7"
+    },
+    "mixed-100": {
+      "correct": 161,
+      "by_benchmark": {
+        "ifeval": 16,
+        "ifbench": 10,
+        "multi_if": 8,
+        "mmlu_redux_2": 11,
+        "mmlu_pro": 11,
+        "triviaqa_unfiltered_validation": 15,
+        "simpleqa": 0,
+        "math_500": 15,
+        "gsm8k_main": 25,
+        "svamp": 28,
+        "aime_2026": 0,
+        "bfcl_v4_non_live": 22
+      },
+      "report_sha256": "086b6b659e1d3bde2c0e0ff9f5fa47d427e177d7a68b3b8e12d9c1e4ebf3ed8d"
+    },
+    "mixed-125": {
+      "correct": 154,
+      "by_benchmark": {
+        "ifeval": 15,
+        "ifbench": 7,
+        "multi_if": 4,
+        "mmlu_redux_2": 13,
+        "mmlu_pro": 12,
+        "triviaqa_unfiltered_validation": 14,
+        "simpleqa": 0,
+        "math_500": 15,
+        "gsm8k_main": 25,
+        "svamp": 28,
+        "aime_2026": 0,
+        "bfcl_v4_non_live": 21
+      },
+      "report_sha256": "09dd7e05a0b828b47e19b7a7b0eb4c0dd50648a71cbb275ce2ddd0a240d9ed0b"
+    },
+    "mixed-150": {
+      "correct": 145,
+      "by_benchmark": {
+        "ifeval": 15,
+        "ifbench": 8,
+        "multi_if": 4,
+        "mmlu_redux_2": 11,
+        "mmlu_pro": 7,
+        "triviaqa_unfiltered_validation": 12,
+        "simpleqa": 0,
+        "math_500": 15,
+        "gsm8k_main": 23,
+        "svamp": 28,
+        "aime_2026": 0,
+        "bfcl_v4_non_live": 22
+      },
+      "report_sha256": "d5fcdb727571e1d9bfb57f33b3d377e1af4eff95731f33e5aeb08f38e8d48425"
+    },
+    "mixed-175": {
+      "correct": 158,
+      "by_benchmark": {
+        "ifeval": 14,
+        "ifbench": 10,
+        "multi_if": 6,
+        "mmlu_redux_2": 14,
+        "mmlu_pro": 11,
+        "triviaqa_unfiltered_validation": 14,
+        "simpleqa": 0,
+        "math_500": 16,
+        "gsm8k_main": 24,
+        "svamp": 28,
+        "aime_2026": 0,
+        "bfcl_v4_non_live": 21
+      },
+      "report_sha256": "f53021676c7756c091fe04e538132a75d5b673ae77931887b6d6f66fa43a92c1"
+    },
+    "mixed-200": {
+      "correct": 157,
+      "by_benchmark": {
+        "ifeval": 13,
+        "ifbench": 9,
+        "multi_if": 5,
+        "mmlu_redux_2": 14,
+        "mmlu_pro": 11,
+        "triviaqa_unfiltered_validation": 14,
+        "simpleqa": 0,
+        "math_500": 16,
+        "gsm8k_main": 24,
+        "svamp": 28,
+        "aime_2026": 1,
+        "bfcl_v4_non_live": 22
+      },
+      "report_sha256": "da29425ff53f2fc836e7260367a001afa5ff4d5ce50f5495db566123fea1f31c"
+    }
+  }
+}

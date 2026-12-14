@@ -1,11 +1,13 @@
 """Restore a one-GPU Neso AdamW checkpoint into Halo's two-GPU FSDP2 optimizer."""
 
+import argparse
 import json
 from pathlib import Path
 
 import torch
 from torch.distributed.tensor import DTensor
 from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+from transformers.trainer import safe_globals
 
 from halo.checkpoint.parallel.sidecars import restore_lr_scheduler
 from halo.trainers.sft import DistributedSFTTrainer
@@ -68,3 +70,21 @@ class MigratingSFTTrainer(DistributedSFTTrainer):
             f"Restored all {len(optimizer.state)} AdamW states at update {step} on rank {self.args.process_index}",
             flush=True,
         )
+
+
+def prepare_rank_rng(checkpoint):
+    """Give both FSDP ranks the single-GPU random state, with one CUDA RNG state per device."""
+    with safe_globals():
+        state = torch.load(checkpoint / "rng_state.pth", weights_only=True, map_location="cpu")
+    if len(state["cuda"]) != 1:
+        raise ValueError("Migration requires the RNG state from a single visible GPU")
+    state["cuda"] = [state["cuda"][0].clone() for _ in range(2)]
+    for rank in range(2):
+        with (checkpoint / f"rng_state_{rank}.pth").open("xb") as output:
+            torch.save(state, output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkpoint", type=Path)
+    prepare_rank_rng(parser.parse_args().checkpoint)

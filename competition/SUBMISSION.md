@@ -1,45 +1,38 @@
-# Submission
-
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
+# Training Ministral 3B for robot manipulation
 
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: `ft-mistral`
+- Model: `mistralai/Ministral-3-3B-Instruct-2512-BF16`
+- Team lead: @dillonlue
+- Public branch and partner tracks: pending team integration
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We fine-tuned Ministral on Neso robot demonstrations. Halo applies the supervised loss to the assistant's reasoning and tool calls while the model sees images and tool results as context. After update 250, we added on-policy distillation to recover general skills. The original instruction model scored the student's own responses to 12 general prompts per update. Each update also used four previously unseen Neso demonstrations. We averaged losses within each group and weighted reverse KL by 0.75 and robotics SFT by 0.25.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+On the same general questions, the original model answered 159/360 correctly, SFT-250 answered 152/360 and [Recovery-75](https://huggingface.co/princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75/tree/27222d0cd7ae7aece552d91ec1099fbf71f7fe10) answered 166/360. We used Recovery-75 to initialize the VLA. The [checkpoint results](neso/retention.json) include the later declines. The team's final robot success rates and evaluation command still need to be integrated.
 
 ## How to reproduce
 
+To rebuild both training stages, expose two H100s in the Halo Hopper image for the recorded base commit. Set `HALO_DATA_ROOT` to writable scratch with space for the dataset and checkpoints. The run creates a new directory.
+
 ```bash
-# the one command from run.command in submission.yaml
+bash competition/neso/run_neso_recovery.sh "${HALO_DATA_ROOT:?}/neso-recovery"
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+The launcher switches from one GPU to two at SFT update 50. It preserves the original 500-update distillation schedule and stops at update 75. The handoff is `mixed/checkpoint-75` under the run directory.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+We used [Neso's training recipe](https://arxiv.org/html/2612.02557v1#A3.SS4) and [Neso-18K](https://huggingface.co/datasets/molinx-ai/Neso-18K). The [prompt preparation script](neso/prepare_neso_opd_general.py) pins the instruction, knowledge, math and tool-use sources.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+We compared checkpoints on the same sample, so the general scores describe this run. The [general evaluator](neso/eval_neso_general.py) uses local proxies for SimpleQA and BFCL. The downstream policy needs a separate robotics evaluation.
 
 ## Acknowledgment
 
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
-
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @dillonlue, 2026-12-13
