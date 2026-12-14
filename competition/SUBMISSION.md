@@ -47,7 +47,7 @@ On Argo, this check gave 6/40 for SFT and 7/40 for GRPO. The original seed mappi
 
 ## Limits
 
-The saved experts support evaluation. The exact intermediate GRPO parent and online training rollouts are unavailable for retraining. The ten seeds reuse the same starts and one trained checkpoint. These evaluations do not establish generalization to new tasks. Since several settings changed together, they cannot isolate the effect of prompt length.
+The saved experts support evaluation. [Training materials](https://huggingface.co/datasets/princeton-halo/gem4-spatial-grpo-training-artifacts) include the selected round’s parent expert and its 80 original rollouts. The ten seeds reuse the same starts and one trained checkpoint. These evaluations do not establish generalization to new tasks. Since several settings changed together, they cannot isolate the effect of prompt length.
 
 ## Acknowledgment
 

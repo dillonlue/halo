@@ -159,7 +159,37 @@ echo "$parent"
 
 ### Selected round in isolation
 
-The [selected round's recipe](results/evidence/gem4/selected-recipe.yaml) and [training record](results/evidence/gem4/selected-training.json) describe round 2. The round collected 80 rollouts with seed 93102, retained 36 and performed 14 optimizer updates at a learning rate of 8 × 10⁻⁷. Its immediate parent is an intermediate checkpoint. The saved experts are sufficient for the evaluations above. We recovered the round 2 launch settings but could not recover the intermediate parent weights or the exact online training store. The public SFT expert is an earlier checkpoint.
+The [selected round's recipe](results/evidence/gem4/selected-recipe.yaml) and [training record](results/evidence/gem4/selected-training.json) describe round 2. The round collected 80 rollouts with seed 93102, retained 36 and performed 14 optimizer updates at a learning rate of 8 × 10⁻⁷. The [public training artifacts](https://huggingface.co/datasets/princeton-halo/gem4-spatial-grpo-training-artifacts/tree/0ab3c12c68316c1748a6ca798acdc59c46282141) contain the exact parent expert and the original rollout stores from both search rounds. Round 1 had 8 successes and 28 retained episodes. Round 2 had 12 successes. Each archive includes images, tensors and trajectory records for all 80 episodes. We verified the archive checksums and the parent weight hash. The earlier warm-up rounds are described by the schedule above. The training command below assumes a new working directory so it cannot mix two collections.
+
+```bash
+set -euo pipefail
+python - <<'CHECK'
+import hashlib, shutil
+from pathlib import Path
+from huggingface_hub import snapshot_download
+root = Path("/tmp/gem4-round2")
+root.mkdir(exist_ok=False)
+source = Path(snapshot_download("princeton-halo/gem4-spatial-grpo-training-artifacts", repo_type="dataset", revision="0ab3c12c68316c1748a6ca798acdc59c46282141",
+                                allow_patterns=["round-01/policy/checkpoint-6/*", "round-02.tar.gz"]))
+parent = root / "parent"
+shutil.copytree(source / "round-01/policy/checkpoint-6", parent)
+with (parent / "flow_heads.safetensors").open("rb") as weights:
+    assert hashlib.file_digest(weights, "sha256").hexdigest() == "e5d9fc0aba977f64e64bef7ac35f2a9806df67c0f483ac9da423d62d04419d49"
+import tarfile
+archive = source / "round-02.tar.gz"
+with archive.open("rb") as f:
+    assert hashlib.file_digest(f, "sha256").hexdigest() == "0670f62df30bddc5b7fd794b852d676a624e969650076d1df0a45db3794b902d"
+with tarfile.open(archive, "r:gz") as tar:
+    tar.extractall(root, filter="data")
+(root / "round-02" / "rollouts").rename(root / "rollouts")
+assert len(list((root / "rollouts" / "trajectories").glob("*.json"))) == 80
+CHECK
+torchrun --standalone --nproc_per_node=1 scripts/training/robot_policy_rl.py competition/results/evidence/gem4/selected-recipe.yaml --model_name_or_path=/tmp/gem4-round2/parent --rollout_store=/tmp/gem4-round2/rollouts --policy_version=2 --output_dir=/tmp/gem4-round2/policy
+```
+
+### Collecting fresh trajectories instead
+
+For an independent collection, use only the parent checkpoint from the preceding block. Start with empty rollout and policy directories.
 
 These commands document how to collect the 80 training episodes and run the update. They require the round 1 parent under `/tmp/gem4-round2/parent` with the SHA-256 in the training record. Each task uses starts 26 and 27, with four samples per start. The paths are portable equivalents of the training paths. A fresh collection can produce different trajectories.
 

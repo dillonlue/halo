@@ -236,6 +236,15 @@
    "source_file": "train.csv",
    "must_be_public_for_submission": true,
    "competition_card": true
+  },
+  {
+   "repo": "princeton-halo/gem4-spatial-grpo-training-artifacts",
+   "revision": "0ab3c12c68316c1748a6ca798acdc59c46282141",
+   "visibility": "public",
+   "used_for": "Gemma search round 1 checkpoint 6, the parent for the selected round and the original 80 training rollouts from search round 2",
+   "source_file": "round-01/policy/checkpoint-6/flow_heads.safetensors",
+   "must_be_public_for_submission": true,
+   "competition_card": true
   }
  ]
 }
