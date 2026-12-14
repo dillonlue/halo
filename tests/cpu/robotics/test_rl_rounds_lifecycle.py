@@ -65,6 +65,7 @@ from tests.common.smolvla_policy import CharacterTokenizer, release_dtype, save_
 from tests.common.tiny_models import word_level_tokenizer
 from tests.common.tiny_vlm_backbones import (
     MOVE_TO,
+    build_forced_span_loader,
     command_span_ids,
     force_command_span,
     save_tiny_command_flow_expert,
@@ -494,15 +495,21 @@ def ministral_flow_store(tmp_path_factory) -> tuple[Path, Path]:
 
 @pytest.fixture(scope="module")
 def ministral_command_flow_store(tmp_path_factory) -> tuple[Path, dict[str, Path]]:
-    """A tiny Ministral 3 command flow expert and the grouped rollouts it recorded on a frozen cohort, every span cut
-    at two tokens, by the rollout_feedback mode each store was collected under."""
+    """A tiny Ministral 3 command flow expert and the grouped rollouts it recorded on a frozen cohort, its spans forced
+    to a valid command so every decision holds both a command and a flow unit, by the rollout_feedback mode each store
+    was collected under."""
     root = tmp_path_factory.mktemp("ministral-command-flow")
     expert = save_tiny_command_flow_expert(root, "mistral3")
     stores = {mode: root / f"rollouts-{mode}" for mode in get_args(RobotRolloutFeedback)}
-    with LIBERO_FAKE.running() as url:
+    with pytest.MonkeyPatch.context() as patch, LIBERO_FAKE.running() as url:
+        patch.setattr(
+            COLLECT,
+            "load_libero_command_flow_expert",
+            build_forced_span_loader(COLLECT.load_libero_command_flow_expert),
+        )
         _freeze(url, root / "sde.json", "sqrt_tau")
         flags = ["--policy", "command_flow_expert", "--model", str(expert), "--cohort", str(root / "sde.json")]
-        flags += ["--seed", "1", "--group-size", "2", "--command-max-tokens", "2", "--sim-endpoints", url]
+        flags += ["--seed", "1", "--group-size", "2", "--sim-endpoints", url]
         for mode, store in stores.items():
             with contextlib.redirect_stdout(io.StringIO()):
                 assert COLLECT.main([*flags, "--device", "cpu", "--feedback", mode, "--store", str(store)]) == 0

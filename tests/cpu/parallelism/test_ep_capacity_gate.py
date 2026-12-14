@@ -284,6 +284,7 @@ _ROWS_PER_EXAMPLE: dict[str, int] = {
     # KTO's KL completion is a separate forward, distillation runs separate models, offline GRPO expands one row per
     # completion, embedding losses call the model per text column.
     "ClassificationTrainer": 1,
+    "ContinuousPolicyTrainer": 1,
     "DistributedAsyncEnvironmentalGRPOTrainer": 1,
     "DistributedTeacherDistillationTrainer": 1,
     "DistributedOnlineGRPOTrainer": 1,
@@ -292,6 +293,7 @@ _ROWS_PER_EXAMPLE: dict[str, int] = {
     "DistributedSFTTrainer": 1,
     "DistributedSelfDistillationTrainer": 1,
     "EmbeddingTrainer": 1,
+    "ImageEnvironmentalGRPOTrainer": 1,
     "OfflineGRPOTrainer": 1,
 }
 

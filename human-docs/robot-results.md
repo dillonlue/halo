@@ -66,7 +66,7 @@ python scripts/robocasa/rl_rounds.py --config examples/rl/libero/smolvla-grpo.ya
 | Mixed on-policy distillation and robotics SFT, 75 updates | `bash competition/neso/run_neso_recovery.sh <scratch dir>` (`competition/neso/neso_opd_recipe.yaml`) |
 | Flow expert over the frozen backbone (job 19311855) | `examples/sft/libero/ministral3-3b-libero-flow.yaml`, model set to recovery-75 |
 | Command and action SFT (job 19451763) | `examples/sft/libero/ministral3-3b-command-flow-retries-primitives.yaml` |
-| Flow-only GRPO (job 19465473) | `competition/recipes/ministral3-3b-command-flow-grpo.yaml` on the training cohort, collection seed 11 |
+| Flow-only GRPO (job 19465473) | `examples/rl/libero/ministral3-3b-command-flow-grpo.yaml` on the training cohort, collection seed 11 |
 | General evaluation of stages 1 and 2 | `competition/neso/eval_neso_general.py`, results in `competition/neso/retention.json` |
 
 The command SFT reads the demonstration store, the subgoal report and the primitive store that

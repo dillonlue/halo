@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import get_args
 
+from halo.checkpoint.config_export import finalize_exported_config
 from halo.configs.robotics import RobotTrainableScope
 from halo.robotics.rl.policy_bindings import resolve_flow_loading, resolve_rl_binding
 from halo.robotics.rl.trainable_scope import apply_fp32_to_scope
@@ -36,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     policy, loaded = resolve_flow_loading(binding).load(args.model, device="cpu")
     cast = apply_fp32_to_scope(policy, args.trainable_scope)
     policy.save_pretrained(args.out)
+    finalize_exported_config(policy.config, str(args.out), source=str(loaded))
     dtypes: dict[str, int] = {}
     for parameter in policy.parameters():
         name = str(parameter.dtype).removeprefix("torch.")
