@@ -236,11 +236,11 @@
   },
   {
    "name": "princeton-halo/gem4-vla-libero-spatial-grpo/evaluation.json",
-   "description": "GEM-4 Spatial GRPO evaluation summary (reported)",
+   "description": "GEM-4 Spatial GRPO evaluation summary",
    "experiments": "gem4/spatial-grpo-hub/*",
-   "sha256": null,
-   "storage": "hf://princeton-halo/gem4-vla-libero-spatial-grpo@9729a83a68325392e475779e4bff672dd421e0a1/evaluation.json",
-   "access": "private"
+   "sha256": "709cb2b580c0ecb6271b2b0d5bd1fbd30e122362227b91288dd5cdf7dc474be5",
+   "storage": "hf://princeton-halo/gem4-vla-libero-spatial-grpo@686dc917b308b3f05794a619580e03ce1a0502f3/evaluation.json",
+   "access": "public"
   }
  ]
 }

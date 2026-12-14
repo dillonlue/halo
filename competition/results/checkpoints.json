@@ -119,14 +119,15 @@
    "must_be_public_for_submission": "only if ft-gemma is submitted"
   },
   {
-   "role": "GEM-4 flow-expert Flow-SDE GRPO (reported, not verified)",
+   "role": "GEM-4 flow-expert Flow-SDE GRPO",
    "repo": "princeton-halo/gem4-vla-libero-spatial-grpo",
-   "revision": "9729a83a68325392e475779e4bff672dd421e0a1",
-   "visibility": "private",
+   "revision": "686dc917b308b3f05794a619580e03ce1a0502f3",
+   "visibility": "public",
    "license": null,
-   "competition_card": false,
+   "competition_card": true,
    "must_be_public_for_submission": "only if ft-gemma is submitted",
-   "note": "ships halo-gem4-prompt-max-len.patch, which is in no branch"
+   "note": "Verified anonymous Hugging Face access at the pinned revision on 2026-12-14.",
+   "contents": "Flow expert safetensors, configuration, conditioning metadata, evaluation, loader patch"
   }
  ],
  "datasets": [

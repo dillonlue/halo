@@ -1,0 +1,66 @@
+--- a/packages/halo-libero/src/halo_libero/backend.py
++++ b/packages/halo-libero/src/halo_libero/backend.py
+@@ -5,8 +5,9 @@
+
+ # The proprio LIBERO's policies read: eef position (world frame), eef quaternion (xyzw), finger joints, arm joints.
+ DEFAULT_STATE_KEYS = ("robot0_eef_pos", "robot0_eef_quat", "robot0_gripper_qpos", "robot0_joint_pos")
+-# OpenVLA's four evaluation budgets and LeRobot's budget for LIBERO-90, whose longest training demo is 373 steps.
+-SUITE_HORIZONS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300, "libero_10": 520, "libero_90": 400}
++# Policy steps after the settle steps, as OpenVLA's run_libero_eval.py sets them: each suite's longest training
++# demonstration (193, 254, 270 and 505 steps) plus a margin. LIBERO itself records no per-task budget.
++SUITE_HORIZONS = {"libero_spatial": 220, "libero_object": 280, "libero_goal": 300, "libero_10": 520}
+ LIBERO_SUITES = tuple(SUITE_HORIZONS)
+ LIBERO_SERVER = ServerBackend(
+     name="halo-libero", scene_splits=LIBERO_SUITES, default_state_keys=DEFAULT_STATE_KEYS, serves_replay=True
+--- a/packages/halo-libero/src/halo_libero/libero_simulator.py
++++ b/packages/halo-libero/src/halo_libero/libero_simulator.py
+@@ -264,9 +264,6 @@
+         every other build and reset in the server."""
+         for _ in range(_RESET_ATTEMPTS):
+             try:
+-                if self._suite == "libero_90":
+-                    # Each hard reset appends the BDDL property samplers again. Duplicates consume extra placement draws.
+-                    self.env.env.object_property_initializers.clear()
+                 self.env.env.reset()
+                 return
+             except RandomizationError:
+@@ -414,12 +411,38 @@
+         return self._observation(raw)
+
+     def privileged(self) -> dict[str, Any]:
++        return self._on_thread(self._privileged)
++
++    def _privileged(self) -> dict[str, Any]:
++        env = self.env.env
++        goals = env.parsed_problem["goal_state"]
++        pick_place = None
++        if (
++            self._instruction.startswith("pick up ")
++            and " and place " in self._instruction
++            and len(goals) == 1
++            and len(goals[0]) == 3
++            and goals[0][0].lower() in {"in", "on"}
++        ):
++            _, name, _ = goals[0]
++            if name in env.objects_dict:
++                target = env.objects_dict[name]
++                pick_place = {
++                    "name": name,
++                    "position": np.asarray(self._raw_obs[f"{name}_pos"], dtype=np.float64).tolist(),
++                    "grasped": bool(env._check_grasp(env.robots[0].gripper, target)),
++                }
+         objects = {
+             key: np.asarray(value, dtype=np.float64).ravel().tolist()
+             for key, value in self._raw_obs.items()
+             if not key.startswith("robot0_") and not key.endswith("_image") and key != "object-state"
+         }
+-        return {"privileged": True, "step_index": self._step_index, "objects": objects}
++        return {
++            "privileged": True,
++            "step_index": self._step_index,
++            "objects": objects,
++            "pick_place": pick_place,
++        }
+
+     def finish_episode(self) -> str | None:
+         request, frames = self._request, self._video_frames

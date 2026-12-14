@@ -31,10 +31,10 @@ track: "ft-gemma"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "GEM-4-VLA flow-expert post-training for LIBERO-Spatial"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "A Halo pipeline for action-expert SFT, online Flow-SDE GRPO, and paired simulator evaluation with a frozen GEM-4-VLA backbone."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -55,10 +55,10 @@ base_commit: "19b15ed5fb61303c3bf473e01f29a8006e519ac5"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "python -m competition.results.evaluate_gemma --model princeton-halo/gem4-vla-libero-spatial-grpo --seed 96510 --sim-env /tmp/halo-gem4-original --out /tmp/halo-gem4-grpo-96510"       # ONE command that reproduces your result
+  config: "competition/results/evidence/gem4/cohort-libero_spatial-02.json"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  hardware: "H100"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
   minutes: null     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
@@ -69,22 +69,34 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "LIBERO-Spatial task success"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "percent"
+  baseline: 16.75    # headline number WITHOUT your change (base commit, or the base model)
+  value: 18.25       # the same WITH it
+  repeats: 10     # how many times you measured each side. At least 3.
+  seed: 93102
+  conditions: "Paired 8k action-expert SFT and selected GRPO. 400 rollouts per checkpoint: all 10 tasks, four shared simulator states per task, 10 held-out policy seeds (96510–96519). Both checkpoints used a 64-token task prompt cap and executed 8 actions per decision. Result seed is the selected GRPO round collection seed."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:
+    - {label: "Policy seed 96510", baseline: 10, value: 15}
+    - {label: "Policy seed 96511", baseline: 25, value: 17.5}
+    - {label: "Policy seed 96512", baseline: 25, value: 17.5}
+    - {label: "Policy seed 96513", baseline: 15, value: 12.5}
+    - {label: "Policy seed 96514", baseline: 17.5, value: 25}
+    - {label: "Policy seed 96515", baseline: 12.5, value: 25}
+    - {label: "Policy seed 96516", baseline: 15, value: 20}
+    - {label: "Policy seed 96517", baseline: 12.5, value: 12.5}
+    - {label: "Policy seed 96518", baseline: 15, value: 20}
+    - {label: "Policy seed 96519", baseline: 20, value: 17.5}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
 # ------------------------------------------------------------------------------------------------------------
+    - {label: "Stock 20-token Spatial, percent", baseline: 26.5, value: 23.0}
+    - {label: "Stock 20-token Object, percent", baseline: 83.0, value: 80.0}
 optimization:
   # One of: data-processing | tokenization | sft-step-time | async-rl | weight-sync | other
   # A reference row gives it (README, "Measuring an optimization").
@@ -103,15 +115,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "https://huggingface.co/princeton-halo/gem4-vla-libero-spatial-grpo/tree/686dc917b308b3f05794a619580e03ce1a0502f3"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  recipe: "competition/results/evidence/gem4/selected-recipe.yaml"            # path of the Halo config you trained with
+  command: "torchrun --standalone --nproc_per_node=1 scripts/training/robot_policy_rl.py competition/results/evidence/gem4/selected-recipe.yaml --model_name_or_path=/tmp/gem4-round2/parent --rollout_store=/tmp/gem4-round2/rollouts --policy_version=2 --output_dir=/tmp/gem4-round2/policy"           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/lerobot/libero_spatial_image, https://huggingface.co/datasets/lerobot/libero_object_image, https://huggingface.co/datasets/princeton-halo/libero-object-spatial-splits-halo"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "scripts/before_training/ingest_libero_demonstrations.py, scripts/robocasa/build_cohort.py, scripts/robocasa/collect_rollouts.py"      # path of the code that generated it
+  generated_with: ["local: GEM-4-VLA Spatial round 1 action expert (parent SHA-256 e5d9fc0aba977f64e64bef7ac35f2a9806df67c0f483ac9da423d62d04419d49)"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "python -m competition.results.evaluate_gemma --model princeton-halo/gem4-vla-libero-spatial-grpo --seed 96510 --sim-env /tmp/halo-gem4-original --out /tmp/halo-gem4-grpo-96510"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "competition/results/evidence/gem4/cohort-libero_spatial-02.json"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -139,7 +151,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -149,17 +161,17 @@ final_review: false
 #   3. Upload the archive to a Hugging Face repository, public by your final submission, and list its
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
-trajectories: ["https://huggingface.co/datasets/princeton-halo/halo-flow-sde-trajectories"]
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+trajectories: []
+builds_on: ["https://huggingface.co/takaki99/GEM-4-FT-libero-object/tree/2514a287c0d46bef65b86c6b3559294b7bdde310"]       # anyone else's published work you reused. You only get credit for what you add on top.
+writeup: "https://huggingface.co/spaces/princeton-halo/halo-robotics-writeup"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: ["competition/results/"]       # paths with logs, traces or profiles
 agents: [{"name": "Claude Code", "model": "claude-opus-5-5"}, {"name": "Codex", "model": "gpt-6.2-astra, gpt-6.3-astra"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+notes: "67/400 SFT and 73/400 GRPO. Evaluation evidence is under competition/results/evidence/gem4. The evaluator prepares the original simulator in a separate environment, checks its source hashes, and loads the same 64-token metadata with both experts. For SFT pass --model princeton-halo/libero-flow-expert-sft-checkpoints and a fresh output path. Selected round 2 used 14 optimizer updates. Recount all saved scores with python competition/results/recount_gemma.py. A separate 20-token evaluation uses the stock cohorts (starts 0 and 1, seeds 11, 23, 31, 41, 53, 61, 71, 83, 97, 109, 200 episodes per checkpoint per suite). Spatial 53/200 to 46/200 and Object 166/200 to 160/200. See competition/REPRODUCE.md. These are separate protocols."           # free form: anything else the judges should know
+limitations: "Observed difference +1.5 pp (95% policy-seed bootstrap interval -2.5 to +5.25 pp), conditional on the 40 evaluated simulator states. One trained checkpoint; generalization beyond the evaluated Spatial tasks was outside the scope of this result. Fresh evaluation uses an isolated Python 3.11 simulator and the supervised checkpoint. The training data links cover SFT. Round 2 used online rollouts. The exact intermediate parent and those training rollouts were not recovered. The training command documents the recorded launch with portable paths. The stock simulator cannot serve those frozen starts. The separate 20-token check also changed the sampler, seeds and starts."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

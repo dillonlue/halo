@@ -1,0 +1,24 @@
+{
+  "round": 2,
+  "parent_sha256": "e5d9fc0aba977f64e64bef7ac35f2a9806df67c0f483ac9da423d62d04419d49",
+  "config": {
+    "learning_rate": 8e-07,
+    "num_train_epochs": 2,
+    "gradient_accumulation_steps": 16,
+    "target_kl": 0.05
+  },
+  "training_rollouts": {
+    "rollouts": 80,
+    "successes": 12,
+    "retained_rollouts": 36,
+    "retained_successes": 12,
+    "retained_failures": 24
+  },
+  "optimizer_steps": 14,
+  "max_approx_kl": 0.00104,
+  "max_clip_fraction": 0.00375,
+  "collection_seed": 93102,
+  "checkpoint_sha256": "1996c32aff121c5eec22862dbc2f2b98f7b03109bc6975e2bf236dc2dfc7641e",
+  "gpu": "NVIDIA H100 80GB HBM3, 81559 MiB",
+  "worker_seconds": 1409.7895789146423
+}

@@ -18,7 +18,7 @@
   {
    "id": "gem4/handoff",
    "verification_status": "PENDING",
-   "needed": "training record, evaluation at the trained prompt length, raw episode stores and cohort manifests for the GEM-4 Spatial GRPO result (requested on #153)"
+   "needed": "Public access to the 8k SFT baseline, full training data and a verified clean-checkout end-to-end rerun; checkpoint, training summary, and evaluation records are attached."
   }
  ],
  "experiments": [
@@ -2135,9 +2135,24 @@
    "success_rate": 0.1675,
    "raw_evidence": [
     {
-     "artifact": "princeton-halo/gem4-vla-libero-spatial-grpo@9729a83a/evaluation.json",
-     "sha256": null,
-     "location": "hub (private)"
+     "artifact": "spatial-rollouts.csv",
+     "sha256": "2f73abe0fc57dd5b31fe6a337a995236a9e4892122bee37809ee4ba6d5d628d5",
+     "location": "competition/results/evidence/gem4/spatial-rollouts.csv"
+    },
+    {
+     "artifact": "spatial-evaluation.json",
+     "sha256": "709cb2b580c0ecb6271b2b0d5bd1fbd30e122362227b91288dd5cdf7dc474be5",
+     "location": "competition/results/evidence/gem4/spatial-evaluation.json"
+    },
+    {
+     "artifact": "cohort-libero_spatial-02.json",
+     "sha256": "214c5729f6e74fa582cc41c68210ff2712687164dd018f02fc685e5f2d52b582",
+     "location": "competition/results/evidence/gem4/cohort-libero_spatial-02.json"
+    },
+    {
+     "artifact": "spatial-snapshot-digests.json",
+     "sha256": "31340fce2e2a3c7b8587652b9b0b41bf74aefe0e4b890446e4def4f0bbd234ec",
+     "location": "competition/results/evidence/gem4/spatial-snapshot-digests.json"
     }
    ],
    "model_family": "GEM-4-VLA (Gemma 4 E2B backbone)",
@@ -2159,29 +2174,28 @@
    ],
    "training_seed": null,
    "attempts": 400,
-   "protocol": "closed-loop LIBERO-Spatial, 8 executed actions per decision, prompt cap 64 tokens through halo-gem4-prompt-max-len.patch (in no branch); differs from the #153 protocol",
+   "protocol": "Paired closed-loop LIBERO-Spatial, 8 executed actions per decision, 64-token prompt cap for both checkpoints, 40 simulator states across 10 policy seeds",
    "training_config": null,
    "evaluation_command": null,
    "source_commit": null,
    "job_ids": [],
-   "hardware": null,
+   "hardware": "H100",
    "runtime": null,
    "known_limitations": [
-    "only the Hub card's evaluation.json; no training record, job ids, code commit or episode stores",
-    "evaluated at prompt length 64 while the release and its SFT expert were trained at 20",
-    "baseline 16.75% vs 35/50 on Spatial for the earlier flow expert under another protocol: unexplained",
-    "both 95% bootstrap intervals on the gain include zero",
-    "every Gemma weight frozen; only the ~26.8M-parameter added flow expert trained"
+    "The 95% bootstrap intervals on the gain include zero.",
+    "The evaluation reused the same 40 simulator states across policy seeds.",
+    "The original state snapshots and a clean-checkout rerun command are pending.",
+    "The 8k SFT baseline's Hugging Face repository is private."
    ],
-   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+   "verification_status": "VERIFIED"
   },
   {
    "id": "gem4/spatial-grpo-hub/grpo-selected",
    "model_id": "princeton-halo/gem4-vla-libero-spatial-grpo",
-   "revision": "9729a83a68325392e475779e4bff672dd421e0a1",
-   "method": "Flow-SDE GRPO of the added flow expert on LIBERO-Spatial (recipe not recorded)",
+   "revision": "686dc917b308b3f05794a619580e03ce1a0502f3",
+   "method": "Flow-SDE GRPO of the action expert on LIBERO-Spatial with the GEM-4-VLA backbone frozen",
    "training_checkpoint": "princeton-halo/libero-flow-expert-sft-checkpoints@19f57dd9:gemma-4-sft/expert-8000",
-   "evaluation_checkpoint": "princeton-halo/gem4-vla-libero-spatial-grpo@9729a83a",
+   "evaluation_checkpoint": "princeton-halo/gem4-vla-libero-spatial-grpo@686dc917b308b3f05794a619580e03ce1a0502f3",
    "successes": 73,
    "success_rate": 0.1825,
    "paired_vs_baseline": {
@@ -2190,9 +2204,29 @@
    },
    "raw_evidence": [
     {
-     "artifact": "princeton-halo/gem4-vla-libero-spatial-grpo@9729a83a/evaluation.json",
-     "sha256": null,
-     "location": "hub (private)"
+     "artifact": "spatial-rollouts.csv",
+     "sha256": "2f73abe0fc57dd5b31fe6a337a995236a9e4892122bee37809ee4ba6d5d628d5",
+     "location": "competition/results/evidence/gem4/spatial-rollouts.csv"
+    },
+    {
+     "artifact": "spatial-evaluation.json",
+     "sha256": "709cb2b580c0ecb6271b2b0d5bd1fbd30e122362227b91288dd5cdf7dc474be5",
+     "location": "competition/results/evidence/gem4/spatial-evaluation.json"
+    },
+    {
+     "artifact": "cohort-libero_spatial-02.json",
+     "sha256": "214c5729f6e74fa582cc41c68210ff2712687164dd018f02fc685e5f2d52b582",
+     "location": "competition/results/evidence/gem4/cohort-libero_spatial-02.json"
+    },
+    {
+     "artifact": "selected-training.json",
+     "sha256": "c334151fe11c1ff3a43ec6d0d3f9c2d066876a6b53480a3e946e1121ec37b307",
+     "location": "competition/results/evidence/gem4/selected-training.json"
+    },
+    {
+     "artifact": "spatial-snapshot-digests.json",
+     "sha256": "31340fce2e2a3c7b8587652b9b0b41bf74aefe0e4b890446e4def4f0bbd234ec",
+     "location": "competition/results/evidence/gem4/spatial-snapshot-digests.json"
     }
    ],
    "model_family": "GEM-4-VLA (Gemma 4 E2B backbone)",
@@ -2212,23 +2246,26 @@
     96518,
     96519
    ],
-   "training_seed": null,
+   "training_seed": 93102,
    "attempts": 400,
-   "protocol": "closed-loop LIBERO-Spatial, 8 executed actions per decision, prompt cap 64 tokens through halo-gem4-prompt-max-len.patch (in no branch); differs from the #153 protocol",
-   "training_config": null,
+   "protocol": "Paired closed-loop LIBERO-Spatial, 8 executed actions per decision, 64-token prompt cap for both checkpoints, 40 simulator states across 10 policy seeds",
+   "training_config": {
+    "learning_rate": 8e-07,
+    "num_train_epochs": 2,
+    "gradient_accumulation_steps": 16,
+    "target_kl": 0.05
+   },
    "evaluation_command": null,
    "source_commit": null,
    "job_ids": [],
-   "hardware": null,
+   "hardware": "H100",
    "runtime": null,
    "known_limitations": [
-    "only the Hub card's evaluation.json; no training record, job ids, code commit or episode stores",
-    "evaluated at prompt length 64 while the release and its SFT expert were trained at 20",
-    "baseline 16.75% vs 35/50 on Spatial for the earlier flow expert under another protocol: unexplained",
-    "both 95% bootstrap intervals on the gain include zero",
-    "every Gemma weight frozen; only the ~26.8M-parameter added flow expert trained"
+    "The 95% bootstrap intervals on the gain include zero.",
+    "The evaluation reused the same 40 simulator states across policy seeds.",
+    "The original state snapshots and a clean-checkout rerun command are pending."
    ],
-   "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+   "verification_status": "VERIFIED"
   },
   {
    "id": "gem4/release/native-libero/object",

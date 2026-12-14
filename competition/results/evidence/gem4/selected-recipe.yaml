@@ -1,0 +1,32 @@
+action_expert: flow_expert
+advantage_estimator: group
+bf16: false
+bf16_optimizer: false
+clip_epsilon_high: 0.28
+clip_epsilon_low: 0.2
+dataloader_num_workers: 0
+dataloader_pin_memory: false
+distribution: flow_sde
+drop_tied_groups: true
+environment: libero
+gradient_accumulation_steps: 16
+kl_coef: 0.0
+learning_rate: 8.0e-07
+logging_first_step: true
+logging_steps: 1
+logprob_level: transition
+loss_reduction: decision
+lr_scheduler_type: constant
+model_name_or_path: /path/to/libero-sft-gem4-flow/expert
+num_train_epochs: 2
+old_log_prob_source: behavior
+output_dir: checkpoints/gem4-libero-flow-feedback-grpo
+per_device_train_batch_size: 8
+policy: gem4
+report_to: none
+reward_weights:
+  task_success: 1.0
+rollout_store: /path/to/libero/rollouts/round-0
+save_strategy: 'no'
+target_kl: 0.05
+trainable_scope: action_expert

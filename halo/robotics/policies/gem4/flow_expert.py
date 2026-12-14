@@ -185,6 +185,7 @@ def _record(
     return {
         "format": CONDITIONING_FORMAT,
         **adapter.to_json_dict(),
+        **({"prompt_max_len": adapter.prompt_max_len} if hasattr(backbone, "prompt_max_len_override") else {}),
         "release": dict(release),
         "backbone_dtype": str(backbone.dtype).removeprefix("torch."),
         "backbone_attn_implementation": {
@@ -226,6 +227,12 @@ def load_gem4_flow_expert(
     statistics, the tokenizer or the backbone's dtype or attention differ from the record's, and when the saved weights
     are not exactly the rebuilt policy's outside the backbone."""
     record = read_flow_expert_record(directory, CONDITIONING_FORMAT)
+    if "prompt_max_len" in record:
+        limit = record["prompt_max_len"]
+        if type(limit) is not int or limit < 1:
+            raise ValueError(f"Invalid prompt_max_len in {directory}: {limit!r}")
+        backbone.prompt_max_len_override = limit
+        backbone.config.prompt_max_len = limit
     adapter = Gem4ConditioningAdapter(
         backbone.config,
         tokenizer,

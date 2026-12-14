@@ -611,6 +611,33 @@ def test_a_saved_expert_reloads_over_its_release_with_the_same_velocities_and_de
     assert torch.equal(rescored, trace.log_densities)
 
 
+def test_saved_prompt_cap_is_explicit_and_validated(tmp_path):
+    trained, identity = _trained(), _release_identity(tmp_path)
+    saved = save_gem4_flow_expert(trained, tmp_path / "expert", release=identity)
+    record = saved / "conditioning.json"
+    settings = json.loads(record.read_text())
+    assert "prompt_max_len" not in settings
+
+    def reload_at(limit):
+        record.write_text(json.dumps({**settings, "prompt_max_len": limit}))
+        return load_gem4_flow_expert(
+            saved,
+            tiny_gem4_flow_policy(seed=0).backbone,
+            word_level_tokenizer(PROMPT_WORDS),
+            TINY_LIBERO_RELEASE,
+            identity,
+        )
+
+    for limit in (True, 0, -1, 3.5, "64", None):
+        with pytest.raises(ValueError, match="prompt_max_len"):
+            reload_at(limit)
+    loaded = reload_at(64)
+    assert loaded.adapter.prompt_max_len == loaded.backbone.config.prompt_max_len == 64
+    loaded.backbone.requires_grad_(False)
+    copy = save_gem4_flow_expert(loaded, tmp_path / "copy", release=identity)
+    assert json.loads((copy / "conditioning.json").read_text())["prompt_max_len"] == 64
+
+
 def test_an_expert_loads_over_its_own_release_tokenizer_and_weights_only(tmp_path):
     """Another release file, another row or statistics, another tokenizer and another backbone dtype or attention are
     refused by the record's key; an expert file holding a key the expert lacks is refused by name; and a policy whose

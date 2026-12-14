@@ -1,0 +1,178 @@
+{
+  "suite": "libero_spatial",
+  "policy_seeds": [
+    96510,
+    96511,
+    96512,
+    96513,
+    96514,
+    96515,
+    96516,
+    96517,
+    96518,
+    96519
+  ],
+  "distinct_initial_states_per_task": 4,
+  "paired_overnight_minus_sft": {
+    "sft_successes": 67,
+    "selected_successes": 73,
+    "sft_only": 21,
+    "selected_only": 27,
+    "rollouts_per_checkpoint": 400,
+    "percentage_point_change": 1.5,
+    "paired_stratified_bootstrap_95_ci_pp": [
+      -2.0,
+      5.25
+    ],
+    "by_task": {
+      "pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate": {
+        "sft_successes": 7,
+        "selected_successes": 3,
+        "sft_only": 6,
+        "selected_only": 2
+      },
+      "pick_up_the_black_bowl_from_table_center_and_place_it_on_the_plate": {
+        "sft_successes": 8,
+        "selected_successes": 8,
+        "sft_only": 4,
+        "selected_only": 4
+      },
+      "pick_up_the_black_bowl_in_the_top_drawer_of_the_wooden_cabinet_and_place_it_on_the_plate": {
+        "sft_successes": 8,
+        "selected_successes": 10,
+        "sft_only": 1,
+        "selected_only": 3
+      },
+      "pick_up_the_black_bowl_next_to_the_cookie_box_and_place_it_on_the_plate": {
+        "sft_successes": 16,
+        "selected_successes": 17,
+        "sft_only": 2,
+        "selected_only": 3
+      },
+      "pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate": {
+        "sft_successes": 1,
+        "selected_successes": 3,
+        "sft_only": 0,
+        "selected_only": 2
+      },
+      "pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate": {
+        "sft_successes": 0,
+        "selected_successes": 0,
+        "sft_only": 0,
+        "selected_only": 0
+      },
+      "pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate": {
+        "sft_successes": 16,
+        "selected_successes": 17,
+        "sft_only": 5,
+        "selected_only": 6
+      },
+      "pick_up_the_black_bowl_on_the_ramekin_and_place_it_on_the_plate": {
+        "sft_successes": 2,
+        "selected_successes": 3,
+        "sft_only": 1,
+        "selected_only": 2
+      },
+      "pick_up_the_black_bowl_on_the_stove_and_place_it_on_the_plate": {
+        "sft_successes": 3,
+        "selected_successes": 3,
+        "sft_only": 1,
+        "selected_only": 1
+      },
+      "pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate": {
+        "sft_successes": 6,
+        "selected_successes": 9,
+        "sft_only": 1,
+        "selected_only": 4
+      }
+    }
+  },
+  "by_policy_seed": [
+    {
+      "policy_seed": 96510,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 4,
+      "rl_successes": 6,
+      "percentage_point_change": 5.0
+    },
+    {
+      "policy_seed": 96511,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 10,
+      "rl_successes": 7,
+      "percentage_point_change": -7.5
+    },
+    {
+      "policy_seed": 96512,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 10,
+      "rl_successes": 7,
+      "percentage_point_change": -7.5
+    },
+    {
+      "policy_seed": 96513,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 6,
+      "rl_successes": 5,
+      "percentage_point_change": -2.5
+    },
+    {
+      "policy_seed": 96514,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 7,
+      "rl_successes": 10,
+      "percentage_point_change": 7.5
+    },
+    {
+      "policy_seed": 96515,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 5,
+      "rl_successes": 10,
+      "percentage_point_change": 12.5
+    },
+    {
+      "policy_seed": 96516,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 6,
+      "rl_successes": 8,
+      "percentage_point_change": 5.0
+    },
+    {
+      "policy_seed": 96517,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 5,
+      "rl_successes": 5,
+      "percentage_point_change": 0.0
+    },
+    {
+      "policy_seed": 96518,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 6,
+      "rl_successes": 8,
+      "percentage_point_change": 5.0
+    },
+    {
+      "policy_seed": 96519,
+      "rollouts_per_checkpoint": 40,
+      "sft_successes": 8,
+      "rl_successes": 7,
+      "percentage_point_change": -2.5
+    }
+  ],
+  "seed_bootstrap_95_ci_pp_conditional_on_initial_states": [
+    -2.5,
+    5.25
+  ],
+  "initial_state_indices": [
+    2,
+    7,
+    12,
+    17
+  ],
+  "checkpoint_sha256": {
+    "sft": "1426241e0bafbb26b1bb0660d2ef2056ca8bfa756e4305a417af110cafb66568",
+    "grpo": "1996c32aff121c5eec22862dbc2f2b98f7b03109bc6975e2bf236dc2dfc7641e"
+  },
+  "actions_per_decision": 8,
+  "prompt_max_len": 64
+}
