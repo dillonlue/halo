@@ -15,53 +15,45 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-Halo trained language models only. It now post-trains robot policies whose actions are continuous: a native LIBERO
-simulator server (`packages/halo-libero`), a SmolVLA port checked against LeRobot, Flow-SDE sampling that gives every
-denoising transition a Gaussian density, and a clipped group-relative update of the action expert
-(`halo/robotics/`, `halo/trainers/continuous_policy/`). We trained SmolVLA's LIBERO release for one round: 72
-rollouts on nine LIBERO-Spatial tasks, one binary reward each, and four updates of the action expert and its
-projections, with the backbone frozen.
+SmolVLA already controls a robot. We tested whether binary task feedback could improve its action expert while keeping the vision-language backbone frozen. We added a LIBERO simulator and continuous-action policies to Halo. Flow-SDE records each denoising transition so GRPO can compare policies on the same rollout. One round used 72 rollouts from nine Spatial tasks and four updates to the expert and its projections.
 
 ## Result
 
-LIBERO-Spatial task success went from 132 to 141 successful episodes out of 200. Each policy ran one closed-loop
-episode per start and seed, on 20 starts (init states 0 and 1 of the ten tasks) times ten policy sampling seeds, on
-one H200. On the eight seeds added
-after checkpoint selection it went from 107 to 111. LIBERO-Object, which received no RL, went from 179 to 180 out of
-200. On held-out init states 2 to 4 it went from 22 to 23 out of 30 with seed 11 and stayed at 22 with seed 23.
+| Successful episodes | Before GRPO | After GRPO |
+|---|---:|---:|
+| Spatial | 132/200 | 141/200 |
+| Object, no RL on this suite | 179/200 | 180/200 |
+| Spatial, eight later seeds | 107/160 | 111/160 |
+| Spatial, held-out starts 2–4, seed 11 | 22/30 | 23/30 |
+| Spatial, held-out starts 2–4, seed 23 | 22/30 | 22/30 |
+
+The main comparison uses all ten tasks per suite, starts 0 and 1 and ten paired policy seeds. Each decision uses ten denoising steps and executes up to eight actions. The seeds vary action noise across the same starts.
 
 ## How to reproduce
 
+From the checkout root, score one seed on both suites with NVIDIA EGL available.
+
 ```bash
-python scripts/robocasa/evaluate_libero.py --policy smolvla --model princeton-halo/smolvla-libero-spatial-flow-sde-grpo \
-    --revision 8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc --seed 23 \
-    --sim-env /tmp/libero-sim --out /tmp/libero-score-smolvla-grpo-23
+python scripts/robocasa/evaluate_libero.py --policy smolvla \
+  --model princeton-halo/smolvla-libero-spatial-flow-sde-grpo \
+  --revision 8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc \
+  --seed 23 --sim-env /tmp/libero-sim \
+  --out /tmp/libero-score-smolvla-grpo-23
 ```
 
-It scores both suites at one sampling seed in about 6 minutes on one H200, and on that GPU it reproduced the
-seed-11 counts of both checkpoints exactly. The base model is the same command with `--model
-princeton-halo/smolvla-libero-rl-start --revision 1de11559516eef660f999ae5f35e72ed4c48dce5`, the release with its
-action expert in FP32. The simulator renders through EGL, which the public Halo image does not ship. Under Docker the
-container needs the NVIDIA graphics capability (`NVIDIA_DRIVER_CAPABILITIES=all`) and the EGL loader
-(`apt-get install -y libegl1`); our runs used Apptainer with the host's EGL. `human-docs/robot-results.md` covers training and the full ten-seed evaluation.
+For the baseline, change the model to `princeton-halo/smolvla-libero-rl-start` and the revision to `1de11559516eef660f999ae5f35e72ed4c48dce5`. Each run takes about six minutes on one H200 after simulator setup. Use a fresh output directory each time. Read the suite counts under `cohorts` in `score.json`. [Reproduce the full comparison](REPRODUCE.md) or recount the [saved episodes](results/evidence/ten-seed-matrix/episodes.csv) with `python competition/results/registry.py check`.
 
 ## What it builds on
 
-- https://huggingface.co/HuggingFaceVLA/smolvla_libero
-- https://huggingface.co/lerobot/smolvla_base
-- https://github.com/Lifelong-Robot-Learning/LIBERO
-- https://arxiv.org/abs/2505.05470
-- https://arxiv.org/abs/2510.25889
+[SmolVLA LIBERO](https://huggingface.co/HuggingFaceVLA/smolvla_libero) · [SmolVLA base](https://huggingface.co/lerobot/smolvla_base) · [LeRobot](https://github.com/huggingface/lerobot) · [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) · [Flow-GRPO](https://arxiv.org/abs/2505.05470) · [πRL](https://arxiv.org/abs/2510.25889)
 
 ## Limits
 
-One training run produced the checkpoint, and seed 11 selected it on the same 20 starts the ten seeds reuse, so the
-seeds measure sampling noise, not new scenes. Outside selection the change is one episode in 30 and zero in another
-30. An exact sign test on the 21 gains and 12 losses, treating pairs as independent, gives p = 0.16. Object received no RL. The checkpoint loads through Halo's loader. SmolVLA has no chat interface, so a
-general-capability check does not apply to it.
+We selected the checkpoint using seed 11 on the same starts as the main evaluation. With 21 gains and 12 losses on Spatial, an exact sign test gives p = 0.16 even if we treat the pairs as independent. The held-out starts show little change. This release has no chat interface.
 
 ## Acknowledgment
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
 - Rules read and accepted by: @phucta0405, 2026-12-13
+- Rules read and accepted by: @dillonlue, 2026-12-13
