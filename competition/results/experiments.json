@@ -52,7 +52,7 @@
    "success_rate": 0.66,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -157,8 +157,8 @@
    "attempts": 200,
    "success_rate": 0.705,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
-   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -271,7 +271,7 @@
    "success_rate": 0.895,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -376,8 +376,8 @@
    "attempts": 200,
    "success_rate": 0.9,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
-   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -490,7 +490,7 @@
    "success_rate": 0.375,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -596,8 +596,8 @@
    "attempts": 200,
    "success_rate": 0.37,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
-   "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "training_config": "examples/rl/libero/ministral3-3b-command-flow-grpo.yaml (job 19465473; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -711,7 +711,7 @@
    "success_rate": 0.58,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -817,8 +817,8 @@
    "attempts": 200,
    "success_rate": 0.58,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
-   "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "training_config": "examples/rl/libero/ministral3-3b-command-flow-grpo.yaml (job 19465473; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -1866,21 +1866,39 @@
    "successes": 159,
    "attempts": 360,
    "success_rate": 0.44166666666666665,
-   "protocol": null,
+   "protocol": "general holdout: 12 benchmarks x 30 items (IFEval, IFBench, Multi-IF, MMLU-Redux 2, MMLU-Pro, TriviaQA, SimpleQA, MATH-500, GSM8K, SVAMP, AIME 2026, BFCL v4 non-live), greedy, seed 42",
    "training_config": null,
-   "evaluation_command": null,
+   "evaluation_command": "python competition/neso/eval_neso_general.py (12 benchmarks x 30 items, greedy, seed 42, max 1,024 tokens)",
    "source_commit": null,
-   "raw_evidence": [],
+   "raw_evidence": [
+    {
+     "artifact": "competition/neso/retention.json",
+     "sha256": "d932821c9d935e1ba1005d599f80dc803177374f2900c45d1830692a79a0d5da",
+     "location": "this repository (aggregate and per-benchmark counts; per-item reports named by report_sha256 are not in the repository)"
+    }
+   ],
    "job_ids": [],
    "hardware": null,
    "runtime": null,
    "known_limitations": [
-    "claim comes from the task brief, not from issue #153",
-    "composition of the 360-item 'fixed general holdout' is not documented anywhere found; no per-item records",
-    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+    "per-item reports are not in the repository, so the counts are not recounted here"
    ],
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
-   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+   "source_of_claim": "competition/neso/retention.json (PR #3, Dillon Lue)",
+   "by_benchmark": {
+    "ifeval": 14,
+    "ifbench": 11,
+    "multi_if": 5,
+    "mmlu_redux_2": 15,
+    "mmlu_pro": 10,
+    "triviaqa_unfiltered_validation": 13,
+    "simpleqa": 0,
+    "math_500": 17,
+    "gsm8k_main": 23,
+    "svamp": 28,
+    "aime_2026": 0,
+    "bfcl_v4_non_live": 23
+   }
   },
   {
    "id": "ministral-general-capability/checkpoint-250",
@@ -1899,21 +1917,39 @@
    "successes": 152,
    "attempts": 360,
    "success_rate": 0.4222222222222222,
-   "protocol": null,
+   "protocol": "general holdout: 12 benchmarks x 30 items (IFEval, IFBench, Multi-IF, MMLU-Redux 2, MMLU-Pro, TriviaQA, SimpleQA, MATH-500, GSM8K, SVAMP, AIME 2026, BFCL v4 non-live), greedy, seed 42",
    "training_config": null,
-   "evaluation_command": null,
+   "evaluation_command": "python competition/neso/eval_neso_general.py (12 benchmarks x 30 items, greedy, seed 42, max 1,024 tokens)",
    "source_commit": null,
-   "raw_evidence": [],
+   "raw_evidence": [
+    {
+     "artifact": "competition/neso/retention.json",
+     "sha256": "d932821c9d935e1ba1005d599f80dc803177374f2900c45d1830692a79a0d5da",
+     "location": "this repository (aggregate and per-benchmark counts; per-item reports named by report_sha256 are not in the repository)"
+    }
+   ],
    "job_ids": [],
    "hardware": null,
    "runtime": null,
    "known_limitations": [
-    "claim comes from the task brief, not from issue #153",
-    "composition of the 360-item 'fixed general holdout' is not documented anywhere found; no per-item records",
-    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found."
+    "per-item reports are not in the repository, so the counts are not recounted here"
    ],
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
-   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+   "source_of_claim": "competition/neso/retention.json (PR #3, Dillon Lue)",
+   "by_benchmark": {
+    "ifeval": 19,
+    "ifbench": 10,
+    "multi_if": 7,
+    "mmlu_redux_2": 12,
+    "mmlu_pro": 13,
+    "triviaqa_unfiltered_validation": 11,
+    "simpleqa": 0,
+    "math_500": 12,
+    "gsm8k_main": 25,
+    "svamp": 27,
+    "aime_2026": 0,
+    "bfcl_v4_non_live": 16
+   }
   },
   {
    "id": "ministral-general-capability/recovery-75",
@@ -1932,27 +1968,40 @@
    "successes": 166,
    "attempts": 360,
    "success_rate": 0.46111111111111114,
-   "protocol": null,
+   "protocol": "general holdout: 12 benchmarks x 30 items (IFEval, IFBench, Multi-IF, MMLU-Redux 2, MMLU-Pro, TriviaQA, SimpleQA, MATH-500, GSM8K, SVAMP, AIME 2026, BFCL v4 non-live), greedy, seed 42",
    "training_config": null,
-   "evaluation_command": null,
+   "evaluation_command": "python competition/neso/eval_neso_general.py (12 benchmarks x 30 items, greedy, seed 42, max 1,024 tokens)",
    "source_commit": null,
    "raw_evidence": [
     {
-     "artifact": "hf://princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75@27222d0c/README.md line 13 ('166/360 on the fixed general holdout')",
-     "sha256": "1d3eee182c9b7b2cefebf48c382af891f87c3733041488d2629625a7c831da47",
-     "location": "hub"
+     "artifact": "competition/neso/retention.json",
+     "sha256": "d932821c9d935e1ba1005d599f80dc803177374f2900c45d1830692a79a0d5da",
+     "location": "this repository (aggregate and per-benchmark counts; per-item reports named by report_sha256 are not in the repository)"
     }
    ],
    "job_ids": [],
    "hardware": null,
    "runtime": null,
    "known_limitations": [
-    "claim comes from the task brief, not from issue #153",
-    "composition of the 360-item 'fixed general holdout' is not documented anywhere found; no per-item records",
-    "matches the model card's own statement; the card is the authors' summary, not a raw per-item record"
+    "per-item reports are not in the repository, so the counts are not recounted here",
+    "mixed-75 scored highest among mixed-25 to mixed-200 (154, 158, 166, 161, 154, 145, 158, 157) on this same 360-item sample, so the score is descriptive"
    ],
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
-   "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
+   "source_of_claim": "competition/neso/retention.json (PR #3, Dillon Lue)",
+   "by_benchmark": {
+    "ifeval": 18,
+    "ifbench": 8,
+    "multi_if": 7,
+    "mmlu_redux_2": 14,
+    "mmlu_pro": 12,
+    "triviaqa_unfiltered_validation": 15,
+    "simpleqa": 0,
+    "math_500": 14,
+    "gsm8k_main": 26,
+    "svamp": 28,
+    "aime_2026": 1,
+    "bfcl_v4_non_live": 23
+   }
   },
   {
    "id": "ministral-general-capability/joint-vla-sft",
@@ -1982,8 +2031,8 @@
    "known_limitations": [
     "claim comes from the task brief, not from issue #153",
     "composition of the 360-item 'fixed general holdout' is not documented anywhere found; no per-item records",
-    "Searched: all dillonlue/halo-private issue/PR bodies+comments (153) and 99 PR review comments, 725 commit messages, git grep on all branches, text files <5MB under /scratch/gpfs/JHACKL/st0490/halo-robocasa and /home/st0490/halo-*, the four p0-dec11 archives, and the HF cards of checkpoint_250 and recovery-75. No record found.",
-    "which checkpoint 'Joint VLA SFT' denotes is not identified"
+    "which checkpoint 'Joint VLA SFT' denotes is not identified",
+    "no run record: retention.json covers the base, SFT and mixed checkpoints only"
    ],
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED",
    "source_of_claim": "team research report draft (Halo Competition: Robotics); no run record found"
@@ -2049,7 +2098,7 @@
    "attempts": null,
    "success_rate": null,
    "protocol": "training record, no success metric",
-   "training_config": null,
+   "training_config": "examples/sft/libero/ministral3-3b-command-flow-retries-primitives.yaml (HALO_FP32_MATMUL_PRECISION=high)",
    "evaluation_command": null,
    "source_commit": null,
    "raw_evidence": [
