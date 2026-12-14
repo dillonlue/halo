@@ -58,6 +58,48 @@ The base model ended 399/400 episodes with an invalid tool call. In 398/400 it i
 
 An [earlier pilot](results/evidence/ministral-base/tool-pilot.json) provided explicit tool schemas through vLLM. Argo job `13814920` recorded 0/10 on both suites using start 0, seed 42 and a 200-command budget. That pilot is separate from the native comparison. The file includes per-task outcomes and SHA-256 digests of the source logs.
 
+## Training data and exact sample selection
+
+The [training index](https://huggingface.co/datasets/princeton-halo/ministral-neso-opd-training-index) lists the source row, optimizer update and position for all 17,200 inputs used in the first two stages. Its source records include checksums for the 6,744-prompt pool, the remaining robotics examples and the evaluation selection. The script below verifies these checksums before use. The student generated replies online, so the index identifies prompts rather than saved model outputs.
+
+Load all 191 training shards of [Neso-18K](https://huggingface.co/datasets/molinx-ai/Neso-18K/tree/68c367810eb45a50b61722440dd9f293f9b1e8f2) in filename order. We used a CPU PyTorch permutation of 18,249 rows with seed 42. The first 16,000 rows supplied 250 supervised updates. The next 300 supplied four demonstrations per recovery update. Each recovery update also used three general prompts per skill for a total of 900 prompts over 75 updates.
+
+| General prompts | Training rows |
+|---|---:|
+| [SmolTalk](https://huggingface.co/datasets/HuggingFaceTB/smoltalk/tree/5feaf2fd3ffca7c237fc38d1861bc30365d48ffa) | 225 |
+| [NQ-Open](https://huggingface.co/datasets/google-research-datasets/nq_open/tree/5dd9790a83002ad084ddeb7c420dc716852c6f28) | 119 |
+| [TriviaQA](https://huggingface.co/datasets/mandarjoshi/trivia_qa/tree/0f7faf33a3908546c6fd5b73a660e0f8ff173c2f) | 106 |
+| [Tülu math](https://huggingface.co/datasets/allenai/tulu-3-sft-personas-math-grade-filtered/tree/d1d1fc91e23d9a608280f1e31d5d730bd5536608) | 120 |
+| [GSM8K](https://huggingface.co/datasets/openai/gsm8k/tree/740312add88f781978c0658806c59bc2815b9866) | 105 |
+| [ToolACE](https://huggingface.co/datasets/Team-ACE/ToolACE/tree/6bda777c88d21e5a204703c1ee45597a8fa4f734) | 225 |
+
+## Rebuild the action training data
+
+The [LIBERO split manifests](https://huggingface.co/datasets/princeton-halo/libero-object-spatial-splits-halo) pin 411 Object and 390 Spatial training demonstrations plus the two validation splits. The [job archive](https://huggingface.co/datasets/princeton-halo/halo-robotics-evidence/blob/main/ministral-recipe-19451763.zip) records the primitive settings, filters and counts. Use the separate stock simulator environment created by the evaluation above. The command training inputs come from demonstrations and generated primitives. The earlier RoboLab recovery pilot is separate.
+
+```bash
+set -euo pipefail
+data=/data/ministral-actions
+sim=/tmp/libero-sim
+export LIBERO_CONFIG_PATH="$sim/libero-config" MUJOCO_GL=egl
+for suite in libero_object libero_spatial; do
+  python scripts/before_training/ingest_libero_demonstrations.py "$suite" \
+    --store "$data/store" --manifest-dir "$data/manifests/$suite" \
+    --splits train=0.9,validation=0.1 --seed 0 --workers 4
+done
+python scripts/before_training/check_libero_subgoals.py \
+  "$data"/manifests/{libero_object,libero_spatial}/{train,validation}.json \
+  --store "$data/store" --out "$data/subgoal-check" \
+  --processor mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f
+python scripts/before_training/build_libero_primitives.py --store "$data/store" \
+  --manifest "$data/manifests/libero_object/train.json" --manifest "$data/manifests/libero_spatial/train.json" \
+  --sim-python "$sim/venv/bin/python" --sim-workers 1 --out "$data/primitives" \
+  --init-states 10-49 --starts-per-task 3 --reach-states-per-task 3 --carry-states-per-task 6 \
+  --chunk-steps 8 --max-command-steps 48 --splits train=0.9,validation=0.1 --seed 0
+```
+
+The recorded command training run had 29,222 windows, including 533 retry windows and 2,751 primitive windows. The saved release supports direct evaluation. Retraining also requires rebuilding the warm-start expert, labels and windows. The intermediate expert from the original cluster job is not included. [Public sources and revisions](results/checkpoints.json) lists the model and dataset revisions.
+
 ## Train Ministral
 
 1. **Robotics SFT and mixed recovery.** From the checkout root, run `bash competition/neso/run_neso_recovery.sh /data/neso-fresh` with two visible H100s and a new directory outside the checkout. Allow about 1 TiB. This script runs both stages, including the initial 250 updates. The [mixed recipe](neso/neso_opd_recipe.yaml) combines 12 general prompts with four Neso trajectories per update for 75 updates. See [general scores](neso/retention.json).

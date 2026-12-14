@@ -15,7 +15,7 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-Ministral 3B Instruct lacks a robot action head. We trained it on Neso-18K for 250 updates, then mixed robotics examples with on-policy distillation for 75 updates. We trained a flow expert on frozen features, then trained the expert and backbone together on 29,222 command windows. We chose the supervised policy because seven further Flow-SDE GRPO updates to its expert yielded no measurable gain.
+Ministral 3B Instruct lacks a robot action head. We trained it on [Neso-18K](https://huggingface.co/datasets/princeton-halo/ministral-neso-opd-training-index) for 250 updates, then mixed robotics examples with on-policy distillation for 75 updates. We trained a flow expert on frozen features, then trained the expert and backbone together on 29,222 command windows. We chose the supervised policy because seven further Flow-SDE GRPO updates to its expert yielded no measurable gain.
 
 ## Result
 
@@ -43,6 +43,8 @@ For the base model use `--model mistralai/Ministral-3-3B-Instruct-2512-BF16 --re
 ## What it builds on
 
 [Ministral 3B](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16) · [Neso-18K](https://huggingface.co/datasets/molinx-ai/Neso-18K) · [Neso method](https://arxiv.org/html/2612.02557v1#A3.SS4) · [Object demos](https://huggingface.co/datasets/lerobot/libero_object_image) · [Spatial demos](https://huggingface.co/datasets/lerobot/libero_spatial_image) · [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) · [Flow-GRPO](https://arxiv.org/abs/2505.05470) · [πRL](https://arxiv.org/abs/2510.25889)
+
+[SmolTalk](https://huggingface.co/datasets/HuggingFaceTB/smoltalk) · [NQ-Open](https://huggingface.co/datasets/google-research-datasets/nq_open) · [TriviaQA](https://huggingface.co/datasets/mandarjoshi/trivia_qa) · [Tülu math](https://huggingface.co/datasets/allenai/tulu-3-sft-personas-math-grade-filtered) · [GSM8K](https://huggingface.co/datasets/openai/gsm8k) · [ToolACE](https://huggingface.co/datasets/Team-ACE/ToolACE)
 
 ## Limits
 
