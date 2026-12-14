@@ -17,6 +17,20 @@ EVIDENCE = HERE / "evidence" / "ten-seed-matrix"
 FAMILY = {"smol": "SmolVLA", "ministral": "Ministral 3B"}
 SUITE = {"spatial": "LIBERO-Spatial", "object": "LIBERO-Object"}
 NEW_SEEDS = {31, 41, 53, 61, 71, 83, 97, 109}
+BENCHMARK_LABELS = {
+    "ifeval": "IFEval",
+    "ifbench": "IFBench",
+    "multi_if": "Multi-IF",
+    "mmlu_redux_2": "MMLU-Redux",
+    "mmlu_pro": "MMLU-Pro",
+    "triviaqa_unfiltered_validation": "TriviaQA",
+    "simpleqa": "SimpleQA",
+    "math_500": "MATH-500",
+    "gsm8k_main": "GSM8K",
+    "svamp": "SVAMP",
+    "aime_2026": "AIME 2026",
+    "bfcl_v4_non_live": "BFCL v4",
+}
 
 
 def load_registry() -> dict:
@@ -131,9 +145,11 @@ def tables(registry: dict) -> str:
     return "\n".join(out)
 
 
-def _svg_bars(title: str, groups: list[tuple[str, list[tuple[str, float, str]]]], y_max: float, y_label: str) -> str:
+def _svg_bars(
+    title: str, groups: list[tuple[str, list[tuple[str, float, str]]]], y_max: float, y_label: str, width: int = 640
+) -> str:
     """A grouped bar chart as SVG text: groups of (label, value, colour) bars, each bar labelled with its value."""
-    width, height, left, bottom, top = 640, 320, 60, 50, 50
+    height, left, bottom, top = 320, 60, 50, 50
     plot_h = height - bottom - top
     slot = (width - left - 20) / max(1, len(groups))
     parts = [
@@ -173,7 +189,7 @@ def _svg_bars(title: str, groups: list[tuple[str, list[tuple[str, float, str]]]]
 
 
 def figures(registry: dict, out_dir: Path) -> list[Path]:
-    """Write the result figures as SVG files: the paired results and SmolVLA's change per sampling seed."""
+    """Write the result figures as SVG files: the paired results, SmolVLA's change per seed and Ministral's general scores."""
     e = _by_id(registry)
     out_dir.mkdir(parents=True, exist_ok=True)
     groups = []
@@ -213,7 +229,31 @@ def figures(registry: dict, out_dir: Path) -> list[Path]:
             "change of 20",
         )
     )
-    return [paired, per_seed]
+    general = [e[f"ministral-general-capability/{k}"] for k in ("base", "checkpoint-250", "recovery-75")]
+    benchmarks = list(general[0]["by_benchmark"])
+    colours = ("#999999", "#8aa1c1", "#2b5d9b")
+    labels = ("base", "robotics SFT", "mixed SFT")
+    groups = [
+        (
+            BENCHMARK_LABELS[name],
+            [
+                (label, entry["by_benchmark"][name], colour)
+                for label, entry, colour in zip(labels, general, colours, strict=True)
+            ],
+        )
+        for name in benchmarks
+    ]
+    capability = out_dir / "ministral-general-capability.svg"
+    capability.write_text(
+        _svg_bars(
+            "Ministral 3B general benchmark, correct of 30 per task (stage-4 VLA: 7 of 360 in all)",
+            groups,
+            30,
+            "correct",
+            width=960,
+        )
+    )
+    return [paired, per_seed, capability]
 
 
 def main() -> int:
