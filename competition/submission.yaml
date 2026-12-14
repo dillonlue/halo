@@ -112,7 +112,7 @@ finetune:
   generated_with: ["MolinX: Neso-27B (published Neso-18K trajectories)", "local: princeton-halo/ministral_3b_checkpoint_250 (student at the start of on-policy sampling)", "local: mistralai/Ministral-3-3B-Instruct-2512-BF16 (frozen teacher)"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "python -m scripts.robocasa.evaluate_ministral --model princeton-halo/ministral-3-3b-libero-command-flow-sft --revision 7b41c0e866176d0df245a91318ef44ebb39aa79a --seed 23 --sim-env /tmp/libero-sim --out /tmp/libero-score-ministral-23"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "LIBERO 0.1.0 (Lifelong-Robot-Learning/LIBERO at 8f1084e3), init states 0 and 1 of the ten Spatial and ten Object tasks, frozen in examples/rl/libero/cohorts/libero-spatial-primary.json and libero-object-primary.json"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/usbastats/status/2132381916183888044"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------

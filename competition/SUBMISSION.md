@@ -28,6 +28,8 @@ Each suite uses ten tasks, starts 0 and 1 and ten policy seeds. The [base](resul
 
 ## How to reproduce
 
+[Project post on X](https://x.com/usbastats/status/2132381916183888044) · [Public write-up](https://huggingface.co/spaces/princeton-halo/halo-robotics-writeup)
+
 From the checkout root, score one seed on both suites with NVIDIA EGL available.
 
 ```bash
