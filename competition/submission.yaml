@@ -125,7 +125,7 @@ finetune:
   generated_with: ["local: GEM-4-VLA Spatial round 1 action expert (parent SHA-256 e5d9fc0aba977f64e64bef7ac35f2a9806df67c0f483ac9da423d62d04419d49)"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "python -m competition.results.evaluate_gemma --model princeton-halo/gem4-vla-libero-spatial-grpo --seed 96510 --sim-env /tmp/halo-gem4-original --out /tmp/halo-gem4-grpo-96510"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "competition/results/evidence/gem4/cohort-libero_spatial-02.json"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/usbastats/status/2132381916183888044"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------

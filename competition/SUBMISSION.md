@@ -29,6 +29,8 @@ The original evaluation paired four starts per task over ten policy seeds, 96510
 
 ## How to reproduce
 
+[Project post on X](https://x.com/usbastats/status/2132381916183888044) · [Public write-up](https://huggingface.co/spaces/princeton-halo/halo-robotics-writeup)
+
 Check one Spatial seed using current Halo draws on an H100 with NVIDIA EGL, uv and access to both checkpoints.
 
 ```bash
