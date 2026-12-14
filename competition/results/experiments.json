@@ -2397,7 +2397,7 @@
   {
    "id": "evaluate-libero-check/smol/base/seed11",
    "model_id": "princeton-halo/smolvla-libero-rl-start",
-   "revision": "prepared on the GPU node from HuggingFaceVLA/smolvla_libero@6721902b",
+   "revision": "1de11559516eef660f999ae5f35e72ed4c48dce5 (byte-identical files; the job prepared its own copy from HuggingFaceVLA/smolvla_libero@6721902b)",
    "method": "no RL",
    "training_checkpoint": null,
    "evaluation_checkpoint": "prepare_flow_rl output, fingerprint a7acd634",
@@ -2418,7 +2418,7 @@
     {
      "artifact": "evalcmd-19608005/smol-base-11/score.json",
      "sha256": null,
-     "location": "training cluster (job 19608005)"
+     "location": "training cluster run directory evalcmd-scores/19608005 (not uploaded)"
     }
    ],
    "runtime": "about 6.1 minutes for both suites",
@@ -2441,7 +2441,7 @@
    "hardware": "1x NVIDIA H200 (della, Princeton), Apptainer with the host's EGL",
    "verification_status": "VERIFIED",
    "known_limitations": [
-    "one seed: a check that the command reproduces the recorded counts, not a new measurement of the gain"
+    "one seed, and seed 11 also selected the GRPO checkpoint: a check that the command reproduces the recorded counts, not a new measurement of the gain"
    ]
   },
   {
@@ -2468,7 +2468,7 @@
     {
      "artifact": "evalcmd-19608005/smol-grpo-11/score.json",
      "sha256": null,
-     "location": "training cluster (job 19608005)"
+     "location": "training cluster run directory evalcmd-scores/19608005 (not uploaded)"
     }
    ],
    "runtime": "about 5.8 minutes for both suites",
@@ -2480,10 +2480,10 @@
    "sampling_seeds": [
     11
    ],
-   "training_seed": null,
+   "training_seed": 11,
    "attempts": 40,
    "protocol": "the ten-seed protocol at one seed, run through scripts/robocasa/evaluate_libero.py",
-   "training_config": null,
+   "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
    "source_commit": "42242c637e23a5f7e0c14d33b293612b7f8a7cec",
    "job_ids": [
     "19608005"
@@ -2491,7 +2491,7 @@
    "hardware": "1x NVIDIA H200 (della, Princeton), Apptainer with the host's EGL",
    "verification_status": "VERIFIED",
    "known_limitations": [
-    "one seed: a check that the command reproduces the recorded counts, not a new measurement of the gain"
+    "one seed, and seed 11 also selected the GRPO checkpoint: a check that the command reproduces the recorded counts, not a new measurement of the gain"
    ]
   }
  ]

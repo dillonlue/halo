@@ -66,7 +66,7 @@
    "contents": "model.safetensors, config, LeRobot pre/post-processor and normalizer files",
    "competition_card": false,
    "must_be_public_for_submission": false,
-   "note": "evaluated as the prepare_flow_rl derivative (expert cast to FP32); that prepared copy is not on the Hub"
+   "note": "evaluated as the prepare_flow_rl derivative (expert cast to FP32), published byte-identical as princeton-halo/smolvla-libero-rl-start"
   },
   {
    "role": "SmolVLA paired-evaluation baseline and GRPO start: the release prepared by prepare_flow_rl (expert in FP32)",
