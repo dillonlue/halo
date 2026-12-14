@@ -37,7 +37,7 @@ python -m competition.results.evaluate_gemma \
   --sim-env /tmp/halo-gem4-original --out /tmp/halo-gem4-grpo-96510
 ```
 
-For SFT, use `--model princeton-halo/libero-flow-expert-sft-checkpoints` and a fresh output directory. The [guide](REPRODUCE.md) covers both protocols and the [offline recount](results/recount_gemma.py).
+For SFT, use `--model princeton-halo/libero-flow-expert-sft-checkpoints` and a fresh output directory. The [guide](REPRODUCE.md) covers both protocols, the original drawer reset sequence and the [offline recount](results/recount_gemma.py).
 
 ## What it builds on
 
@@ -45,7 +45,7 @@ For SFT, use `--model princeton-halo/libero-flow-expert-sft-checkpoints` and a f
 
 ## Limits
 
-The ten seeds reuse the same starts and one trained checkpoint. These evaluations do not establish generalization to new tasks. Since several settings changed together, they cannot isolate the effect of prompt length.
+The saved experts support evaluation. The exact intermediate GRPO parent and online training rollouts are unavailable for retraining. The ten seeds reuse the same starts and one trained checkpoint. These evaluations do not establish generalization to new tasks. Since several settings changed together, they cannot isolate the effect of prompt length.
 
 ## Acknowledgment
 

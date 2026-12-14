@@ -46,6 +46,8 @@ CHECK
 
 To check one seed, replace the range with `96510` and skip the aggregation. Each `score.json` gives successes and attempts. Each output directory also contains the underlying rollouts and report.
 
+We keep the original simulator identity, images, sampling settings and all 40 pinned initial state digests. In the original simulator, a hard reset appends the drawer property sampler again. The top-drawer task at start 12 matches its archived digest only on the second reset. The [reset sequences](results/evidence/gem4/reset-sequences.json) start a different task to clear the single idle slot before each drawer episode. For start 12, the same worker then resets the drawer at start 2 and closes it without running a policy. Only the requested episode is scored. Halo checks each reset and each scored start against its frozen specification. The original cohort remains unchanged.
+
 The [simulator installer](results/gemma_sim.py) reconstructs the four-suite version of [halo-libero](results/gemma-sim.patch) and the original robosuite logging configuration under `--sim-env`. The helper verifies the exact source hashes for halo-libero (`cde5306e`), halo-simulator-server (`cc224696`) and robosuite (`3745a6e2`). Halo still verifies the simulator and starting states against the unchanged cohort. The simulator's diagnostic fields are never policy inputs.
 
 The [evaluator](results/evaluate_gemma.py) verifies the supervised and GRPO weights against the recorded SHA-256 digests. It uses the GRPO conditioning record for both temporary copies. This sets the prompt cap to 64 while preserving the supervised expert's original parameters. The [pinned download helper](results/prepare_gemma_stock.py) also checks that the architectures match and that the cap is the only metadata difference. The loader retains the release default for older records that omit this field.
@@ -81,6 +83,10 @@ CHECK
 ```
 
 For a shorter check use just one seed and omit the aggregation. Each `score.json` reports the two suites under `cohorts`. The shared protocol uses initial states 0 and 1, ten denoising steps with the square-root noise schedule and scale 0.4, and up to eight actions per decision. All ten Spatial instructions exceed 20 tokens, while the ten Object instructions fit. The two suites stop at 220 and 280 actions respectively.
+
+## Training inputs
+
+The [LIBERO Object](https://huggingface.co/datasets/lerobot/libero_object_image) and [Spatial](https://huggingface.co/datasets/lerobot/libero_spatial_image) demonstrations supplied supervised training. The [four split manifests](https://huggingface.co/datasets/princeton-halo/libero-object-spatial-splits-halo) pin individual demonstration checksums. Use the [ingestion guide](../agent-docs/robotics/demonstrations.md) to reconstruct the store. [Public sources and revisions](results/checkpoints.json) lists all model and dataset revisions.
 
 ## Training provenance
 

@@ -132,6 +132,7 @@ class SimulatorWorkerPool:
         self._http: aiohttp.ClientSession | None = None
         self._workers: list[_Worker] = []
         self._slots: asyncio.Queue[_Worker] = asyncio.Queue()
+        self.reset_sequences: dict[str, tuple[EpisodeSpec, ...]] = {}
 
     def require_server_info(self) -> dict[str, Any]:
         """What the started pool's workers report, its simulator ``identity`` and ``native_horizons`` among it."""
@@ -335,6 +336,14 @@ class SimulatorWorkerPool:
             session_id = uuid.uuid4().hex
             try:
                 try:
+                    # Some archived starts require a second reset of the same simulator. Keep the slot
+                    # through the whole sequence, including on retry. No policy sees an unscored reset.
+                    for reset in self.reset_sequences.get(spec.episode_id, ()):
+                        reset_id = uuid.uuid4().hex
+                        try:
+                            await worker.client.start(reset, session_id=reset_id, state_keys=self.backend.state_keys)
+                        finally:
+                            await worker.client.close(reset_id)
                     session = await worker.client.start(
                         spec, session_id=session_id, state_keys=self.backend.state_keys, **start_kwargs
                     )

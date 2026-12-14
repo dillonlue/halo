@@ -31,6 +31,8 @@ def main():
             "flow_expert",
             "--cohort",
             COHORT,
+            "--reset-sequences",
+            COHORT.with_name("reset-sequences.json"),
             "--model",
             copies / arm,
             "--seed",

@@ -856,3 +856,26 @@ def test_no_session_outlives_a_failed_rollout(fake, tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+@by_backend
+def test_reset_sequence_uses_one_worker_and_scores_only_the_requested_episode(fake, tmp_path, monkeypatch):
+    starts = []
+    original = SimulatorClient.start
+
+    async def capture(self, spec, **kwargs):
+        starts.append((self, spec.seed))
+        return await original(self, spec, **kwargs)
+
+    monkeypatch.setattr(SimulatorClient, "start", capture)
+    target = fake.episode(seed=6)
+
+    async def run():
+        async with fake.pool(tmp_path, launch=fake.launch()) as pool:
+            pool.reset_sequences = {target.episode_id: (fake.episode(seed=0), fake.episode(seed=2))}
+            return await pool.run_episode(target, _play_to_end)
+
+    steps, termination = asyncio.run(run())
+    assert [seed for _, seed in starts] == [0, 2, 6]
+    assert len({id(client) for client, _ in starts}) == 1
+    assert len(steps) == 3 and termination.reason == "success"

@@ -161,6 +161,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     simulators.add_argument(
         "--sim-endpoints", default="", help="comma-separated URLs of running servers, instead of launching"
     )
+    parser.add_argument("--reset-sequences", type=Path, help="Unscored cohort resets before specific starts")
     parser.add_argument("--sim-workers", type=int, default=1, help="simulator servers to launch (default 1)")
     parser.add_argument(
         "--sim-gpus",
@@ -716,7 +717,7 @@ def _simulator_pool(
     args: argparse.Namespace, images: ImageStore, cohort: EvaluationCohort | None
 ) -> SimulatorWorkerPool:
     """The servers the flags name, held to the simulator a cohort was frozen against."""
-    return build_simulator_pool(
+    pool = build_simulator_pool(
         images,
         backend=_resolve_backend(args, cohort),
         sim_python=args.sim_python,
@@ -726,6 +727,26 @@ def _simulator_pool(
         simulator_identity=None if cohort is None else cohort.simulator,
         compatible_simulator=None if cohort is None else cohort.compatible_simulator,
     )
+
+    if args.reset_sequences is not None:
+        if cohort is None or args.sim_endpoints:
+            raise ValueError("--reset-sequences requires a cohort and dedicated local workers")
+        pool.reset_sequences = _reset_sequences(cohort, args.reset_sequences)
+    return pool
+
+
+def _reset_sequences(cohort: EvaluationCohort, path: Path) -> dict[str, tuple[EpisodeSpec, ...]]:
+    """Keep every start pinned to its cohort record, including unscored resets on the same worker."""
+    specs = {ep.episode_id: ep for ep in cohort.episodes}
+    plan = json.loads(path.read_text())
+    if not isinstance(plan, dict) or not plan.keys() <= specs.keys():
+        raise ValueError("Reset targets must be episode IDs in the cohort")
+    result = {}
+    for target, ids in plan.items():
+        if not isinstance(ids, list) or not all(isinstance(key, str) and key in specs for key in ids):
+            raise ValueError("Each reset sequence must be a list of episode IDs in the cohort")
+        result[target] = tuple(specs[key] for key in ids)
+    return result
 
 
 def _episode_specs(args: argparse.Namespace, cohort: EvaluationCohort | None) -> list[EpisodeSpec]:

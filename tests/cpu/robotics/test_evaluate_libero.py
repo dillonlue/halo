@@ -129,3 +129,21 @@ def test_a_used_out_directory_is_refused(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_original_gemma_resets_resolve_only_frozen_starts(tmp_path):
+    data = Path(__file__).resolve().parents[3] / "competition/results/evidence/gem4"
+    cohort = read_cohort(data / "cohort-libero_spatial-02.json")
+    sequences = EVALUATE.collect_rollouts._reset_sequences(cohort, data / "reset-sequences.json")
+    drawer = [spec for spec in cohort.episodes if "in_the_top_drawer" in spec.task]
+    assert len(drawer) == len(sequences) == 4
+    for spec in drawer:
+        resets = sequences[spec.episode_id]
+        assert resets[0].task != spec.task
+        assert len(resets) == (2 if spec.seed == 12 else 1)
+        if spec.seed == 12:
+            assert resets[-1].task == spec.task and resets[-1].seed == 2
+    invalid = tmp_path / "invalid.json"
+    invalid.write_text(json.dumps({drawer[0].episode_id: ["unknown"]}))
+    with pytest.raises(ValueError, match="episode IDs"):
+        EVALUATE.collect_rollouts._reset_sequences(cohort, invalid)
