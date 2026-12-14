@@ -134,6 +134,7 @@ _EXPECTED = {
         "subgoal_report": "None",
         "teacher_manifest": "None",
         "teacher_store": "None",
+        "train_grasp_recoveries": "False",
         "trainable_scope": "'action_expert'",
     },
     "RoboCasaChatGRPOScriptArguments": {

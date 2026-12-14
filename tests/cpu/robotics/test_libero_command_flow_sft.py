@@ -46,6 +46,7 @@ from halo.robotics.rollouts.policy_loading import load_libero_command_flow_exper
 from halo.robotics.schema import PolicyDecision, PolicyOutput, Termination
 from tests.common.lerobot_libero import ingest_lerobot_libero
 from tests.common.libero_primitives import build_fake_primitives
+from tests.common.libero_subgoal_demonstrations import ramped_gaps, subgoal_demonstration
 from tests.common.repo import load_script_module
 from tests.common.simulator_servers import LIBERO_FAKE
 from tests.common.tiny_vlm_backbones import blind_to_spans, save_tiny_vlm_backbone
@@ -247,6 +248,22 @@ def test_each_segment_plans_once_at_its_first_step_where_its_move_by_starts(one_
     assert moves > 0
 
 
+def test_flow_targets_stop_at_the_next_command_or_episode_end(one_grasp, backbone, tmp_path):
+    """A reach window ends before the first close. The grasp planning row keeps that close as its first target."""
+    policy = _family_policy(tmp_path, one_grasp)
+    labeled, rows = _labeled_rows(tmp_path, one_grasp, policy, "train", stride=3)
+    shortened = set()
+    for (window, _, segment), row in zip(labeled, rows, strict=True):
+        kept = min(CHUNK, segment.stop - window.step_index)
+        if kept < CHUNK:
+            shortened.add(segment.phase)
+        assert row["target_mask"] == [True] * kept + [False] * (CHUNK - kept)
+        np.testing.assert_array_equal(row["actions"][:kept], window.actions[:kept])
+        assert not np.any(row["actions"][kept:])
+        assert all(action[-1] == PHASE_GRIPPER[segment.phase] for action in row["actions"][:kept])
+    assert shortened == set(PHASE_GRIPPER)
+
+
 def test_each_window_carries_where_its_command_was_issued_and_reads_its_features_from_the_recorded_states(
     one_grasp, backbone, tmp_path
 ):
@@ -428,6 +445,57 @@ def _subgoal_report(tmp_path, ingested, backbone, *manifests) -> Path:
     return out / "report.json"
 
 
+def test_recovery_training_starts_on_empty_fingers_and_keeps_only_a_verified_training_retry(
+    one_grasp, backbone, tmp_path, monkeypatch
+):
+    store = TrajectoryStore(tmp_path / "store")
+    successful = [-1] * 16 + [1] * 26 + [-1] * 10
+    lift = [0.1] * 16 + [0.1 + 0.005 * i for i in range(26)] + [0.23] * 10
+    failed = [-1] * 16 + [1] * 16
+    retry = failed + [-1] * 9 + successful[16:]
+    demo = functools.partial(subgoal_demonstration, store.images, frame_shape=(SIDE, SIDE, 3))
+    for split in ("train", "validation"):
+        store.write(demo(split, successful, heights=lift))
+        ids = [split]
+        for case in ("retry", "occupied", "no_lift", "no_hold"):
+            name = f"{split}-{case}"
+            gaps = ramped_gaps(retry)
+            gaps[len(failed)] = 0.01 if case == "occupied" else 0.001
+            if case == "no_hold":
+                gaps[len(failed) + 9 + 15] = 0.001
+            heights = None if case == "no_lift" else [0.1] * (len(failed) + 9) + lift[16:]
+            store.write(demo(name, retry, gaps=gaps, heights=heights))
+            ids.append(name)
+        manifest = tmp_path / "retries" / f"{split}.json"
+        write_split_manifests(store, {split: ids}, manifest.parent, metadata={"dataset": {"suite": SUITES[0]}})
+        one_grasp[SUITES[0]][1][split] = manifest
+    report = _subgoal_report(tmp_path, one_grasp, backbone)
+    parsed = _command_recipe(
+        tmp_path,
+        one_grasp,
+        train_grasp_recoveries=True,
+        exclude_flagged=True,
+        subgoal_report=str(report),
+        eval_manifests=_manifests(one_grasp, "validation"),
+        max_steps=1,
+    )
+    trainer = _train(monkeypatch, parsed)
+    assert len(trainer.eval_dataset) == len(successful)
+    assert not any(trainer.eval_dataset["feedback"])
+    assert len(trainer.train_dataset) == len(successful) + len(retry) - len(failed)
+    assert not any(trainer.train_dataset["feedback"][: len(successful)])
+    rows = [row for row in trainer.train_dataset if row["feedback"]]
+    assert len(rows) == len(retry) - len(failed)
+    assert {row["feedback"] for row in rows} == {
+        "The gripper closed on nothing. Open it and approach the object again."
+    }
+    assert [row["actions"][0][-1] for row in rows] == retry[len(failed) :]
+    assert [row["phase"] for row in rows if row["span_sampled"]] == ["place", "grasp", "carry", "place"]
+    command = find_tool_command(trainer.model.adapter.processor, rows[0]["span_ids"], TOOL_CALL_SYNTAXES[MODEL_TYPE])
+    assert command.arguments == {"gripper": "open"} and "empty" in command.reasoning
+    assert torch.isfinite(trainer.model(**trainer.data_collator([rows[0]])).loss)
+
+
 def test_the_run_leaves_out_exactly_the_demonstrations_the_checker_flags(ingested, backbone, tmp_path, monkeypatch):
     """The checker's report read back flags what it lists per manifest; with one train demonstration of each suite and
     one validation one flagged, the run trains and scores every window of the others and none of theirs."""
@@ -491,6 +559,11 @@ def test_primitives_train_beside_the_demonstrations_and_instruction_dropout_spar
     added = mixed.train_dataset.select(range(len(plain.train_dataset), len(mixed.train_dataset)))
     assert len(added) == sum(len(trajectory.transitions) for trajectory in primitives) > 0
     assert not any(added["span_sampled"])
+    assert added["target_mask"] == [
+        [step + offset < len(t.transitions) for offset in range(CHUNK)]
+        for t in primitives
+        for step in range(len(t.transitions))
+    ]
     origins = [
         (lerobot_libero_state(t.transitions[0].observation.state).tolist(), step)
         for t in primitives
@@ -628,6 +701,8 @@ def test_a_report_that_labeled_otherwise_or_missed_a_manifest_is_refused(ingeste
         ({"teacher_store": "/t", "teacher_manifest": "/m.json"}, r"does not support .*\['teacher_store'\]"),
         ({"teacher_manifest": "/m.json"}, "teacher_manifest and teacher_store must be set together"),
         ({"instruction_dropout": 0.5}, r"does not support .*\['instruction_dropout'\]"),
+        ({"train_grasp_recoveries": True}, r"does not support .*\['train_grasp_recoveries'\]"),
+        ({"train_grasp_recoveries": True, "exclude_flagged": False}, "needs exclude_flagged"),
         ({"instruction_dropout": 1.0}, r"instruction_dropout must be in \[0, 1\)"),
         ({"primitive_store": "/p"}, "primitive_manifests are read from primitive_store; set both, or neither"),
     ],

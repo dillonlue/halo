@@ -115,7 +115,7 @@ def _reject_off_family_args(args: LiberoFlowSFTScriptArguments, family: LiberoFl
             primitive_store=args.primitive_store,
             teacher_store=args.teacher_store,
         )
-        reject_non_default_args(context, args, "exclude_flagged", "instruction_dropout")
+        reject_non_default_args(context, args, "exclude_flagged", "train_grasp_recoveries", "instruction_dropout")
         return
     if not args.exclude_flagged:
         reject_unsupported_args(context, subgoal_report=args.subgoal_report)
@@ -207,11 +207,23 @@ def main():
         policy_class=family.binding_class,
         chunk_len=policy.config.chunk_size,
     )
+    retries = []
     if is_command_flow_family(family) and args.exclude_flagged:
         manifests = [*train_manifests, *(args.eval_manifests or [])]
         flagged = read_flagged_demonstrations(args.subgoal_report, manifests, chunk_steps=policy.config.chunk_size)
+        if args.train_grasp_recoveries:
+            retries = [w for w in windows["train"] if w.trajectory_id in flagged]
         windows = {split: [w for w in kept if w.trajectory_id not in flagged] for split, kept in windows.items()}
     train_rows = family.window_rows(policy, store, windows["train"], stride=args.decision_stride)
+    if args.train_grasp_recoveries:
+        recovery_rows = family.window_rows(policy, store, retries, stride=args.decision_stride, recoveries_only=True)
+        if not recovery_rows:
+            raise ValueError(
+                "No successful empty-grasp retries in the training split. Disable train_grasp_recoveries."
+            )
+        if is_global_main_process():
+            logger.info("Adding %d rows from successful empty-grasp retries", len(recovery_rows))
+        train_rows.extend(recovery_rows)
     if args.primitive_manifests is not None:
         primitive_store = TrajectoryStore(args.primitive_store)
         primitives = _split_windows(

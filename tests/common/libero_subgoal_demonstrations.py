@@ -33,7 +33,16 @@ def pointing_down(yaw_deg):
 
 
 def subgoal_demonstration(
-    images: ImageStore, trajectory_id, commands, *, gaps=None, heights=None, positions=None, yaws=None, rotations=None
+    images: ImageStore,
+    trajectory_id,
+    commands,
+    *,
+    gaps=None,
+    heights=None,
+    positions=None,
+    yaws=None,
+    rotations=None,
+    frame_shape=SUBGOAL_FRAME_SHAPE,
 ):
     """A LIBERO demonstration of the milk task commanding the gripper ``commands``, the fingers ``gaps`` apart, the end
     effector at ``positions`` (or at ``heights`` above the origin), pointing down turned ``yaws`` degrees or at the
@@ -48,8 +57,8 @@ def subgoal_demonstration(
             observation=RobotObservation(
                 step_index=t,
                 images=(
-                    images.put(np.full(SUBGOAL_FRAME_SHAPE, t, dtype=np.uint8), LIBERO_SCENE_CAMERA),
-                    images.put(np.full(SUBGOAL_FRAME_SHAPE, 255 - t, dtype=np.uint8), LIBERO_WRIST_CAMERA),
+                    images.put(np.full(frame_shape, t, dtype=np.uint8), LIBERO_SCENE_CAMERA),
+                    images.put(np.full(frame_shape, 255 - t, dtype=np.uint8), LIBERO_WRIST_CAMERA),
                 ),
                 state={
                     "robot0_eef_pos": tuple(positions[t]),

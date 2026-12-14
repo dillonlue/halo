@@ -1,0 +1,71 @@
+# Command-conditioned flow-matching SFT of Ministral 3 3B's recovery-75 checkpoint on LIBERO-Object and
+# LIBERO-Spatial: ministral3-3b-command-flow.yaml's policy, objective and schedule, trained beside two more row
+# sources. train_grasp_recoveries adds the successful retries after an empty grasp from the training demonstrations the
+# subgoal report flags (exclude_flagged, on by default, keeps every flagged demonstration out otherwise), and
+# primitive_store with primitive_manifests adds the balanced simulator primitives build_libero_primitives.py writes,
+# which add flow matching alone. Check the labels of all four demonstration manifests first (check_libero_subgoals.py),
+# build the primitives, set the paths, and launch:
+#   HALO_FP32_MATMUL_PRECISION=high halo launch libero-flow-sft <this config>
+# check_command_following.py checks the saved expert against ministral3-3b-command-flow.bars.json, beside this file.
+# Agent page: agent-docs/robotics/vlm-conditioning.md
+
+# --- Policy: recovery-75 and the expert, trained whole in fp32 ---
+model_name_or_path: princeton-halo/ministral_3b_checkpoint_250_recovery_checkpoint_75
+model_revision: 27222d0cd7ae7aece552d91ec1099fbf71f7fe10
+attn_implementation: sdpa
+flow_family: vlm_command
+trainable_scope: full
+bf16: false
+bf16_optimizer: false
+# The vlm expert recovery-75's frozen-backbone SFT saved (ministral3-3b-libero-flow.yaml over this checkpoint).
+init_expert: /path/to/libero-flow-ministral3-3b-r75
+flow_loss_weight: 1.0
+command_features: true
+
+# --- Demonstrations: one train manifest per suite, its validation manifest in the same order, and the label check of
+# all four ---
+demonstration_store: /path/to/libero/store
+dataset:
+  - /path/to/libero/manifests/libero_object/train.json
+  - /path/to/libero/manifests/libero_spatial/train.json
+eval_manifests:
+  - /path/to/libero/manifests/libero_object/validation.json
+  - /path/to/libero/manifests/libero_spatial/validation.json
+subgoal_report: /path/to/subgoal-check/report.json
+decision_stride: 4
+eval_decision_stride: 16
+train_grasp_recoveries: true
+
+# --- Primitives: the balanced train manifests of both suites ---
+primitive_store: /path/to/primitives/store
+primitive_manifests:
+  - /path/to/primitives/balanced-manifests/libero_object/train.json
+  - /path/to/primitives/balanced-manifests/libero_spatial/train.json
+
+# --- Training: one pass, 32 windows a step; the backbone at learning_rate, the expert and its command projection at
+# expert_learning_rate, each decaying to a tenth of its own rate ---
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 8
+num_train_epochs: 1
+learning_rate: 1.0e-05
+expert_learning_rate: 1.0e-04
+lr_scheduler_type: cosine_with_min_lr
+lr_scheduler_kwargs:
+  min_lr: 1.0e-06
+warmup_steps: 0.03
+gradient_checkpointing: false
+
+# --- Evaluation: eval_loss, and the held-out command metrics beside it ---
+eval_strategy: steps
+eval_steps: 250
+per_device_eval_batch_size: 4
+
+# --- Output: the backbone and the expert, as the family saves them, at the end ---
+output_dir: checkpoints/libero-command-flow-ministral3-3b-retries-primitives
+save_strategy: "no"
+
+# --- Logging ---
+logging_first_step: true
+
+# --- Data: the collator decodes two frames per window ---
+dataloader_num_workers: 6

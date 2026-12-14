@@ -22,8 +22,10 @@ from halo.robotics.datasets.libero_subgoals import (
     SubgoalPhase,
     SubgoalSegment,
     build_subgoal_label_report,
+    find_grasp_retry,
     window_commands,
 )
+from halo.robotics.feedback.feedback_workers import RuleFeedbackWorker
 from halo.robotics.libero import (
     LIBERO_GRIPPER_INDEX,
     EndEffectorPose,
@@ -187,17 +189,36 @@ def build_libero_command_feature_rows(
     return torch.stack(vectors)
 
 
+@dataclass(frozen=True)
+class _CommandLabels:
+    segments: tuple[SubgoalSegment, ...]
+    phases: tuple[SubgoalPhase, ...]
+    plans: bool
+    feedback: str | None = None
+
+
 def _label_segments(
-    trajectory: RobotTrajectory, chunk_steps: int
-) -> tuple[tuple[SubgoalSegment, ...], tuple[SubgoalPhase, ...], bool]:
-    """The command segments of ``trajectory``, each step's phase, and whether a segment's first step samples its
-    command: a demonstration's subgoal segments over ``chunk_steps``, which plan; a primitive's one segment, which
-    carries the command it was given."""
+    trajectory: RobotTrajectory, chunk_steps: int, recovery_rule: RuleFeedbackWorker | None
+) -> _CommandLabels | None:
+    """A primitive carries its given command. A demonstration plans at each segment's first step.
+    With a recovery rule, keep only a verified retry that starts on the rule's empty-grasp observation."""
+    if recovery_rule is not None and (trajectory.source != "demonstration" or not trajectory.success):
+        return None
     if trajectory.source == "primitive":
         segment = primitive_segment(trajectory)
-        return (segment,), (segment.phase,) * segment.stop, False
+        return _CommandLabels((segment,), (segment.phase,) * segment.stop, False)
     report = build_subgoal_label_report(trajectory, chunk_steps=chunk_steps)
-    return report.segments, report.phases, True
+    if recovery_rule is None:
+        return _CommandLabels(report.segments, report.phases, True)
+    retry = find_grasp_retry(report, chunk_steps=chunk_steps)
+    if retry is None or retry[0].start < recovery_rule.window:
+        return None
+    step = retry[0].start
+    feedback = recovery_rule.find_empty_grasp_correction(
+        trajectory.transitions[step].observation,
+        closing=trajectory.transitions[step - 1].executed_action[LIBERO_GRIPPER_INDEX] > 0,
+    )
+    return _CommandLabels(retry, report.phases, True, feedback) if feedback else None
 
 
 def with_dropped_instructions(
@@ -473,7 +494,13 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         return load_flow_heads(policy, init_expert, getattr(torch, flow_heads_dtype(policy)), kept=fresh)
 
     def window_rows(
-        self, policy: CommandFlowExpertPolicy, store: TrajectoryStore, windows: Sequence[ActionWindow], *, stride: int
+        self,
+        policy: CommandFlowExpertPolicy,
+        store: TrajectoryStore,
+        windows: Sequence[ActionWindow],
+        *,
+        stride: int,
+        recoveries_only: bool = False,
     ) -> list[dict[str, Any]]:
         """The base's rows of each demonstration's ``stride``-th steps and of the first step of each of its subgoal
         segments over chunks of the expert's ``chunk_size``, each labeled with its segment: the ``phase`` and the
@@ -481,16 +508,24 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         segment. ``span_sampled`` is true on the first step's row alone: the planning decision, where the command's
         ``move_by`` starts. A primitive's rows carry its given command from its first step and add no cross-entropy.
         Both sources carry the issuing step's 8-D state as ``command_state`` and the steps since as ``command_steps``.
-        Raises when the windows omit a segment's start or are out of step order."""
+        With ``recoveries_only``, rows begin at a verified retry and show its empty-grasp correction.
+        Each row supervises actions only until its segment ends. Raises when the windows omit a segment's start or
+        are out of step order."""
+        rule = RuleFeedbackWorker() if recoveries_only else None
         labels = {}
-        for window in windows:
-            if window.trajectory_id not in labels:
-                labels[window.trajectory_id] = _label_segments(
-                    store.read(window.trajectory_id), policy.config.chunk_size
-                )
-        starts = {(trajectory, s.start) for trajectory, (segments, _, _) in labels.items() for s in segments}
-        chosen = [w for w in windows if w.step_index % stride == 0 or (w.trajectory_id, w.step_index) in starts]
-        missing = starts - {(window.trajectory_id, window.step_index) for window in chosen}
+        for trajectory in dict.fromkeys(w.trajectory_id for w in windows):
+            label = _label_segments(store.read(trajectory), policy.config.chunk_size, rule)
+            if label is not None:
+                labels[trajectory] = label
+        stops = {(trajectory, s.start): s.stop for trajectory, label in labels.items() for s in label.segments}
+        chosen = [
+            w
+            for w in windows
+            if w.trajectory_id in labels
+            and w.step_index >= labels[w.trajectory_id].segments[0].start
+            and (w.step_index % stride == 0 or (w.trajectory_id, w.step_index) in stops)
+        ]
+        missing = stops.keys() - {(window.trajectory_id, window.step_index) for window in chosen}
         if missing:
             raise ValueError(
                 f"window_rows labels a segment's command at its first step, and the windows lack {sorted(missing)[:3]}: "
@@ -503,7 +538,8 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
         for index, window in enumerate(chosen):
             by_trajectory.setdefault(window.trajectory_id, []).append(index)
         for trajectory_id, indices in by_trajectory.items():
-            segments, phases, plans = labels[trajectory_id]
+            label = labels[trajectory_id]
+            segments = label.segments
             steps = [chosen[index].step_index for index in indices]
             for index, step, (command, first) in zip(indices, steps, window_commands(segments, steps), strict=True):
                 key = canonical_json(dataclasses.asdict(command))
@@ -513,10 +549,19 @@ class VlmCommandLiberoFlowFamily(VlmLiberoFlowFamily):
                     )
                 if first:
                     command_state, issued_step = rows[index]["state"], step
+                    stop = stops[trajectory_id, step]
+                window = chosen[index]
+                remaining = stop - step
+                if remaining < window.chunk_len and window.target_mask[remaining]:
+                    clipped = ActionWindow.from_actions(
+                        trajectory_id, step, window.context, window.actions[:remaining], window.chunk_len
+                    )
+                    rows[index].update(actions=clipped.actions.tolist(), target_mask=clipped.target_mask.tolist())
                 rows[index].update(
                     span_ids=list(spans[key]),
-                    span_sampled=first and plans,
-                    phase=phases[step],
+                    span_sampled=first and label.plans,
+                    phase=label.phases[step],
+                    feedback=label.feedback,
                     command_state=command_state,
                     command_steps=step - issued_step,
                 )

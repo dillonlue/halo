@@ -146,6 +146,10 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
             "windows; false keeps them and reads no report."
         },
     )
+    train_grasp_recoveries: bool = field(
+        default=False,
+        metadata={"help": "Add successful retries after an empty grasp from flagged training demonstrations."},
+    )
     primitive_store: str | None = field(
         default=None,
         metadata={"help": "Trajectory store build_libero_primitives.py wrote; unset = no primitives."},
@@ -178,7 +182,14 @@ class LiberoFlowSFTScriptArguments(CommonScriptArguments):
         require_int(owner, ge=1, **present(expert_save_steps=self.expert_save_steps))
         require_finite(owner, ge=0, **present(flow_loss_weight=self.flow_loss_weight))
         require_finite(owner, gt=0, **present(expert_learning_rate=self.expert_learning_rate))
-        require_bool(owner, exclude_flagged=self.exclude_flagged, **present(command_features=self.command_features))
+        require_bool(
+            owner,
+            exclude_flagged=self.exclude_flagged,
+            train_grasp_recoveries=self.train_grasp_recoveries,
+            **present(command_features=self.command_features),
+        )
+        if self.train_grasp_recoveries and not self.exclude_flagged:
+            raise ValueError(f"{owner}: train_grasp_recoveries needs exclude_flagged to discard the failed attempts")
         require_finite(owner, ge=0, lt=1, instruction_dropout=self.instruction_dropout)
         if (self.primitive_store is None) != (self.primitive_manifests is None):
             raise ValueError(f"{owner}: primitive_manifests are read from primitive_store; set both, or neither")

@@ -492,6 +492,8 @@ The `vlm_command` family trains its commands on the same demonstrations
   phase and command span, as `render_tool_command_ids` writes it through the family's template. The segment's first
   step is its one planning row, which samples the span, so a `move_by` label runs from the step that plans it. The
   segment's other rows carry the span. Validation rows are cut the same way at `eval_decision_stride`.
+- Each window masks and zero-pads actions from the next command onward. A reach window ends before the first
+  gripper close, which becomes the first target of the grasp window.
 - The loss is the span's cross-entropy over planning rows alone, plus `flow_loss_weight` times flow matching over every
   row under its span ([Command spans](flow-expert.md#command-spans)). A carried span adds no cross-entropy: mid-segment,
   the right command would be the rest of the move, not the label.
@@ -510,7 +512,8 @@ The `vlm_command` family trains its commands on the same demonstrations
   does.
 - `exclude_flagged` leaves out every train and validation demonstration that `subgoal_report` flags, the
   [label checker's](demonstrations.md#checking-the-labels) `report.json`. The report must hold each manifest the run
-  reads, found by its digest, labeled at the expert's `chunk_size`.
+  reads, found by its digest, labeled at the expert's `chunk_size`. With that filter, `train_grasp_recoveries`
+  can add [successful retries after an empty grasp](demonstrations.md#checking-the-labels) to training.
 - `primitive_store` and `primitive_manifests` add the train rows of [primitives](demonstrations.md#primitive-commands)
   at `decision_stride`, after the demonstrations'. A primitive's rows carry its command from its first step and none
   samples it: the command was given, not chosen from the observation, so they add flow matching alone. The bounds stay
@@ -529,6 +532,8 @@ The `vlm_command` family trains its commands on the same demonstrations
 - The recipe saves the policy every 300 steps into `expert-<step>`, about 15.5 GB each, and its run sets
   `HALO_FP32_MATMUL_PRECISION=high`, TF32 for the SFT's matmuls; rollouts and the RL update keep `highest`. The bars
   its command check holds the result to are beside it, `ministral3-3b-command-flow.bars.json`.
+- `ministral3-3b-command-flow-retries-primitives.yaml` trains the same policy and schedule with
+  `train_grasp_recoveries` and the balanced primitive train manifests, and saves only at the end.
 
 The fields are in [LiberoFlowSFTScriptArguments](../reference/configuration-reference.md#liberoflowsftscriptarguments).
 `tests/cpu/robotics/test_libero_command_flow_sft.py` runs the family on a tiny Ministral 3. A full-scope run lowers
