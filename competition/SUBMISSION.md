@@ -31,6 +31,8 @@ The main comparison uses all ten tasks per suite, starts 0 and 1 and ten paired 
 
 ## How to reproduce
 
+[Read the write-up and compare all three policies](https://huggingface.co/spaces/princeton-halo/halo-robotics-writeup).
+
 From the checkout root, score one seed on both suites with NVIDIA EGL available.
 
 ```bash
