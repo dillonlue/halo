@@ -155,6 +155,38 @@ python scripts/robocasa/collect_rollouts.py --policy gem4 --model <libero-object
     --cohort libero-spatial-gem4-mean-10x5.json --sim-endpoints <urls> --store <rollouts>
 ```
 
+### Scoring a checkpoint on LIBERO
+
+`examples/rl/libero/cohorts/` holds the two cohorts the SmolVLA and Ministral GRPO comparisons were scored on,
+byte for byte: `libero-spatial-primary.json` and `libero-object-primary.json`, each suite's ten tasks at init states
+0 and 1, 256-pixel frames, eight executed actions per decision and the `sqrt_tau` schedule at scale 0.4 with ten
+steps. `libero-spatial-smoke.json` keeps the first Spatial episode alone, for checking the setup; its rate is not a
+benchmark.
+
+`evaluate_libero.py` scores a flow policy on them in one command. It builds the simulator environment under
+`--sim-env` when its LIBERO config is missing: Python 3.11 from halo-libero's `uv.lock`, LIBERO at its pinned commit
+and the robosuite logging change of [Install](libero-simulator.md#install), whose files the cohorts' simulator identity
+hashes. It then runs `collect_rollouts.py` on each cohort at `--seed` with group size 1 and no feedback, on one fresh
+server per episode (`MUJOCO_GL=egl`) that it stops when the cohort is done, scores each store with
+`report_evaluation.py`, and prints one line `{"event": "score", "successes", "attempts", "success_rate", "cohorts"}`,
+also written to `<out>/score.json`. A Hub `--model` is downloaded at `--revision`, which it requires.
+
+```bash
+# The pretrained SmolVLA, its action expert in fp32 as the GRPO rounds start from it
+python scripts/robocasa/prepare_flow_rl.py --policy smolvla --model HuggingFaceVLA/smolvla_libero --out /data/smolvla-start
+python scripts/robocasa/evaluate_libero.py --policy smolvla --model /data/smolvla-start --seed 11 \
+    --sim-env /data/libero-sim --out /data/scores/smolvla-start-11
+# A final checkpoint
+python scripts/robocasa/evaluate_libero.py --policy smolvla --model rl/smolvla/round-3/policy/checkpoint-<n> \
+    --seed 11 --sim-env /data/libero-sim --out /data/scores/smolvla-grpo-11
+# Smoke: one task at one init state
+python scripts/robocasa/evaluate_libero.py --policy smolvla --model /data/smolvla-start --seed 11 \
+    --cohort examples/rl/libero/cohorts/libero-spatial-smoke.json --sim-env /data/libero-sim --out /data/scores/smoke
+```
+
+The servers render through EGL, which the Halo image does not ship: a server there exits at import. They need the
+host's NVIDIA EGL (Apptainer's `--nv` with the host's `egl_vendor.d`) or, on a host without a GPU, Mesa's llvmpipe.
+
 ## Command following
 
 `halo/robotics/evaluation/command_following.py` measures, offline, how a command flow expert writes and follows

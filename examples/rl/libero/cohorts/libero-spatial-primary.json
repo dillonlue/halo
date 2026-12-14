@@ -1,0 +1,502 @@
+{
+ "digest": "9442e1b49c52034688d51bb3662095e02554c5b64fd8c3122f1d5bc4852840ee",
+ "cohort": {
+  "schema_version": "1.3",
+  "type": "EvaluationCohort",
+  "data": {
+   "name": "smolvla-spatial-eval-sde",
+   "simulator": {
+    "libero": {
+     "version": "0.1.0",
+     "source_sha256": "87af2b34e99c94315777f5a18cbbafe7249baca7016eefd30c407662d76af11d"
+    },
+    "libero-bddl-files": {
+     "sha256": "1e6f49a418834ddb28961788c1abecd1a3b34c8a49906e355115ddf2a6be8e9f"
+    },
+    "libero-init-states": {
+     "sha256": "618f4182b85f869c43623bef151446981b4893b2194bf42f2561bfd13b7fa125"
+    },
+    "libero-assets": {
+     "sha256": "d360eb5c2c3e086d09f62e37f267d48da4ea24b58784e2ea1406a78ff1c3867f"
+    },
+    "robosuite": {
+     "version": "1.4.0",
+     "source_sha256": "54ff1e92356d6996eb5e51f533f58b7e6a7a151fd8eb8364ca5285ef78c89186"
+    },
+    "mujoco": {
+     "version": "3.3.1"
+    },
+    "halo-libero": {
+     "source_sha256": "eef8bfb3f0a69ec41ba65cee60f88f5c4c0bd785621f6b5a40dccfda0cb2ce6b"
+    },
+    "halo-simulator-server": {
+     "source_sha256": "cc2246963a3f4a0ac4f4b0842499cb32d84339163deb27af9a58c3a103cb9696"
+    }
+   },
+   "horizons": {
+    "pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_from_table_center_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_in_the_top_drawer_of_the_wooden_cabinet_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_on_the_ramekin_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_next_to_the_cookie_box_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_on_the_stove_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    },
+    "pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate": {
+     "horizon": 220,
+     "source": "native",
+     "native_horizon": 220
+    }
+   },
+   "settings": {
+    "executed_steps": 8,
+    "sampling": {
+     "flow_schedule": {
+      "kind": "sqrt_tau",
+      "scale": 0.4,
+      "num_steps": 10
+     }
+    }
+   },
+   "episodes": [
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 0,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "7137acb89aecde0bb4f87bef4f75691e5d1db1b3b931d8f76238c73534618d34"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_between_the_plate_and_the_ramekin_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 0,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "6f47e28e1d7382d9b44bf0cc0abc9ace0670bc2d5ee0d588d5f80afb4193be58"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 1,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "b76da4bd3113e994f1cb85a2fa0d2249f991811905edb1d8fa59b2e80db771b8"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_next_to_the_ramekin_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 1,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "0ab194b91382d47b1c3d787cd8b28f2042a58240d177cd48a66491d88374b738"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_from_table_center_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_from_table_center_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 2,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "bcfa25cdc42fc0b00d5f5aa1beb7372141179ecb157d5cba51148482f7a8bb22"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_from_table_center_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_from_table_center_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 2,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "4444f301f66f6a325574e602593727cbbd15cf7620f3c3d8a487b9999a4b8812"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 3,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "d76b4ac4dc13aa08e9fdf811e1e06b8720485f04ee00df4d722acc222fdffea3"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_on_the_cookie_box_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 3,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "075cbbed890a6ae46f9b3bedc03d4bbd8d441a461ee9f1c50439f7c3c50a2efe"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_in_the_top_drawer_of_the_wooden_cabinet_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_in_the_top_drawer_of_the_wooden_cabinet_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 4,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "030077f7311eca8909d00443bb708a1105d41acc31e78512c6f36a8aac57f2c7"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_in_the_top_drawer_of_the_wooden_cabinet_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_in_the_top_drawer_of_the_wooden_cabinet_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 4,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "5feb39ee7ea65781d9a45b0626b31ab475bf5580e92b0703081a740a62c9effd"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_on_the_ramekin_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_on_the_ramekin_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 5,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "55b8454f6a553505435ac79e8fab83b71c404e46aea2a101d2f6965a715707f0"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_on_the_ramekin_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_on_the_ramekin_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 5,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "1522ee30b64338e667ab6a33622aa82ed2bdee79c5d6d44d0770ccd19a77bad6"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_next_to_the_cookie_box_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_next_to_the_cookie_box_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 6,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "a989b6a7a69f5bd5e9bf4374d569a930c72edee1784cb56f899bec6a8ac85d4e"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_next_to_the_cookie_box_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_next_to_the_cookie_box_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 6,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "b12a5b125dc955bb88619d8c261ebf44b02a49ba16aa6a1d28ab7adb2b67870d"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_on_the_stove_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_on_the_stove_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 7,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "ebf986e30e16b948fe38fa4a4d34d650703ba4e9fd0352ffcffef0d5f08c061f"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_on_the_stove_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_on_the_stove_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 7,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "21adaa6479a3b1d835335218e8347009de1bfa8b9169a0eb59d7df158a9e2655"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 8,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "5228a5e948716cabeeceac6c591234fc2bd8cff02bd83a5893bd615998789dc0"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_next_to_the_plate_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 8,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "717f8de6b52662250df5947cdb887945bedaa78641808ef306ad790bae2f2603"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate-libero_spatial-seed0",
+     "task": "pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 0,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 9,
+      "init_state_id": 0
+     },
+     "expected_initial_state_digest": "d5541bb8ee364e3efc1b994a4476e60e0a6eebc3c647ee390d3cb7ebebdca078"
+    },
+    {
+     "episode_id": "libero-spatial-joint-eval-sde-10x5-pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate-libero_spatial-seed1",
+     "task": "pick_up_the_black_bowl_on_the_wooden_cabinet_and_place_it_on_the_plate",
+     "scene_split": "libero_spatial",
+     "seed": 1,
+     "horizon": 220,
+     "cameras": [
+      "agentview",
+      "robot0_eye_in_hand"
+     ],
+     "image_height": 256,
+     "image_width": 256,
+     "scene": null,
+     "expected_scene": {
+      "suite": "libero_spatial",
+      "task_id": 9,
+      "init_state_id": 1
+     },
+     "expected_initial_state_digest": "2fdde9fecef49204b7e9d7ba2995bfe486a8bdc393563c54deb38c40bd656d9f"
+    }
+   ]
+  }
+ }
+}
