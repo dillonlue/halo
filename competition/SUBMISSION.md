@@ -15,57 +15,44 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-Halo trained language models only. It now post-trains robot policies whose actions are continuous: a native LIBERO
-simulator server (`packages/halo-libero`), a flow-matching action expert that reads a vision-language backbone's
-features, command-conditioned SFT of backbone and expert together, and Flow-SDE GRPO (`halo/robotics/`,
-`halo/trainers/continuous_policy/`). Ministral 3B Instruct can only write text. Four supervised stages turned it into
-a policy that writes a command and lets a 27.6M-parameter flow expert execute it. The stages were 250 updates on
-Neso-18K, then 75 updates mixing on-policy distillation from the base model with robotics SFT, then a flow expert over
-the frozen backbone, then 914 full-weight updates on 29,222 command windows.
+Ministral 3B Instruct lacks a robot action head. We trained it on Neso-18K for 250 updates, then mixed robotics examples with on-policy distillation for 75 updates. We trained a flow expert on frozen features, then trained the expert and backbone together on 29,222 command windows. We chose the supervised policy because seven further Flow-SDE GRPO updates to its expert yielded no measurable gain.
 
 ## Result
 
-The command-flow SFT policy solves 75 of 200 LIBERO-Spatial and 116 of 200 LIBERO-Object episodes. Each suite has 20
-starts (init states 0 and 1 of the ten tasks), and each start ran once under each of ten policy sampling seeds, on
-one H200. The base model has no action head, so this protocol gives it no score. Supervised training drives the
-result: a fifth stage of seven Flow-SDE GRPO updates of the expert changed Spatial from 75 to 74 and left Object at
-116. On the eight seeds added after checkpoint selection it went from 61 to 59 on Spatial and from 89 to 88 on
-Object.
+| Successful episodes | Command SFT | After GRPO |
+|---|---:|---:|
+| Spatial | 75/200 | 74/200 |
+| Object | 116/200 | 116/200 |
+| Spatial, eight later seeds | 61/160 | 59/160 |
+| Object, eight later seeds | 89/160 | 88/160 |
+
+The main comparison uses all ten tasks per suite, starts 0 and 1 and ten paired policy seeds. Each decision uses ten denoising steps and executes up to eight actions. The seeds vary action noise across the same starts.
 
 ## How to reproduce
 
+From the checkout root, score one seed on both suites with NVIDIA EGL available.
+
 ```bash
 python scripts/robocasa/evaluate_libero.py --policy command_flow_expert \
-    --model princeton-halo/ministral-3-3b-libero-command-flow-sft --revision 7b41c0e866176d0df245a91318ef44ebb39aa79a \
-    --seed 23 --sim-env /tmp/libero-sim --out /tmp/libero-score-ministral-23
+  --model princeton-halo/ministral-3-3b-libero-command-flow-sft \
+  --revision 7b41c0e866176d0df245a91318ef44ebb39aa79a \
+  --seed 23 --sim-env /tmp/libero-sim \
+  --out /tmp/libero-score-ministral-23
 ```
 
-It runs on one H200 and scores both suites at one sampling seed. The GRPO policy is the same command at
-`--revision 3b37705defff817145ff71ef191c564554f64d2c`. The simulator renders through EGL, which the public Halo image does not ship. Under Docker the
-container needs the NVIDIA graphics capability (`NVIDIA_DRIVER_CAPABILITIES=all`) and the EGL loader
-(`apt-get install -y libegl1`); our runs used Apptainer with the host's EGL. `human-docs/robot-results.md` covers the five training
-stages and the full ten-seed evaluation.
+For the GRPO comparison, keep the same model and change the revision to `3b37705defff817145ff71ef191c564554f64d2c`. We used one H200 per checkpoint. We have no separate timing for this model. Use a fresh output directory each time. Read the suite counts under `cohorts` in `score.json`. [Reproduce the full comparison](REPRODUCE.md) or recount the [saved episodes](results/evidence/ten-seed-matrix/episodes.csv) with `python competition/results/registry.py check`.
 
 ## What it builds on
 
-- https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16
-- https://huggingface.co/datasets/molinx-ai/Neso-18K
-- https://arxiv.org/html/2612.02557v1#A3.SS4
-- https://huggingface.co/datasets/lerobot/libero_object_image
-- https://huggingface.co/datasets/lerobot/libero_spatial_image
-- https://github.com/Lifelong-Robot-Learning/LIBERO
-- https://arxiv.org/abs/2505.05470
-- https://arxiv.org/abs/2510.25889
+[Ministral 3B](https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-BF16) · [Neso-18K](https://huggingface.co/datasets/molinx-ai/Neso-18K) · [Neso method](https://arxiv.org/html/2612.02557v1#A3.SS4) · [Object demos](https://huggingface.co/datasets/lerobot/libero_object_image) · [Spatial demos](https://huggingface.co/datasets/lerobot/libero_spatial_image) · [LIBERO](https://github.com/Lifelong-Robot-Learning/LIBERO) · [Flow-GRPO](https://arxiv.org/abs/2505.05470) · [πRL](https://arxiv.org/abs/2510.25889)
 
 ## Limits
 
-GRPO did not improve the policy. The team's report gives 7 of 360 on its general holdout for the joint VLA SFT model
-against 159 of 360 for the base model. That evaluation left no record and does not name the checkpoint it scored.
-Command following for reversed translations reached 20.7% against an 80% bar, and the effect of the grasp-retry
-examples was not isolated. The SFT data cover every evaluated task, so generalization to unseen tasks is untested.
+The original chat model cannot run this action interface, so its baseline is unmeasured. SFT covered all evaluated tasks. A general benchmark result of 7/360 after joint training has no surviving checkpoint identifier. We cannot attribute it to the submitted weights. Reversed translations reached 20.7% against an 80% target.
 
 ## Acknowledgment
 
 <!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
 - Rules read and accepted by: @phucta0405, 2026-12-13
+- Rules read and accepted by: @dillonlue, 2026-12-13
