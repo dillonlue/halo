@@ -52,7 +52,7 @@
    "success_rate": 0.66,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -158,7 +158,7 @@
    "success_rate": 0.705,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
-   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -271,7 +271,7 @@
    "success_rate": 0.895,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -377,7 +377,7 @@
    "success_rate": 0.9,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
-   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -490,7 +490,7 @@
    "success_rate": 0.375,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -597,7 +597,7 @@
    "success_rate": 0.37,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 220; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": "competition/recipes/ministral3-3b-command-flow-grpo.yaml (job 19465473; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
-   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-spatial-primary.json --sim-env <dir> --out <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -711,7 +711,7 @@
    "success_rate": 0.58,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -818,7 +818,7 @@
    "success_rate": 0.58,
    "protocol": "closed-loop, one episode per (task, init state, sampling seed); 10 SDE denoising steps (sqrt_tau, scale 0.4); execute 8 actions per decision; horizon 280; timeout/invalid = failure; no feedback; Halo 276d106b",
    "training_config": "competition/recipes/ministral3-3b-command-flow-grpo.yaml (job 19465473; cohort examples/rl/libero/cohorts/libero-spatial-train.json)",
-   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy command_flow_expert --model <checkpoint> [--revision <commit>] --seed <sampling seed> --cohort examples/rl/libero/cohorts/libero-object-primary.json --sim-env <dir> --out <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -923,7 +923,7 @@
    "success_rate": 0.7333333333333333,
    "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -963,7 +963,7 @@
    "success_rate": 0.7333333333333333,
    "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
    "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -1003,7 +1003,7 @@
    "success_rate": 0.9666666666666667,
    "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -1043,7 +1043,7 @@
    "success_rate": 0.9666666666666667,
    "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
    "training_config": "examples/rl/libero/smolvla-grpo.yaml (run unchanged, job 19451945)",
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy smolvla --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -1083,7 +1083,7 @@
    "success_rate": 0.36666666666666664,
    "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -1123,7 +1123,7 @@
    "success_rate": 0.36666666666666664,
    "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -1163,7 +1163,7 @@
    "success_rate": 0.6666666666666666,
    "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 0 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -1203,7 +1203,7 @@
    "success_rate": 0.6666666666666666,
    "protocol": "same as ten-seed matrix; not reported as a primary score in #153",
    "training_config": null,
-   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite cohort> --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir>",
+   "evaluation_command": "python scripts/robocasa/collect_rollouts.py --policy command_flow_expert --model <checkpoint> --cohort <suite>-primary.json --seed <sampling seed> --group-size 1 --feedback none --policy-version 1 --sim-endpoints <20 halo-libero servers> --store <dir> (ten-seed-matrix/evaluate); scripts/robocasa/evaluate_libero.py makes the same call",
    "source_commit": "276d106b420404e586656a0302cd817066ceca4e",
    "raw_evidence": [
     {
@@ -2393,6 +2393,106 @@
    "hardware": "1x NVIDIA H200 (della, Princeton)",
    "runtime": null,
    "verification_status": "REPORTED_NOT_INDEPENDENTLY_VERIFIED"
+  },
+  {
+   "id": "evaluate-libero-check/smol/base/seed11",
+   "model_id": "princeton-halo/smolvla-libero-rl-start",
+   "revision": "prepared on the GPU node from HuggingFaceVLA/smolvla_libero@6721902b",
+   "method": "no RL",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "prepare_flow_rl output, fingerprint a7acd634",
+   "successes": 27,
+   "success_rate": 0.675,
+   "per_cohort": {
+    "LIBERO-Spatial": [
+     10,
+     20
+    ],
+    "LIBERO-Object": [
+     17,
+     20
+    ]
+   },
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model <prepared release> --seed 11 --sim-env <dir> --out <dir>",
+   "raw_evidence": [
+    {
+     "artifact": "evalcmd-19608005/smol-base-11/score.json",
+     "sha256": null,
+     "location": "training cluster (job 19608005)"
+    }
+   ],
+   "runtime": "about 6.1 minutes for both suites",
+   "model_family": "SmolVLA",
+   "eval_suite": "LIBERO-Spatial and LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 40,
+   "start_definition": "init states 0 and 1 of each of 10 tasks, per suite",
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": null,
+   "attempts": 40,
+   "protocol": "the ten-seed protocol at one seed, run through scripts/robocasa/evaluate_libero.py",
+   "training_config": null,
+   "source_commit": "42242c637e23a5f7e0c14d33b293612b7f8a7cec",
+   "job_ids": [
+    "19608005"
+   ],
+   "hardware": "1x NVIDIA H200 (della, Princeton), Apptainer with the host's EGL",
+   "verification_status": "VERIFIED",
+   "known_limitations": [
+    "one seed: a check that the command reproduces the recorded counts, not a new measurement of the gain"
+   ]
+  },
+  {
+   "id": "evaluate-libero-check/smol/grpo/seed11",
+   "model_id": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
+   "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
+   "method": "Flow-SDE GRPO round 0, update 4",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo@8fafa6aa, fingerprint 193da925",
+   "successes": 32,
+   "success_rate": 0.8,
+   "per_cohort": {
+    "LIBERO-Spatial": [
+     14,
+     20
+    ],
+    "LIBERO-Object": [
+     18,
+     20
+    ]
+   },
+   "evaluation_command": "python scripts/robocasa/evaluate_libero.py --policy smolvla --model princeton-halo/smolvla-libero-spatial-flow-sde-grpo --revision 8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc --seed 11 --sim-env <dir> --out <dir>",
+   "raw_evidence": [
+    {
+     "artifact": "evalcmd-19608005/smol-grpo-11/score.json",
+     "sha256": null,
+     "location": "training cluster (job 19608005)"
+    }
+   ],
+   "runtime": "about 5.8 minutes for both suites",
+   "model_family": "SmolVLA",
+   "eval_suite": "LIBERO-Spatial and LIBERO-Object",
+   "n_tasks": 10,
+   "n_starts": 40,
+   "start_definition": "init states 0 and 1 of each of 10 tasks, per suite",
+   "sampling_seeds": [
+    11
+   ],
+   "training_seed": null,
+   "attempts": 40,
+   "protocol": "the ten-seed protocol at one seed, run through scripts/robocasa/evaluate_libero.py",
+   "training_config": null,
+   "source_commit": "42242c637e23a5f7e0c14d33b293612b7f8a7cec",
+   "job_ids": [
+    "19608005"
+   ],
+   "hardware": "1x NVIDIA H200 (della, Princeton), Apptainer with the host's EGL",
+   "verification_status": "VERIFIED",
+   "known_limitations": [
+    "one seed: a check that the command reproduces the recorded counts, not a new measurement of the gain"
+   ]
   }
  ]
 }

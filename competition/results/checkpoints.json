@@ -38,10 +38,10 @@
    "revision": "7b41c0e866176d0df245a91318ef44ebb39aa79a",
    "branch": "main",
    "visibility": "private",
-   "license": null,
+   "license": "apache-2.0",
    "contents": "backbone/model.safetensors, flow_heads.safetensors, config.json, conditioning.json (action and proprio bounds), backbone tokenizer and processor",
    "loadable_by": "Halo's command_flow_expert loader",
-   "competition_card": false,
+   "competition_card": true,
    "must_be_public_for_submission": true
   },
   {
@@ -50,10 +50,10 @@
    "revision": "3b37705defff817145ff71ef191c564554f64d2c",
    "branch": "grpo-5e-7",
    "visibility": "private",
-   "license": null,
+   "license": "apache-2.0",
    "contents": "same backbone blob as main, new flow_heads.safetensors, conditioning.json",
    "loadable_by": "Halo's command_flow_expert loader",
-   "competition_card": false,
+   "competition_card": true,
    "must_be_public_for_submission": true,
    "note": "conditioning.json records derived_from.backbone.revision null"
   },
@@ -69,14 +69,24 @@
    "note": "evaluated as the prepare_flow_rl derivative (expert cast to FP32); that prepared copy is not on the Hub"
   },
   {
+   "role": "SmolVLA paired-evaluation baseline and GRPO start: the release prepared by prepare_flow_rl (expert in FP32)",
+   "repo": "princeton-halo/smolvla-libero-rl-start",
+   "revision": "1de11559516eef660f999ae5f35e72ed4c48dce5",
+   "visibility": "private",
+   "license": "apache-2.0",
+   "contents": "model.safetensors (sha256 ad0f1b641721f7f872f2fa782009d51587d600152ab8c1de373746d7357919e2) and config.json (sha256 e1e87f12485a0afed1673669a6ade76074cae30987f22557ab119a5cdd0d0564), both byte-identical to the evaluated baseline's ten-seed-matrix/smol-baseline.sha256",
+   "competition_card": true,
+   "must_be_public_for_submission": true
+  },
+  {
    "role": "SmolVLA Flow-SDE GRPO, round 0 update 4 (job 19451945), final SmolVLA checkpoint",
    "repo": "princeton-halo/smolvla-libero-spatial-flow-sde-grpo",
    "revision": "8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc",
    "visibility": "private",
-   "license": null,
+   "license": "apache-2.0",
    "contents": "model.safetensors (1,310,242,696 B, equal to the evaluated file), config.json with state and action statistics",
    "loadable_by": "Halo's smolvla loader; no LeRobot pre/post-processor files",
-   "competition_card": false,
+   "competition_card": true,
    "must_be_public_for_submission": true
   },
   {
@@ -120,11 +130,60 @@
   }
  ],
  "datasets": [
-  {"repo": "molinx-ai/Neso-18K", "revision": "68c36781", "visibility": "public", "license": "mit", "used_for": "Ministral robotics SFT (250 updates)"},
-  {"repo": "lerobot/libero_object_image", "revision": "e1e080d7df1d0a359dff5c86c222e047549f447f", "visibility": "public", "license": "apache-2.0", "used_for": "flow-expert and command-flow SFT (411 train / 43 validation trajectories)"},
-  {"repo": "lerobot/libero_spatial_image", "revision": "d86c0b94922572b3b657e1d1a3d01f0952ddeb46", "visibility": "public", "license": "apache-2.0", "used_for": "flow-expert and command-flow SFT (390 train / 42 validation trajectories)"},
-  {"repo": "princeton-halo/libero-object-spatial-splits-halo", "visibility": "private", "used_for": "derived LIBERO splits", "must_be_public_for_submission": true},
-  {"repo": "princeton-halo/halo-recovery-sft-ministral3b", "visibility": "private", "used_for": "recovery-75 mixed SFT data (unconfirmed link)", "must_be_public_for_submission": true},
-  {"repo": "princeton-halo/halo-flow-sde-trajectories", "visibility": "private", "used_for": "agent session trajectories (one session so far)", "must_be_public_for_submission": true}
+  {
+   "repo": "molinx-ai/Neso-18K",
+   "revision": "68c36781",
+   "visibility": "public",
+   "license": "mit",
+   "used_for": "Ministral robotics SFT (250 updates)"
+  },
+  {
+   "repo": "lerobot/libero_object_image",
+   "revision": "e1e080d7df1d0a359dff5c86c222e047549f447f",
+   "visibility": "public",
+   "license": "apache-2.0",
+   "used_for": "flow-expert and command-flow SFT (411 train / 43 validation trajectories)"
+  },
+  {
+   "repo": "lerobot/libero_spatial_image",
+   "revision": "d86c0b94922572b3b657e1d1a3d01f0952ddeb46",
+   "visibility": "public",
+   "license": "apache-2.0",
+   "used_for": "flow-expert and command-flow SFT (390 train / 42 validation trajectories)"
+  },
+  {
+   "repo": "princeton-halo/libero-object-spatial-splits-halo",
+   "visibility": "private",
+   "used_for": "derived LIBERO splits",
+   "must_be_public_for_submission": true
+  },
+  {
+   "repo": "princeton-halo/halo-recovery-sft-ministral3b",
+   "visibility": "private",
+   "used_for": "recovery-75 mixed SFT data (unconfirmed link)",
+   "must_be_public_for_submission": true
+  },
+  {
+   "repo": "princeton-halo/halo-flow-sde-trajectories",
+   "visibility": "private",
+   "used_for": "agent session trajectories (one session so far)",
+   "must_be_public_for_submission": true
+  },
+  {
+   "repo": "princeton-halo/smolvla-libero-spatial-grpo-rollouts",
+   "revision": "8e3f55c76629889f116f1305bb02dce14cb058b4",
+   "visibility": "private",
+   "license": "apache-2.0",
+   "used_for": "the 72 training rollouts of the SmolVLA GRPO round",
+   "must_be_public_for_submission": true
+  },
+  {
+   "repo": "princeton-halo/halo-robotics-evidence",
+   "revision": "33aabfb85e390f48f793aee36dd903fb169072ba",
+   "visibility": "private",
+   "license": "apache-2.0",
+   "used_for": "raw run records cited by experiments.json",
+   "must_be_public_for_submission": true
+  }
  ]
 }

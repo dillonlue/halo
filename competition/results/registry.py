@@ -246,7 +246,7 @@ def figures(registry: dict, out_dir: Path) -> list[Path]:
     capability = out_dir / "ministral-general-capability.svg"
     capability.write_text(
         _svg_bars(
-            "Ministral 3B general benchmark, correct of 30 per task (stage-4 VLA: 7 of 360 in all)",
+            "Ministral 3B general benchmark, correct of 30 per task (joint VLA SFT, no surviving record: 7 of 360)",
             groups,
             30,
             "correct",
