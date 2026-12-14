@@ -23,7 +23,7 @@ schema: 1
 #   optimization    opt-<model>   make Halo train that model faster or with less memory
 #   post-training   ft-<model>    post-train that model with Halo so it gets better at something useful
 # The models: gpt-oss, gemma, mistral, inkling, nemotron, hf, meta.
-track: ""
+track: "ft-hf"
 
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
@@ -31,10 +31,10 @@ track: ""
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Flow-SDE GRPO post-trains SmolVLA on native LIBERO in Halo"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Halo now post-trains robot policies with continuous actions: a native LIBERO simulator server (packages/halo-libero), a SmolVLA port, Flow-SDE sampling that records a Gaussian density for every denoising transition, and a clipped group-relative policy update of the action expert (halo/robotics/, halo/trainers/continuous_policy/). One round on nine LIBERO-Spatial tasks, 72 rollouts with one binary reward each and four updates of SmolVLA's action expert and projections (97.5M FP32 parameters, backbone frozen), moved the LIBERO release from 132/200 to 141/200 paired Spatial episodes and from 179/200 to 180/200 on Object, which received no RL."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -55,11 +55,11 @@ base_commit: "19b15ed5fb61303c3bf473e01f29a8006e519ac5"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "python scripts/robocasa/evaluate_libero.py --policy smolvla --model princeton-halo/smolvla-libero-spatial-flow-sde-grpo --revision 8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc --seed 23 --sim-env /tmp/libero-sim --out /tmp/libero-score-smolvla-grpo-23"       # ONE command that reproduces your result
+  config: "examples/rl/libero/cohorts/libero-spatial-primary.json"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 6     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -69,18 +69,18 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "LIBERO-Spatial task success"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "successful episodes out of 200"
+  baseline: 132    # headline number WITHOUT your change (base commit, or the base model)
+  value: 141       # the same WITH it
+  repeats: 10     # how many times you measured each side. At least 3.
+  seed: 11
+  conditions: "20 starts (init states 0 and 1 of the 10 Spatial tasks) x 10 policy sampling seeds (11, 23, 31, 41, 53, 61, 71, 83, 97, 109), one closed-loop episode each, 10 SDE denoising steps, 8 executed actions per decision, horizon 220, paired noise per decision. One training run (collection seed 11); seed 11 also selected the checkpoint. Baseline is HuggingFaceVLA/smolvla_libero@6721902b prepared for RL (expert in FP32)."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points: [{"label": "LIBERO-Spatial, 20 starts x 10 seeds (RL suite)", "baseline": 132, "value": 141}, {"label": "LIBERO-Spatial, 8 seeds added after selection", "baseline": 107, "value": 111}, {"label": "LIBERO-Object, 20 starts x 10 seeds (no RL on Object)", "baseline": 179, "value": 180}, {"label": "LIBERO-Spatial held-out init states 2-4, seed 11", "baseline": 22, "value": 23}, {"label": "LIBERO-Spatial held-out init states 2-4, seed 23", "baseline": 22, "value": 22}]        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -103,15 +103,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "princeton-halo/smolvla-libero-spatial-flow-sde-grpo"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  recipe: "examples/rl/libero/smolvla-grpo.yaml"            # path of the Halo config you trained with
+  command: "python scripts/robocasa/rl_rounds.py --config examples/rl/libero/smolvla-grpo.yaml --model <princeton-halo/smolvla-libero-rl-start, downloaded> --out <dir> --rounds 1 --cohort examples/rl/libero/cohorts/libero-spatial-train.json --group-size 8 --seed 11 --collect-args \"--sim-endpoints <halo-libero servers>\""           # the training command you ran. Its seed goes in result.seed.
+  dataset: "https://huggingface.co/datasets/princeton-halo/smolvla-libero-spatial-grpo-rollouts"           # where your FULL training dataset is, on HuggingFace
+  dataset_code: "scripts/robocasa/collect_rollouts.py"      # path of the code that generated it
+  generated_with: ["local Halo LIBERO rollouts: princeton-halo/smolvla-libero-rl-start (HuggingFaceVLA/smolvla_libero with its expert in FP32)"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "python scripts/robocasa/evaluate_libero.py --policy smolvla --model princeton-halo/smolvla-libero-spatial-flow-sde-grpo --revision 8fafa6aa3fc1043b733ecdcf051234dd0fe3b5fc --seed 23 --sim-env /tmp/libero-sim --out /tmp/libero-score-smolvla-grpo-23"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "LIBERO 0.1.0 (Lifelong-Robot-Learning/LIBERO at 8f1084e3), init states 0 and 1 of the ten Spatial and ten Object tasks, frozen in examples/rl/libero/cohorts/libero-spatial-primary.json and libero-object-primary.json; RL trained on init state 5 only"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -149,18 +149,18 @@ final_review: false
 #   3. Upload the archive to a Hugging Face repository, public by your final submission, and list its
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
-trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+trajectories: ["https://huggingface.co/datasets/princeton-halo/halo-flow-sde-trajectories"]
+builds_on: ["https://huggingface.co/HuggingFaceVLA/smolvla_libero", "https://huggingface.co/lerobot/smolvla_base", "https://github.com/huggingface/lerobot", "https://github.com/Lifelong-Robot-Learning/LIBERO", "https://arxiv.org/abs/2505.05470", "https://arxiv.org/abs/2510.25889"]       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: ["competition/results/"]       # paths with logs, traces or profiles
+agents: [{"name": "Claude Code", "model": "claude-opus-5-5"}, {"name": "Codex", "model": "gpt-6.2-astra, gpt-6.3-astra"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "Base model score: the same command with --model princeton-halo/smolvla-libero-rl-start --revision 1de11559516eef660f999ae5f35e72ed4c48dce5, the release prepared by scripts/robocasa/prepare_flow_rl.py (byte-identical to the evaluated baseline). On one H200 the command reproduced the seed-11 counts of both checkpoints exactly (10/20 and 17/20; 14/20 and 18/20), about 6 minutes per checkpoint for both suites. The simulator servers render through EGL, which the public Halo image does not ship: under Docker give the container the NVIDIA graphics capability (NVIDIA_DRIVER_CAPABILITIES=all) and the EGL loader (apt-get install -y libegl1); our runs used Apptainer with the host's EGL. The paired evaluation, its per-episode records and the registry that recounts them are in competition/results/ (python competition/results/registry.py check); raw run records are in princeton-halo/halo-robotics-evidence; human-docs/robot-results.md walks through every step."           # free form: anything else the judges should know
+limitations: "One training run; the ten sampling seeds reuse the same 20 starts, and seed 11 selected the checkpoint on them. On starts outside selection the change is +1/30 (seed 11) and 0/30 (seed 23). An exact sign test on 21 gains and 12 losses, treating pairs as independent, gives p = 0.16. Object received no RL. SmolVLA's GRPO scores all 1,600 latent coordinates of a chunk though only the 256 of the eight executed actions reach the robot. The checkpoint loads through Halo's loader (no LeRobot processor files). SmolVLA has no chat interface, so a general-capability check does not apply to it."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {"model": "HuggingFaceVLA/smolvla_libero"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
