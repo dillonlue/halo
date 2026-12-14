@@ -119,7 +119,7 @@ def processor_conversation(messages: Sequence[Message]) -> tuple[list[dict[str, 
             parts = []
             for part in rendered["content"]:
                 if part.get("type") == "image_url":
-                    images.append(decode_image(part["image_url"]["url"]))
+                    images.append(decode_image(part["image_url"]["url"]).pixels)
                     parts.append({"type": "image"})
                 else:
                     parts.append(part)
