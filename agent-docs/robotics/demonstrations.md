@@ -243,6 +243,12 @@ commands and problems, and the span lengths per processor. `contact_sheets/<suit
 wrist frames at each segment's first step for `--sample` random demonstrations and every flagged one, for a person to
 confirm that grasps start at the object and places over the target.
 
+With `train_grasp_recoveries`, the training script checks flagged training demonstrations for one successful retry.
+The fingers must meet the [empty-grasp rule](feedback.md) at the first reopening. The second grasp must settle,
+hold and lift, with full segments through the carry and a final release. The training rows start at the reopening,
+whose command explains the retry. They keep the rule's correction in the prompt through placement. The failed
+attempt contributes no targets and the validation filter stays unchanged.
+
 On the seed-0 train splits, a flagged demonstration has another pattern, or one grasp whose fingers never settle before
 the open:
 

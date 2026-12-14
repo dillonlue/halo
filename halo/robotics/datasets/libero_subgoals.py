@@ -8,7 +8,7 @@ import itertools
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal
@@ -279,6 +279,20 @@ def build_subgoal_label_report(trajectory: RobotTrajectory, *, chunk_steps: int)
         grasps=tuple(grasps),
         problems=tuple(problems),
     )
+
+
+def find_grasp_retry(report: SubgoalLabelReport, *, chunk_steps: int) -> tuple[SubgoalSegment, ...] | None:
+    """The suffix from reopening to placement when a single retry settles, holds and lifts the object."""
+    if report.pattern != (-1, 1, -1, 1, -1) or _grasp_problems(report.grasps[-1]):
+        return None
+    start = next(i for i, segment in enumerate(report.segments) if segment.phase == "place")
+    opening, *rest = report.segments[start:]
+    if [segment.phase for segment in rest] not in (["grasp", "carry", "place"], ["reach", "grasp", "carry", "place"]):
+        return None
+    if any(segment.stop - segment.start < chunk_steps for segment in report.segments[start:-1]):
+        return None
+    retry = replace(opening.command, reasoning="The gripper is empty. I will open it and try again.")
+    return (replace(opening, command=retry), *rest)
 
 
 def read_flagged_demonstrations(

@@ -147,6 +147,13 @@ class RuleFeedbackWorker(FeedbackWorkerBase):
         )
         self.source = f"rule:no_progress({window},{progress_m})+empty_grasp({empty_grip_m}){options}"
 
+    def find_empty_grasp_correction(self, observation: RobotObservation, *, closing: bool) -> str | None:
+        """The correction for closed, empty fingers, given the last action that ran."""
+        gap = _finger_gap(observation)
+        if closing and gap is not None and gap < self.empty_grip_m:
+            return "The gripper closed on nothing. Open it and approach the object again."
+        return None
+
     async def diagnose(self, client, session, observations, decisions) -> Diagnosis | None:
         """Raises when the observations carry no tracked position, or no finger joints for ``wait_for_gripper`` or
         ``stalled_holding`` to read once the arm stopped."""
@@ -155,17 +162,15 @@ class RuleFeedbackWorker(FeedbackWorkerBase):
             return None
         steps = tuple(o.step_index for o in recent)
         current = recent[-1]
-        gap = _finger_gap(current)
         # The last action that ran, not the chunk's end: a rollout may execute only a chunk's first steps.
         last = decisions[-1] if decisions else None
         closing = (
             bool(last and last.executed_steps)
             and last.output.action_chunk[last.executed_steps - 1][self.gripper_index] > 0
         )
-        if gap is not None and closing and gap < self.empty_grip_m:
-            return Diagnosis(
-                "empty_grasp", "The gripper closed on nothing. Open it and approach the object again.", steps
-            )
+        correction = self.find_empty_grasp_correction(current, closing=closing)
+        if correction is not None:
+            return Diagnosis("empty_grasp", correction, steps)
         if self.position_key not in current.state:
             raise KeyError(
                 f"RuleFeedbackWorker tracks {self.position_key!r}; the observations carry {sorted(current.state)}"

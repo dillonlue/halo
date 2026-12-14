@@ -1,0 +1,54 @@
+# Flow-SDE GRPO on the native LIBERO rollouts of a Ministral 3 3B command flow expert, the motor alone:
+# ministral3-3b-joint-grpo.yaml's objective and batch shape with only the flow branch scored (one ratio per denoising
+# transition) and only the expert trained. The frozen backbone still samples each decision's tool-call span, whose
+# tokens take no loss. One synchronous round: collect grouped rollouts from model_name_or_path with
+# collect_rollouts.py --policy command_flow_expert on a frozen Flow-SDE cohort at --policy-version N, then
+#   halo launch robot-policy-rl <this config> --model_name_or_path=<expert> --rollout_store=<store> --policy_version=N
+# scripts/robocasa/rl_rounds.py runs the rounds. Agent page: agent-docs/robotics/rl.md
+
+# --- Model: the command flow expert the rollouts were sampled from, by the same path: the vlm_command family's save
+# of ministral3-3b-command-flow-retries-primitives.yaml ---
+policy: ministral
+action_expert: command_flow_expert
+model_name_or_path: /path/to/libero-sft-ministral3-3b-command-flow/expert
+
+# --- Rollouts ---
+rollout_store: /path/to/libero/rollouts/round-0
+reward_weights:
+  task_success: 1.0
+
+# --- Objective: the joint recipe's, over a fixed decision count per step, scoring the flow branch alone ---
+advantage_estimator: group
+logprob_level: factor
+loss_reduction: fixed
+branch_clip_epsilons:
+  command: [0.2, 0.28]
+  flow: [0.2, 0.28]
+scored_branches: [flow]
+# An update whose approx KL to the rollouts' policy passes this ends there, applying nothing past it.
+target_kl: 0.15
+
+# --- Training: the expert, its command projection included, in fp32 under fp32 AdamW beside the frozen backbone, on
+# batches of the worker's 4 rows; 64 accumulated micro-batches make a step of 256 decisions per process. The rate
+# decays over the round's update under cosine_with_min_lr to a tenth of learning_rate. The rows build their
+# observations on the GPU, where the worker built them, so no memory is pinned ---
+trainable_scope: action_expert
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 64
+num_train_epochs: 1
+learning_rate: 5.0e-07
+lr_scheduler_type: cosine_with_min_lr
+lr_scheduler_kwargs:
+  min_lr: 5.0e-08
+bf16: false
+bf16_optimizer: false
+dataloader_pin_memory: false
+
+# --- Output: the expert, as the vlm_command family saves it beside the unchanged backbone, in
+# <output_dir>/checkpoint-<step> once the update ends ---
+output_dir: checkpoints/ministral3-3b-libero-command-flow-grpo
+save_strategy: "no"
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
