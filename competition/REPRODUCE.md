@@ -5,11 +5,12 @@ Use branch `submission/ft-mistral`. Run commands from the checkout root. [SUBMIS
 ## Verify the saved results without a GPU
 
 ```bash
+python competition/results/recount_ministral.py
 python competition/results/registry.py check
 python competition/results/registry.py tables
 ```
 
-The checker recounts the [episode records](results/evidence/ten-seed-matrix/episodes.csv). This checks the reported arithmetic without loading a policy or simulating new episodes.
+The [base comparison](results/recount_ministral.py) pairs the [base episodes](results/evidence/ministral-base/episodes.csv) with the [supervised episodes](results/evidence/ten-seed-matrix/episodes.csv) by suite, task, start and seed. In the latter file, the stage named `baseline` is the supervised checkpoint before GRPO. The registry also checks the GRPO and additional-start results.
 
 ## Evaluate the base, supervised and GRPO checkpoints
 
@@ -50,6 +51,10 @@ The top-level score combines both suites. The task-specific scores in the paper 
 The [evaluator](../scripts/robocasa/evaluate_ministral.py) loads the original BF16 weights and Halo’s native [LIBERO chat policy](../halo/robotics/policies/libero_chat_policy.py). The processor renders images in tool results. At each decision the model sees the instruction, the last tool call and its result, the robot state and both cameras. The stock prompt describes the tools in prose and does not supply JSON schemas. It requests reasoning and one tool call. Halo parses the text and executes valid commands through its fixed controller. A malformed call ends the episode as a failure.
 
 Both systems use the original episode identifiers, cameras, start digests, tasks, policy seeds and horizons (Spatial 220, Object 280 simulator steps). The base uses temperature 1.0, up to 1,536 tokens per turn and up to 64 simulator steps per command in blocks of eight. Halo seeds each draw by episode and decision. The base has no action head, so the evaluator writes a separate cohort record with chat sampling and execution settings. It leaves all episode definitions unchanged. The trained checkpoints use the existing command-flow evaluator. The comparison measures end-to-end task success across interfaces.
+
+The Argo run kept the base model and six simulator processes per suite in memory across seeds. The original H200 runs used the same stored initial states. Across the 400 pairs, the starting state digests and both initial camera images matched in every case. The post-settling state hashes differed in every pair. [Halo’s simulator notes](../agent-docs/robotics/libero-simulator.md) explain why floating-point results can differ across CPU types. These are matched starts across separate jobs.
+
+The base model ended 399/400 episodes with an invalid tool call. In 398/400 it issued no executable command. This is a measure of a specific control interface. It cannot establish how well the model understands a scene when given a different controller or explicit argument schemas.
 
 An [earlier pilot](results/evidence/ministral-base/tool-pilot.json) provided explicit tool schemas through vLLM. Argo job `13814920` recorded 0/10 on both suites using start 0, seed 42 and a 200-command budget. That pilot is separate from the native comparison. The file includes per-task outcomes and SHA-256 digests of the source logs.
 

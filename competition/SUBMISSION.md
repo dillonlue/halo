@@ -19,14 +19,12 @@ Ministral 3B Instruct lacks a robot action head. We trained it on Neso-18K for 2
 
 ## Result
 
-| Successful episodes | Command SFT | After GRPO |
-|---|---:|---:|
-| Spatial | 75/200 | 74/200 |
-| Object | 116/200 | 116/200 |
-| Spatial, eight later seeds | 61/160 | 59/160 |
-| Object, eight later seeds | 89/160 | 88/160 |
+| Successful episodes | Base + tools | Command SFT | After GRPO |
+|---|---:|---:|---:|
+| Spatial | 0/200 | 75/200 | 74/200 |
+| Object | 0/200 | 116/200 | 116/200 |
 
-The main comparison uses all ten tasks per suite, starts 0 and 1 and ten paired policy seeds. Each decision uses ten denoising steps and executes up to eight actions. The seeds vary action noise across the same starts.
+Each suite uses ten tasks, starts 0 and 1 and ten policy seeds. The [base](results/evidence/ministral-base/episodes.csv) and [trained](results/evidence/ten-seed-matrix/episodes.csv) runs shared every start and initial camera image. The base model ended 399/400 episodes with an invalid tool call. In 398/400 it issued no executable command. The trained policies use ten denoising steps and execute up to eight actions per decision.
 
 ## How to reproduce
 
@@ -48,7 +46,7 @@ For the base model use `--model mistralai/Ministral-3-3B-Instruct-2512-BF16 --re
 
 ## Limits
 
-Original Ministral issues text commands through Halo’s robot tools. The trained policy uses a learned action head. This comparison includes both the interface and the training. SFT covered all evaluated tasks. A general benchmark result of 7/360 after joint training has no surviving checkpoint identifier. We cannot attribute it to the submitted weights. Reversed translations reached 20.7% against an 80% target.
+Original Ministral issues text commands through Halo’s robot tools. The trained policy uses a learned action head. This comparison includes both the interface and the training. Simulator state hashes after settling differed across clusters. SFT covered all evaluated tasks. A general benchmark result of 7/360 after joint training has no surviving checkpoint identifier. We cannot attribute it to the submitted weights. Reversed translations reached 20.7% against an 80% target.
 
 ## Acknowledgment
 

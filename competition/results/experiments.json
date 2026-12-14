@@ -2495,6 +2495,125 @@
    "known_limitations": [
     "one seed, and seed 11 also selected the GRPO checkpoint: a check that the command reproduces the recorded counts, not a new measurement of the gain"
    ]
+  },
+  {
+   "id": "ministral-native-tools/base/spatial",
+   "model_family": "Ministral 3B Instruct (native LIBERO robot tools)",
+   "model_id": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+   "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "method": "no fine-tuning",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "eval_suite": "LIBERO-Spatial (tool-call control)",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of all 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": null,
+   "successes": 0,
+   "attempts": 200,
+   "success_rate": 0.0,
+   "protocol": "Native LIBERO chat with prose tool descriptions, temperature 1, up to 1536 tokens per turn and 64 steps per command, 220 steps per episode.",
+   "training_config": null,
+   "evaluation_command": "python -m scripts.robocasa.evaluate_ministral --model mistralai/Ministral-3-3B-Instruct-2512-BF16 --revision ef287ce8b4b5f858eaf679e9d6402265beb8624f --seed 23 --sim-env /tmp/libero-sim --out /tmp/libero-base-23",
+   "source_commit": "571b0fcab312b429fc34eae046c7a33c3f564456",
+   "raw_evidence": [
+    "competition/results/evidence/ministral-base/episodes.csv",
+    "competition/results/evidence/ten-seed-matrix/episodes.csv"
+   ],
+   "job_ids": [
+    "13823128.66"
+   ],
+   "hardware": "H100",
+   "runtime": null,
+   "known_limitations": [
+    "The trained model uses a different action interface. Invalid tool calls terminate the episode.",
+    "H100 and H200 runs use the same saved starts but can differ after simulator settling."
+   ],
+   "verification_status": "VERIFIED",
+   "source_of_claim": "Halo episode reports and trajectory archives on Argo. The base run reused model and simulator processes with the new evaluate_ministral.score_base on this integration commit. No trained weights were loaded.",
+   "paired_check": {
+    "episodes": 200,
+    "base_successes": 0,
+    "sft_successes": 75,
+    "matching_settled_states": 0,
+    "matching_camera_pairs": 200,
+    "no_action_executed": 198,
+    "terminations": {
+     "invalid_action": 199,
+     "horizon": 1
+    }
+   }
+  },
+  {
+   "id": "ministral-native-tools/base/object",
+   "model_family": "Ministral 3B Instruct (native LIBERO robot tools)",
+   "model_id": "mistralai/Ministral-3-3B-Instruct-2512-BF16",
+   "revision": "ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "method": "no fine-tuning",
+   "training_checkpoint": null,
+   "evaluation_checkpoint": "mistralai/Ministral-3-3B-Instruct-2512-BF16@ef287ce8b4b5f858eaf679e9d6402265beb8624f",
+   "eval_suite": "LIBERO-Object (tool-call control)",
+   "n_tasks": 10,
+   "n_starts": 20,
+   "start_definition": "init states 0 and 1 of all 10 tasks",
+   "sampling_seeds": [
+    11,
+    23,
+    31,
+    41,
+    53,
+    61,
+    71,
+    83,
+    97,
+    109
+   ],
+   "training_seed": null,
+   "successes": 0,
+   "attempts": 200,
+   "success_rate": 0.0,
+   "protocol": "Native LIBERO chat with prose tool descriptions, temperature 1, up to 1536 tokens per turn and 64 steps per command, 280 steps per episode.",
+   "training_config": null,
+   "evaluation_command": "python -m scripts.robocasa.evaluate_ministral --model mistralai/Ministral-3-3B-Instruct-2512-BF16 --revision ef287ce8b4b5f858eaf679e9d6402265beb8624f --seed 23 --sim-env /tmp/libero-sim --out /tmp/libero-base-23",
+   "source_commit": "571b0fcab312b429fc34eae046c7a33c3f564456",
+   "raw_evidence": [
+    "competition/results/evidence/ministral-base/episodes.csv",
+    "competition/results/evidence/ten-seed-matrix/episodes.csv"
+   ],
+   "job_ids": [
+    "13823128.66"
+   ],
+   "hardware": "H100",
+   "runtime": null,
+   "known_limitations": [
+    "The trained model uses a different action interface. Invalid tool calls terminate the episode.",
+    "H100 and H200 runs use the same saved starts but can differ after simulator settling."
+   ],
+   "verification_status": "VERIFIED",
+   "source_of_claim": "Halo episode reports and trajectory archives on Argo. The base run reused model and simulator processes with the new evaluate_ministral.score_base on this integration commit. No trained weights were loaded.",
+   "paired_check": {
+    "episodes": 200,
+    "base_successes": 0,
+    "sft_successes": 116,
+    "matching_settled_states": 0,
+    "matching_camera_pairs": 200,
+    "no_action_executed": 200,
+    "terminations": {
+     "invalid_action": 200
+    }
+   }
   }
  ]
 }

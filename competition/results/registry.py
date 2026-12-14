@@ -137,7 +137,9 @@ def tables(registry: dict) -> str:
         out.append(f"| {seed} | " + " | ".join(cells) + " |")
     out += ["", "| Id | Successes / attempts | Protocol | Status |", "|---|---:|---|---|"]
     for entry in registry["experiments"]:
-        if entry["id"].startswith(("ministral-early-toolcall", "ministral-general-capability", "gem4/")):
+        if entry["id"].startswith(
+            ("ministral-early-toolcall", "ministral-native-tools", "ministral-general-capability", "gem4/")
+        ):
             score = f"{entry['successes']}/{entry['attempts']}" if entry["successes"] is not None else "null"
             out.append(
                 f"| {entry['id']} | {score} | {entry['protocol'] or 'not recorded'} | {entry['verification_status']} |"
